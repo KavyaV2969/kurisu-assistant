@@ -4,6 +4,7 @@ import type definition from "./index"
 
 const setup: Setup<typeof definition> = (ctx) => {
   const View = lazy(() => import("./view"))
+
   // One stable pinned tab, so the host never remounts its trigger.
   const tabs: readonly PanelTab[] = [
     {

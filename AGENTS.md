@@ -1,7 +1,8 @@
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client`. Do not edit generated client files directly.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
-- The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
+- This is the KURISU fork. Its default and integration branch is `main`; `dev` is upstream's branch and exists here only as `upstream/dev`. Base branches and worktrees on `origin/main`, target PRs at `main`, and diff against `origin/main` unless told otherwise. Never base KURISU work on `upstream/*` or tags; bring upstream changes in by merging into a branch cut from `origin/main` (see `docs/kurisu/upstream-patches.md`).
+- Run the desktop and anything that starts a service through `bun run kurisu:dev` (isolated profile; see `docs/kurisu/dev-isolation.md`). Do not run `dev:live`, plain `bun run dev`, or `opencode service ...` against the maintainer's everyday service.
 
 ## Live TUI Testing
 
