@@ -11,14 +11,17 @@ import { Ipc } from "../sdk"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
-// docs/kurisu/execution-trace.md. These are payload schemas only: no operation below is callable until the milestone
-// that supplies its handler adds it to `Kurisu`.
+// docs/kurisu/execution-trace.md. Only `inspectServer` is callable; every other operation below is a payload schema
+// until the milestone that supplies its handler adds it to `Kurisu`.
 
 /**
- * Size bounds, in UTF-16 code units for text and entries for lists. They keep every payload well under the 1 MiB IPC
- * limit; bulk output stays in native history and travels as references plus a bounded excerpt.
+ * Size bounds, in UTF-16 code units for text and entries for lists. Field bounds alone do not keep a payload small (32
+ * full context entries of three-byte characters exceed 1.5 MB), so every top-level payload also checks its encoded
+ * UTF-8 JSON against `payloadBytes`, the 1 MiB IPC limit. Oversized input is rejected, never truncated; bulk output
+ * stays in native history and travels as references plus a bounded excerpt.
  */
 export const ExecutionLimits = {
+  payloadBytes: 1_048_576,
   instruction: 32_768,
   contextText: 16_384,
   contextEntries: 32,
@@ -33,6 +36,15 @@ const Text = (max: number) => Schema.String.check(Schema.isMaxLength(max))
 const Label = Schema.NonEmptyString.check(Schema.isMaxLength(ExecutionLimits.label))
 
 const List = <S extends Schema.Top>(item: S) => Schema.Array(item).check(Schema.isMaxLength(ExecutionLimits.list))
+
+// Every schema here encodes to the same JSON as its decoded value (no transformations), so measuring the value is
+// measuring the wire payload.
+const fitsPayload = <T>(value: T) =>
+  new TextEncoder().encode(JSON.stringify(value)).byteLength <= ExecutionLimits.payloadBytes
+
+const WithinPayload = Schema.makeFilter(fitsPayload, {
+  expected: `at most ${ExecutionLimits.payloadBytes} bytes of UTF-8 JSON`,
+})
 
 const Prefixed = (prefix: string) => Schema.String.check(Schema.isStartingWith(prefix), Schema.isMaxLength(64))
 
@@ -218,7 +230,9 @@ export const ContinueRunRequest = Schema.Struct({
 
 export type ContinueRunRequest = typeof ContinueRunRequest.Type
 
-export const SubmitRequest = Schema.Union([NewRunRequest, ContinueRunRequest]).pipe(Schema.toTaggedUnion("kind"))
+export const SubmitRequest = Schema.Union([NewRunRequest, ContinueRunRequest])
+  .pipe(Schema.toTaggedUnion("kind"))
+  .check(WithinPayload)
 
 export type SubmitRequest = typeof SubmitRequest.Type
 
@@ -267,13 +281,15 @@ export const EndReason = Schema.Union([
 
 export type EndReason = typeof EndReason.Type
 
-const ExecutionPhase = Schema.Literals(["starting", "running", "suspended", "ended"])
+const ExecutionPhase = Schema.Literals(["not-started", "starting", "running", "suspended", "ended"])
 
 /**
- * The run session's native activity. `suspended` is a native `interrupted(shutdown)` or a lost process: the service may
+ * The run session's native activity. `not-started` is a prepared session no KURISU submission has run in yet; `starting`
+ * is a dispatched submission whose native activity has not been observed. `suspended` is a native `interrupted(shutdown)` or a lost process: the service may
  * resume it at its next start without KURISU acting. `unknown` keeps the last observed phase and when it was seen.
  */
 export const Execution = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("not-started"), lastObservedAt: Timestamp }),
   Schema.Struct({ state: Schema.Literal("starting"), since: Timestamp, lastObservedAt: Timestamp }),
   Schema.Struct({ state: Schema.Literal("running"), since: Timestamp, lastObservedAt: Timestamp }),
   Schema.Struct({
@@ -299,6 +315,44 @@ export const Execution = Schema.Union([
 ]).pipe(Schema.toTaggedUnion("state"))
 
 export type Execution = typeof Execution.Type
+
+/** Configuration fields that can differ between a run's request and its native session. */
+export const ConfigurationField = Schema.Literals(["workspace", "agent", "model", "permissions"])
+
+export type ConfigurationField = typeof ConfigurationField.Type
+
+/**
+ * Whether the run's native session association is usable. Separate from execution: `ready` means an explicitly
+ * configured session was created or found and verified, not that anything ran or that a prompt may be sent.
+ * - `prepared`: identities persisted, no creation outstanding (never attempted, or the session proved not to exist).
+ * - `creating`: creation intent persisted; the create call is in flight or its outcome is not yet known.
+ * - `uncertain`: the outcome of creation or verification is unknown; reconcile read-only before any retry.
+ * - `blocked`: the association must not be used until a person decides; nothing repairs it automatically.
+ */
+export const Preparation = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("prepared"), at: Timestamp }),
+  Schema.Struct({ state: Schema.Literal("creating"), at: Timestamp, attempt: PositiveInt }),
+  Schema.Struct({ state: Schema.Literal("ready"), at: Timestamp }),
+  Schema.Struct({
+    state: Schema.Literal("uncertain"),
+    at: Timestamp,
+    reason: Schema.Literals(["acknowledgement-lost", "verification-unavailable", "recording-failed"]),
+  }),
+  Schema.Struct({
+    state: Schema.Literal("blocked"),
+    at: Timestamp,
+    reason: Schema.Literals([
+      "missing-session",
+      "divergent-configuration",
+      "identity-changed",
+      "external-activity",
+      "creation-rejected",
+    ]),
+    divergent: Schema.optional(List(ConfigurationField)),
+  }),
+]).pipe(Schema.toTaggedUnion("state"))
+
+export type Preparation = typeof Preparation.Type
 
 /** KURISU's connection to the run's server. */
 export const Connection = Schema.Struct({
@@ -479,7 +533,7 @@ export const ObservedConfiguration = Schema.Struct({
   agent: Schema.optional(Agent.ID),
   model: Schema.optional(Model.Ref),
   permissions: Schema.optional(Permission.Ruleset),
-  divergent: List(Schema.Literals(["workspace", "agent", "model", "permissions"])),
+  divergent: List(ConfigurationField),
 })
 
 export type ObservedConfiguration = typeof ObservedConfiguration.Type
@@ -496,6 +550,7 @@ export const ExecutionSnapshot = Schema.Struct({
   native: Schema.Struct({ server: ServerId, session: Schema.optional(SessionID) }),
   requested: RunConfiguration,
   observed: Schema.optional(ObservedConfiguration),
+  preparation: Preparation,
   submission: Schema.optional(SubmissionState),
   execution: Execution,
   connection: Connection,
@@ -504,7 +559,7 @@ export const ExecutionSnapshot = Schema.Struct({
   report: ReportStatus,
   gaps: List(ObservationGap),
   assessment: Assessment,
-})
+}).check(WithinPayload)
 
 export type ExecutionSnapshot = typeof ExecutionSnapshot.Type
 
@@ -560,7 +615,7 @@ export const Report = Schema.Struct({
   gaps: List(ObservationGap),
   complete: Schema.Boolean,
   assessment: Assessment,
-})
+}).check(WithinPayload)
 
 export type Report = typeof Report.Type
 
@@ -593,11 +648,13 @@ export const SubmitReply = Schema.Union([
     duplicate: Schema.Boolean,
   }),
   Schema.Struct({ result: Schema.Literal("rejected"), reason: SubmitRejection }),
-]).pipe(Schema.toTaggedUnion("result"))
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
 
 export type SubmitReply = typeof SubmitReply.Type
 
-export const InterruptRequest = Schema.Struct({ run: RunId })
+export const InterruptRequest = Schema.Struct({ run: RunId }).check(WithinPayload)
 
 export type InterruptRequest = typeof InterruptRequest.Type
 
@@ -605,12 +662,14 @@ export type InterruptRequest = typeof InterruptRequest.Type
 export const InterruptReply = Schema.Union([
   Schema.Struct({ result: Schema.Literal("recorded"), interruption: Interruption }),
   Schema.Struct({ result: Schema.Literal("rejected"), reason: Schema.Literals(["run-not-found", "not-active"]) }),
-]).pipe(Schema.toTaggedUnion("result"))
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
 
 export type InterruptReply = typeof InterruptReply.Type
 
 /** Refresh one run's facts from native snapshots. Never sends a prompt or asks the service to resume. */
-export const ReconcileRequest = Schema.Struct({ run: RunId })
+export const ReconcileRequest = Schema.Struct({ run: RunId }).check(WithinPayload)
 
 export type ReconcileRequest = typeof ReconcileRequest.Type
 
@@ -620,7 +679,9 @@ export const ReconcileReply = Schema.Union([
     result: Schema.Literal("unavailable"),
     reason: Schema.Literals(["run-not-found", "server-unavailable"]),
   }),
-]).pipe(Schema.toTaggedUnion("result"))
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
 
 export type ReconcileReply = typeof ReconcileReply.Type
 
@@ -628,7 +689,7 @@ export const GetReportRequest = Schema.Struct({
   run: RunId,
   submission: Schema.optional(SubmissionId),
   version: Schema.optional(PositiveInt),
-})
+}).check(WithinPayload)
 
 export type GetReportRequest = typeof GetReportRequest.Type
 
@@ -639,7 +700,9 @@ export const GetReportReply = Schema.Union([
     result: Schema.Literal("unavailable"),
     reason: Schema.Literals(["run-not-found", "no-submission", "not-ended", "construction-failed", "version-missing"]),
   }),
-]).pipe(Schema.toTaggedUnion("result"))
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
 
 export type GetReportReply = typeof GetReportReply.Type
 
@@ -726,9 +789,56 @@ export const Observation = Schema.Union([
     status: ReportStatus,
     ...ObservationBase,
   }),
-]).pipe(Schema.toTaggedUnion("kind"))
+])
+  .pipe(Schema.toTaggedUnion("kind"))
+  .check(WithinPayload)
 
 export type Observation = typeof Observation.Type
+
+// Service inspection --------------------------------------------------------------------------------------------------
+
+export const InspectServerRequest = Schema.Struct({ server: ServerId }).check(WithinPayload)
+
+export type InspectServerRequest = typeof InspectServerRequest.Type
+
+/**
+ * Why inspection failed. `endpoint-unavailable`: the app knows no endpoint for that server id (nothing else is tried);
+ * `authentication-failed`: the service refused the credential; `unreachable`: no usable answer (connection, timeout,
+ * starting service); `unsupported-response`: the service answered with a status or body this client cannot use.
+ */
+export const InspectFailure = Schema.Literals([
+  "endpoint-unavailable",
+  "authentication-failed",
+  "unreachable",
+  "unsupported-response",
+])
+
+export type InspectFailure = typeof InspectFailure.Type
+
+/**
+ * One read of the selected service. `available` proves that `server.info` worked with the current endpoint, not that
+ * every later execution capability will. Never carries credentials, request objects or native error causes.
+ */
+export const InspectServerReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    server: ServerId,
+    at: Timestamp,
+    version: Label,
+    local: Schema.Boolean,
+  }),
+  Schema.Struct({
+    result: Schema.Literal("failed"),
+    server: ServerId,
+    at: Timestamp,
+    error: InspectFailure,
+    summary: Text(ExecutionLimits.label),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type InspectServerReply = typeof InspectServerReply.Type
 
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
@@ -743,5 +853,7 @@ export const Kurisu = Ipc.define({
     mode: { output: Schema.Literals(["chat", "agent"]) },
     /** Selects Conversation or Agent mode for future input. */
     setMode: { input: Schema.Literals(["chat", "agent"]) },
+    /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
+    inspectServer: { input: InspectServerRequest, output: InspectServerReply },
   },
 })

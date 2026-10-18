@@ -1,5 +1,6 @@
 import type { MainSetup } from "../sdk/main"
 import { Kurisu } from "./contract"
+import { createExecution } from "./execution/execution"
 import type definition from "./index"
 
 /**
@@ -9,10 +10,23 @@ import type definition from "./index"
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
 
+  const execution = createExecution({
+    store: ctx.stores.executionReferences,
+    endpoints: ctx.serverEndpoints,
+    mode: () => mode.value,
+    signal: ctx.scope.signal,
+    log: ctx.log,
+  })
+
   ctx.provide(Kurisu, {
     mode: () => mode.value,
     setMode: (next) => mode.set(next),
+    // A closed window stops only its own wait; inspection is read-only.
+    inspectServer: (request, caller) => execution.inspect(request.server, caller.signal),
   })
+
+  // Read-only validation of saved associations. An unavailable endpoint leaves them for the next explicit check.
+  void execution.restore().catch(() => ctx.log.write("error", "kurisu execution restore failed", {}))
 }
 
 export default setup

@@ -46,3 +46,41 @@ service connection or recovery exists yet, and A and B have not yet reviewed the
 
 Three guards (forbidden continuation keys, required assessment evidence, `gone` without a decision) were each
 weakened once to confirm their test fails.
+
+Review correction (Milestone 3): field limits did not bound the encoded size; a schema-valid request encoded to
+1,574,975 bytes. Every top-level payload now enforces the 1 MiB UTF-8 budget, and preparation is a separate state
+from execution (`not-started` replaces reporting an empty session as `starting`).
+
+## Milestone 3: authenticated connection and session ownership
+
+Verified on 18 October 2026 on branch `session-ownership` (Milestones 1 and 2 integrated on top of `origin/main`).
+Semantics are in [`execution-contract.md`](execution-contract.md#12-service-inspection-and-session-preparation-milestone-3).
+Tests drive `createExecution` and the `inspectServer` Ipc codecs against a loopback stand-in service through the
+real public client ([`execution.test.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.test.ts)); the
+smoke test used the live isolated service ([`smoke.json`](evidence/session-ownership/smoke.json)).
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Selected endpoint unavailable | Typed `endpoint-unavailable`; no request, fallback or creation | test; smoke (`remote-1`) |
+| Authentication failure, malformed answer, unreachable service | `authentication-failed`, `unsupported-response`, `unreachable`; reply contains no credential, URL or native message | test |
+| Successful inspection | `available` with version and `local`; only `GET /api/info` sent | test; smoke |
+| Fresh preparation | Explicit directory, agent, model and permission rules; the stored record held the session ID and `creating` intent when the create request arrived | test; smoke |
+| Repeated preparation of the same run | Same native session; no second create | test; smoke |
+| Same-ID session with different configuration | `blocked { divergent-configuration }`; no corrective request | test; smoke (first attempt, variant bug, see below) |
+| Lost creation acknowledgement | `uncertain`; retry reads first and finds the session (no second create); a never-committed create is retried with the same ID | test |
+| Persistence failure before creation | `recording-failed`; zero native mutations; store unchanged | test |
+| Persistence failure after creation | Durable `creating` intent kept; next load adopts the same session; one create in total | test |
+| Reload or renderer closure | Caller gets `cancelled` while the owner finishes; reload restores read-only; only info, create, get, active and inbox requests ever sent; no prompt, resume or interrupt | test; smoke (0 model requests in three launches, 0 messages) |
+| Existing session missing, busy or externally changed | `blocked` (`missing-session`, `external-activity`, `divergent-configuration`); never recreated or repaired; busy external work holds the slot | test |
+| Oversized Unicode or nested payload | Rejected by the aggregate 1 MiB byte check; a large in-budget Unicode request round-trips untruncated | `contract.test.ts` |
+
+The live smoke test found one defect, now fixed: OpenCode reports a model requested without a variant as
+`variant: "default"`, so the first live preparation was blocked as divergent (correctly, without repair). The comparison
+now treats an absent variant as `"default"`, with a regression test that fails without the fix.
+
+After the reload, the extension's restore ran before the sidecar was ready and returned `unavailable`, leaving the
+record unchanged; an explicit validation afterwards returned the same run and session as `ready`.
+
+Not covered: `inspectServer` called from a window of the live app (the codecs and handler are tested; the live call
+was made from the smoke script through the same production function). Five key guards were each broken once to
+confirm a test fails (write-before-create, divergence detection, read-before-retry, slot holding, byte budget).

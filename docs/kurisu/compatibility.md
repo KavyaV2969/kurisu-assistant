@@ -25,7 +25,10 @@ The execution bridge will depend on these public client calls (traced and exerci
 - the `session.inbox.*`, `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*`,
   `permission.asked/replied` and `form.*` event shapes and their `sessionID`, `inboxID`, `assistantMessageID`, tool
   call and request ID fields;
-- main-process `ctx.serverEndpoints.get(id)` and renderer `ServerRef.client`.
+- main-process `ctx.serverEndpoints.get(id)` and renderer `ServerRef.client`;
+- `server.info` validated with `ServerInfo` from `@opencode/protocol` (a `gui-extensions` dependency since Milestone 3),
+  `session.get` validated with `Session.Info` plus `Location.PublicRef` from `@opencode/schema`, and the shapes of
+  `session.active` and `session.inbox.list`.
 
 Experimental routes in use or considered: `session.wait`, `session.log`.
 
@@ -41,3 +44,13 @@ Observed on 18 October 2026; evidence in [`evidence/execution-recovery/`](eviden
   `permission.replied` event.
 - After a restart, the first recovery events are committed before subscribers can connect.
 - `session.status` and `session.idle` are declared public events but are not emitted.
+
+## Session preparation dependencies (Milestone 3)
+
+Observed and relied on; recheck on upstream merges:
+
+- `session.create` with an existing ID returns that session and ignores the new configuration.
+- Session info reports an absent model variant as `"default"` (`core/src/session/info.ts`).
+- `location.directory` is stored as given; the owner compares it as an exact string.
+- At app start the KURISU main entry can run before the sidecar endpoint exists, so startup validation returns
+  unavailable until an explicit check.

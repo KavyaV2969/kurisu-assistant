@@ -6,9 +6,10 @@ The typed boundary between the KURISU interface (**A**), the character runtime (
 inferred from them (`typeof X.Type`), so there is no second interface hierarchy to keep in step. The native behaviour
 these rules rest on is in [`execution-trace.md`](execution-trace.md).
 
-**Status.** Payload schemas only. Nothing here connects to a service, submits a prompt or recovers state. The live
-`Kurisu` Ipc still has only `mode` and `setMode`; each operation below is added to it in the milestone that supplies a
-real handler. The ownership split is a **proposal by C** for A and B to review; it has not been agreed.
+**Status.** Milestone 3 added the first live operation, `inspectServer`, and the main-owned session preparation in
+section 12. Submission, interruption, reconciliation and reports are still payload schemas only; each is added to the
+`Kurisu` Ipc in the milestone that supplies a real handler. Nothing sends a prompt yet. The ownership split is a
+**proposal by C** for A and B to review; it has not been agreed.
 
 ## 1. Ownership (proposed)
 
@@ -92,11 +93,12 @@ Rules for the handlers (to be implemented and tested with them):
 | Dimension | Field | Values |
 |---|---|---|
 | Association | `task`, `run`, `native { server, session? }`, `submission { id, key, prompt }` | |
+| Preparation | `preparation` | `prepared`, `creating { attempt }`, `ready`, `uncertain { reason }`, `blocked { reason, divergent? }` (section 12). About the session association, never about execution |
 | Requested configuration | `requested` | Immutable `RunConfiguration` |
 | Observed configuration | `observed` | Last observed workspace, agent, model, permissions; `divergent` lists differences |
 | Admission | `submission.admission` | `prepared`, `dispatching`, `accepted { source }`, `not-sent { reason }`, `uncertain { reason }` |
 | Delivery | `submission.delivery` | `pending`, `delivered`, `cancelled` with `source` (`reply`, `event`, `snapshot`), or `unknown` |
-| Execution | `execution` | `starting`, `running`, `suspended { cause }`, `ended { end }`, `unknown { lastObserved?, reason }`; each has a last observation time |
+| Execution | `execution` | `not-started` (a prepared session no KURISU submission has run in), `starting`, `running`, `suspended { cause }`, `ended { end }`, `unknown { lastObserved?, reason }`; each has a last observation time |
 | Connection | `connection` | `unavailable`, `connected`, `reconnecting`, `disconnected` |
 | Interruption | `interruption` | Request time, acknowledgement, observed ending, residual work |
 | Interactions | `interactions` | Individually identified records (section 6) |
@@ -182,9 +184,15 @@ Snapshots are authoritative for presentation; observations are incremental deliv
 ## 9. Limits
 
 `ExecutionLimits` bounds instructions (32,768 code units), context text (16,384 each, 32 entries), excerpts (4,096),
-labels (512), locations (4,096) and lists (256 entries), keeping payloads under the 1 MiB Ipc limit in
-[`architecture.md`](architecture.md#93-control-events-and-bulk-output). Bulk output stays in native history; payloads
-carry references and bounded excerpts. There is no universal shell-output parser and no transcript copy.
+labels (512), locations (4,096) and lists (256 entries). Field bounds alone do not bound a payload: 32 full context
+entries of three-byte characters encode to more than 1.5 MB. So every top-level payload (`SubmitRequest`,
+`SubmitReply`, `InterruptRequest`/`Reply`, `ReconcileRequest`/`Reply`, `GetReportRequest`/`Reply`,
+`ExecutionSnapshot`, `Report`, `Observation`, `InspectServerRequest`/`Reply`) also checks that its UTF-8 JSON is at
+most `ExecutionLimits.payloadBytes` (1 MiB, the Ipc limit in
+[`architecture.md`](architecture.md#93-control-events-and-bulk-output)). The check runs on decode and encode, counts
+nested collections and multi-byte text, and rejects; it never truncates an instruction, configuration or permission
+rule. Bulk output stays in native history; payloads carry references and bounded excerpts. There is no universal
+shell-output parser and no transcript copy.
 
 ## 10. Example: permission pending, disconnect, reconciliation, incomplete end
 
@@ -219,6 +227,8 @@ missing.
 
 ## 11. Dependencies and verification
 
+Milestone 2 status; Milestone 3 additions are in section 12.
+
 - **Upstream recovery fix**: tracked separately on the local branch `decline-interrupt-reason` (not merged). The
   contract represents both behaviours: before the fix a denial appears as `suspended { cause: "native-shutdown" }`,
   after it as `ended { interrupted { by: "user" } }`.
@@ -230,3 +240,65 @@ missing.
   unchanged.
 - **Not proven here** (acceptance requirements for the handler milestones): duplicate prevention, the single active
   slot, stale-narration rejection, reconnection behaviour and anything that talks to a service.
+
+## 12. Service inspection and session preparation (Milestone 3)
+
+One owner, `createExecution` in
+[`kurisu/execution/execution.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.ts), runs inside the
+existing main coordinator ([`kurisu/main.ts`](../../packages/gui-extensions/src/kurisu/main.ts)). Operations run one at
+a time. Nothing here sends a prompt, starts model execution, subscribes to events, answers interactions, interrupts,
+deletes or asks OpenCode to resume.
+
+**Public: `inspectServer({ server })`.** The only new Ipc method. It resolves `ctx.serverEndpoints.get(server)` afresh,
+calls `server.info` through the public promise client with a 15 s timeout and the instance's lifetime signal, and
+validates the answer with the public `ServerInfo` schema from `@opencode/protocol`. It returns `available { server, at,
+version, local }` or `failed { error, summary }` with `endpoint-unavailable`, `authentication-failed`, `unreachable` or
+`unsupported-response` and a fixed summary. An unknown server is unavailable: nothing is scanned, discovered, launched or
+substituted. No credential, URL, request or native error text is returned or logged. Success proves that `server.info`
+worked with the current endpoint, not that later execution will.
+
+**Internal operations.** The future submit handler calls these; it owns submission-key deduplication and allocates
+submission and prompt identities, which this milestone does not.
+
+| Operation | Behaviour |
+|---|---|
+| `prepare({ configuration, task? })` | Agent mode only. Refuses when the stored envelope is unreadable or another run holds the slot (`creating`, `uncertain`, or blocked by external activity). Inspects the endpoint, then synchronously persists the new run ID, task ID, caller-generated native session ID (`SessionID.create()`), configuration and `creating` intent. Only then calls `session.create` with that ID, `location.directory`, agent, model and permission rules, reads the session back, verifies it, and persists `ready` last |
+| `retry(run)` | Re-inspects, reads the persisted session ID first, and creates again only when the service says it does not exist, with the same ID and original configuration. A ready run is revalidated, not recreated |
+| `validate(run)` | Read-only. Compares workspace, agent, full model reference and ordered permission rules, and reads `session.active` and the inbox |
+| `restore()` | Runs `validate` for every saved run at extension start. An unavailable endpoint leaves the record unchanged |
+
+Rules the implementation enforces:
+
+- **Persist before mutate.** If the intent cannot be written, no native request that changes anything is sent.
+- **Verify every creation path.** OpenCode's same-ID create returns the existing session and ignores the new
+  configuration, so the requested configuration is never assumed applied.
+- **Native comparison semantics.** Workspace is compared as the exact string the service stored, with no local path
+  resolution (wrong for a remote workspace). An absent model variant equals `"default"`, as session info reports it
+  (found by the live smoke test). Permission rules are compared in order, since the last match wins.
+- **Never repair.** Divergence, a missing session and a changed native identity (project or creation time differ from
+  the verified checkpoint) become `blocked`. Nothing calls model switch, agent switch, move, update or create to fix
+  them, and a confirmed session that disappears is never recreated.
+- **External work is not adopted.** No KURISU submission exists yet, so an active session or pending inbox input means
+  work started elsewhere: `blocked { external-activity }`, which also holds the managed slot.
+- **Uncertainty is kept.** A failed create that may have committed is `uncertain { acknowledgement-lost }`; a declared
+  refusal is `blocked { creation-rejected }`. A failed read on a verified run leaves it `ready` and reports the endpoint
+  unavailable; on anything unverified it is `uncertain { verification-unavailable }`. A write failure after creation
+  leaves the durable `creating` intent, which the next load reconciles read-only.
+- **Lifetimes.** A caller's signal (a closed window) ends only its wait; the owner finishes the operation. Disposal
+  aborts in-flight requests and nothing more is persisted, so a creation that may have committed stays `creating` for
+  the next instance. Neither interrupts, deletes or rolls back anything.
+
+**Store.** One main store, `executionReferences`, declared in
+[`kurisu/index.ts`](../../packages/gui-extensions/src/kurisu/index.ts) as raw JSON and decoded by the owner as a
+versioned envelope `{ version: 1, runs }`. Each run holds its task and run IDs, configuration (with server and
+environment), native session ID, creation time, preparation state and the verified native checkpoint (project ID and
+session creation time). A store-level decode fallback would turn an unreadable value into an empty list; with raw JSON
+an unsupported or malformed envelope blocks new preparation and stays stored for diagnosis. No credential, transcript,
+tool output or copy of the native database is stored.
+
+**Limits.** The SDK server ID is the logical association. A PID or port change is not proof that the native database
+changed, and a successful inspection is not proof that it stayed the same (hence the checkpoint). Environment
+selection only names the endpoint; it provisions nothing. Workspace selection is not a sandbox. At app start the
+extension's restore ran before the sidecar was ready (observed), so it returned unavailable and waits for the next
+explicit validation; there is no polling yet. A `ready` association does not mean that observation is connected or
+that a prompt may be sent.

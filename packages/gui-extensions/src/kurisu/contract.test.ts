@@ -98,6 +98,7 @@ const snapshot = {
   ...association,
   native: { server, session },
   requested: configuration,
+  preparation: { state: "ready", at: 800 },
   submission: {
     id: "ksb_01",
     key: "compose-7f3a",
@@ -344,6 +345,61 @@ describe("observations", () => {
   })
 })
 
+describe("payload byte budget", () => {
+  // Three UTF-8 bytes per code unit: field limits count code units, the Ipc limit counts bytes.
+  const wide = (length: number) => "あ".repeat(length)
+  const entry = (length: number) => ({ source: "user", content: { text: wide(length), complete: true } }) as const
+  const bytes = <T>(value: T) => new TextEncoder().encode(JSON.stringify(value)).byteLength
+
+  test("rejects a request whose fields are each in bounds but whose encoding exceeds 1 MiB", () => {
+    const request = {
+      ...newRun,
+      context: Array.from({ length: ExecutionLimits.contextEntries }, () => entry(ExecutionLimits.contextText)),
+    }
+
+    expect(bytes(request)).toBeGreaterThan(ExecutionLimits.payloadBytes)
+    expect(Schema.decodeUnknownExit(SubmitRequest)(request)._tag).toBe("Failure")
+  })
+
+  test("accepts large Unicode input that fits and never truncates it", () => {
+    const request = { ...newRun, context: Array.from({ length: 4 }, () => entry(ExecutionLimits.contextText)) }
+    const value = roundTrip(SubmitRequest, request)
+    expect(value.context.map((item) => item.content.text.length)).toEqual(Array(4).fill(ExecutionLimits.contextText))
+  })
+
+  test("counts nested collections in replies as well as requests", () => {
+    const tool = (call: number) => ({
+      ref: { server, session, message: assistant, call: `call_${call}` },
+      name: "shell",
+      status: "succeeded",
+      excerpt: { text: wide(ExecutionLimits.excerpt), complete: false },
+      attribution: { session, role: "run", certainty: "exact" },
+    })
+
+    const oversized = {
+      id: "krp_02",
+      version: 1,
+      at: 1,
+      ...association,
+      submission: "ksb_01",
+      revision: 1,
+      responses: [],
+      tools: Array.from({ length: ExecutionLimits.list }, (_, index) => tool(index)),
+      changes: [],
+      verification: [],
+      agentAssessment: [],
+      outstanding: [],
+      residual: { state: "unknown", items: [] },
+      gaps: [],
+      complete: false,
+      assessment: { state: "unassessed" },
+    }
+
+    expect(Schema.decodeUnknownExit(Report)(oversized)._tag).toBe("Failure")
+    expect(Schema.decodeUnknownExit(Report)({ ...oversized, tools: oversized.tools.slice(0, 8) })._tag).toBe("Success")
+  })
+})
+
 describe("report and assessment", () => {
   const report = {
     id: "krp_01",
@@ -440,7 +496,7 @@ test("the lifecycle example in execution-contract.md is representable", () => {
   expect(decoded.map((step) => step.execution.state)).toEqual(["running", "unknown", "ended"])
 })
 
-test("the live Kurisu Ipc still exposes only its mode operations", () => {
-  expect(Object.keys(Kurisu.spec.methods)).toEqual(["mode", "setMode"])
+test("the live Kurisu Ipc exposes only its working operations", () => {
+  expect(Object.keys(Kurisu.spec.methods)).toEqual(["mode", "setMode", "inspectServer"])
   expect(Object.keys(Kurisu.spec)).toEqual(["id", "methods"])
 })

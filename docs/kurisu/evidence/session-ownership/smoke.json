@@ -1,0 +1,281 @@
+{
+  "commit": "650cd8bba8 (execution-contract) plus the uncommitted Milestone 3 changes on session-ownership, as committed with this evidence",
+  "date": "2026-10-18",
+  "environment": "Windows 11; isolated profile <profile> started only through `bun run kurisu:dev --mock`; source service 2.0.0-local; scripted model kurisu-mock/scripted",
+  "method": "A Bun script ran the production createExecution (packages/gui-extensions/src/kurisu/execution/execution.ts) against the isolated service. Its endpoint was built like ctx.serverEndpoints.get(\"sidecar\") (URL plus an authorization header, never printed), and its store was the KURISU extension's real main-store row (state table, name extension.kurisu, key executionReferences) in the isolated app's drafts.sqlite. The app was then stopped and relaunched so the extension's own main entry restored the row.",
+  "inspect": {
+    "sidecar": {
+      "result": "available",
+      "server": "sidecar",
+      "at": 1792329391332,
+      "version": "2.0.0-local-1792329244197",
+      "local": true
+    },
+    "unknownServer": {
+      "result": "failed",
+      "server": "remote-1",
+      "at": 1792329391341,
+      "error": "endpoint-unavailable",
+      "summary": "The app has no endpoint for this server."
+    }
+  },
+  "firstPreparation": {
+    "note": "Found a comparison bug: the service reports an absent model variant as \"default\" (core session/info.ts). The owner blocked the run as divergent and made no corrective call. Fixed by comparing variant ?? \"default\" on both sides; regression test added.",
+    "result": {
+      "result": "blocked",
+      "run": "krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e",
+      "preparation": {
+        "state": "blocked",
+        "at": 1792329346488,
+        "reason": "divergent-configuration",
+        "divergent": [
+          "model"
+        ]
+      }
+    }
+  },
+  "secondPreparation": {
+    "result": {
+      "result": "ready",
+      "run": "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+      "task": "ktk_d6acc4bb-943b-4980-a715-789093f6d91b",
+      "session": "ses_eb0d7e30dffeTKG5h50MOB6Dgl"
+    },
+    "repeat": {
+      "result": "ready",
+      "run": "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+      "task": "ktk_d6acc4bb-943b-4980-a715-789093f6d91b",
+      "session": "ses_eb0d7e30dffeTKG5h50MOB6Dgl"
+    },
+    "nativeSession": {
+      "id": "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+      "location": {
+        "directory": "<profile>\\workspace"
+      },
+      "agent": "build",
+      "model": {
+        "id": "scripted",
+        "providerID": "kurisu-mock",
+        "variant": "default"
+      },
+      "permissions": [
+        {
+          "action": "edit",
+          "resource": "*",
+          "effect": "ask"
+        }
+      ],
+      "outcome": null,
+      "messages": 0,
+      "inbox": 0,
+      "active": false
+    }
+  },
+  "storedAfterPreparation": {
+    "version": 1,
+    "runs": [
+      {
+        "run": "krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e",
+        "task": "ktk_db3f693c-d512-4b3d-8533-9d8eeea15472",
+        "configuration": {
+          "target": {
+            "backend": "opencode",
+            "server": "sidecar",
+            "environment": "local"
+          },
+          "workspace": "<profile>\\workspace",
+          "agent": "build",
+          "model": {
+            "id": "scripted",
+            "providerID": "kurisu-mock"
+          },
+          "permissions": [
+            {
+              "action": "edit",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ]
+        },
+        "session": "ses_eb0d89256ffeplgcyS0lqG745s",
+        "created": 1792329346473,
+        "preparation": {
+          "state": "blocked",
+          "at": 1792329346488,
+          "reason": "divergent-configuration",
+          "divergent": [
+            "model"
+          ]
+        }
+      },
+      {
+        "run": "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+        "task": "ktk_d6acc4bb-943b-4980-a715-789093f6d91b",
+        "configuration": {
+          "target": {
+            "backend": "opencode",
+            "server": "sidecar",
+            "environment": "local"
+          },
+          "workspace": "<profile>\\workspace",
+          "agent": "build",
+          "model": {
+            "id": "scripted",
+            "providerID": "kurisu-mock"
+          },
+          "permissions": [
+            {
+              "action": "edit",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ]
+        },
+        "session": "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+        "created": 1792329391346,
+        "preparation": {
+          "state": "ready",
+          "at": 1792329391375
+        },
+        "checkpoint": {
+          "project": "2ea005889494e3c374f484b1782f9de322d9a0ee",
+          "created": 1792329391359
+        }
+      }
+    ]
+  },
+  "reload": {
+    "note": "Launcher process tree stopped and relaunched with the same profile. The extension's main entry ran restore before the background service was ready, so the ready run returned unavailable and its record was left untouched; the blocked run stayed blocked without any request. No polling is implemented, so revalidation waits for the next explicit call.",
+    "mainLog": [
+      "21:18:39.537 kurisu execution restore { run: krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e, result: blocked }",
+      "21:18:39.538 kurisu execution restore { run: krn_f7556c0d-5907-4001-bad9-7efe1b1e2323, result: unavailable }",
+      "21:18:46.829 v2 CLI background service ready"
+    ],
+    "storedRowUnchangedAcrossFirstReload": true
+  },
+  "explicitValidationAfterReload": {
+    "before": [
+      [
+        "krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e",
+        "ses_eb0d89256ffeplgcyS0lqG745s",
+        {
+          "state": "blocked",
+          "at": 1792329346488,
+          "reason": "divergent-configuration",
+          "divergent": [
+            "model"
+          ]
+        }
+      ],
+      [
+        "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+        "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+        {
+          "state": "ready",
+          "at": 1792329391375
+        }
+      ]
+    ],
+    "results": [
+      {
+        "result": "blocked",
+        "run": "krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e",
+        "preparation": {
+          "state": "blocked",
+          "at": 1792329346488,
+          "reason": "divergent-configuration",
+          "divergent": [
+            "model"
+          ]
+        }
+      },
+      {
+        "result": "ready",
+        "run": "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+        "task": "ktk_d6acc4bb-943b-4980-a715-789093f6d91b",
+        "session": "ses_eb0d7e30dffeTKG5h50MOB6Dgl"
+      }
+    ],
+    "after": [
+      [
+        "krn_1dfa0cc9-cbe7-491d-8a02-bb2907df3f8e",
+        "ses_eb0d89256ffeplgcyS0lqG745s",
+        {
+          "state": "blocked",
+          "at": 1792329346488,
+          "reason": "divergent-configuration",
+          "divergent": [
+            "model"
+          ]
+        }
+      ],
+      [
+        "krn_f7556c0d-5907-4001-bad9-7efe1b1e2323",
+        "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+        {
+          "state": "ready",
+          "at": 1792329570157
+        }
+      ]
+    ],
+    "native": [
+      {
+        "id": "ses_eb0d89256ffeplgcyS0lqG745s",
+        "location": {
+          "directory": "<profile>\\workspace"
+        },
+        "agent": "build",
+        "model": {
+          "id": "scripted",
+          "providerID": "kurisu-mock",
+          "variant": "default"
+        },
+        "permissions": [
+          {
+            "action": "edit",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ],
+        "outcome": null,
+        "messages": 0,
+        "inbox": 0,
+        "active": false
+      },
+      {
+        "id": "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+        "location": {
+          "directory": "<profile>\\workspace"
+        },
+        "agent": "build",
+        "model": {
+          "id": "scripted",
+          "providerID": "kurisu-mock",
+          "variant": "default"
+        },
+        "permissions": [
+          {
+            "action": "edit",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ],
+        "outcome": null,
+        "messages": 0,
+        "inbox": 0,
+        "active": false
+      }
+    ]
+  },
+  "nativeSessionsOnService": [
+    "ses_eb0d7e30dffeTKG5h50MOB6Dgl",
+    "ses_eb0d89256ffeplgcyS0lqG745s"
+  ],
+  "mockModelRequests": {
+    "launch1": 0,
+    "launch2": 0,
+    "launch3": 0
+  },
+  "isolation": "Real OpenCode was not running before or after; its database, service and config files had the same size and modification time, and the opencode:// handler was unchanged. Only processes started by the launcher were stopped.",
+  "notExercised": "inspectServer was not called from a window in the live app (covered through the Kurisu Ipc codecs in execution.test.ts)."
+}
