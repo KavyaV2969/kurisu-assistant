@@ -11,3 +11,33 @@
 
 The specification's section 29 was inspected at dev commit `63c1a27`, which is not in this fork's history; the tag
 above is the pinned baseline. Results for this baseline are in [`baseline.md`](baseline.md).
+
+## Public API dependencies
+
+The execution bridge will depend on these public client calls (traced and exercised in
+[`execution-trace.md`](execution-trace.md)); recheck them on every upstream merge:
+
+- `event.subscribe` through the shared promise-client wrapper, and the `server.connected`-first ordering of
+  `/api/event`;
+- `session.create` (explicit `location`, caller `id`, `permissions`), `session.get`, `session.active`,
+  `session.prompt` (caller `id`, `resume`), `session.inbox.list`, `session.interrupt`, `message.list`;
+- `permission.list/get` and `session.form.list` for observation only;
+- the `session.inbox.*`, `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*`,
+  `permission.asked/replied` and `form.*` event shapes and their `sessionID`, `inboxID`, `assistantMessageID`, tool
+  call and request ID fields;
+- main-process `ctx.serverEndpoints.get(id)` and renderer `ServerRef.client`.
+
+Experimental routes in use or considered: `session.wait`, `session.log`.
+
+## Confirmed recovery limitations (v2.0.32)
+
+Observed on 18 October 2026; evidence in [`evidence/execution-recovery/`](evidence/execution-recovery/README.md).
+
+- A permission rejection without a message, and (by source) a cancelled question, settle as
+  `session.execution.interrupted` with `reason: "shutdown"`. The recovery claim is kept and the service resumes the
+  session at its next start. Upstream defect; follow-up in [`execution-trace.md`](execution-trace.md#blockers-and-follow-up).
+- The managed service does not persist durable event payloads, so `session.log` replays nothing before `log.synced`.
+- Pending permissions and forms are process memory. Interrupt and process death remove them without a
+  `permission.replied` event.
+- After a restart, the first recovery events are committed before subscribers can connect.
+- `session.status` and `session.idle` are declared public events but are not emitted.

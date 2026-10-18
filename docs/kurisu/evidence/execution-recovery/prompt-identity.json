@@ -1,0 +1,188 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "Prompt ID reuse through session.prompt / session.synthetic with one caller-chosen message ID",
+  "sessionA": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+  "sessionB": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+  "promptID": "msg_m1_idem_1792312234437",
+  "steps": [
+    {
+      "label": "admit pending (resume:false)",
+      "ok": {
+        "id": "msg_m1_idem_1792312234437",
+        "type": "user",
+        "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+        "delivery": "steer",
+        "text": "first payload"
+      }
+    },
+    {
+      "label": "retry pending, changed text (resume:false)",
+      "ok": {
+        "id": "msg_m1_idem_1792312234437",
+        "type": "user",
+        "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+        "delivery": "steer",
+        "text": "first payload"
+      }
+    },
+    {
+      "label": "inbox after pending retry",
+      "inbox": [
+        {
+          "id": "msg_m1_idem_1792312234437",
+          "text": "first payload"
+        }
+      ]
+    },
+    {
+      "label": "same id, other session",
+      "error": {
+        "tag": "ConflictError",
+        "message": "Prompt message ID conflicts with an existing durable record: msg_m1_idem_1792312234437"
+      }
+    },
+    {
+      "label": "same id, synthetic type",
+      "error": {
+        "tag": "ConflictError",
+        "message": "Synthetic input ID conflicts with an existing durable record: msg_m1_idem_1792312234437"
+      }
+    },
+    {
+      "label": "retry pending, resume default (wakes)",
+      "ok": {
+        "id": "msg_m1_idem_1792312234437",
+        "type": "user",
+        "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+        "delivery": "steer",
+        "text": "first payload"
+      }
+    },
+    {
+      "label": "retry after delivery, changed text",
+      "ok": {
+        "id": "msg_m1_idem_1792312234437",
+        "type": "user",
+        "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+        "delivery": "steer",
+        "text": "first payload"
+      }
+    }
+  ],
+  "visibleUserMessages": [
+    {
+      "id": "msg_m1_idem_1792312234437",
+      "text": "first payload"
+    }
+  ],
+  "eventsAfterRetryOfDeliveredPrompt": [
+    {
+      "id": "evt_14e2257f5001a9Tqy47Dxq0c49",
+      "type": "session.execution.started",
+      "seq": 11,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    },
+    {
+      "id": "evt_14e2257fa0011eRGuTgxd02Uvx",
+      "type": "session.execution.succeeded",
+      "seq": 12,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    }
+  ],
+  "events": [
+    {
+      "id": "evt_14e2251c2001OCm53i37yhF9S4",
+      "type": "session.created",
+      "seq": 0,
+      "sessionID": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+      "created": {
+        "location": "<profile>\\workspace"
+      }
+    },
+    {
+      "id": "evt_14e2251c9001tdPYfRwy9F4ncA",
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "inboxID": "msg_m1_idem_1792312234437",
+      "item": {
+        "type": "user",
+        "delivery": "steer",
+        "text": "first payload"
+      }
+    },
+    {
+      "id": "evt_14e2251da001e3EDwZ2e9gSvq1",
+      "type": "session.execution.started",
+      "seq": 2,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    },
+    {
+      "id": "evt_14e2251e6001io5TYqgesfrrao",
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "inboxID": "msg_m1_idem_1792312234437"
+    },
+    {
+      "id": "evt_14e225202001ljHbh3TtCilVPx",
+      "type": "session.step.started",
+      "seq": 5,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "assistantMessageID": "msg_14e2251ec001TCVTPdmaKrpuTG",
+      "agent": "build"
+    },
+    {
+      "id": "evt_14e2252040018gkKfqCfgwAw8C",
+      "type": "session.text.started",
+      "seq": 6,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "assistantMessageID": "msg_14e2251ec001TCVTPdmaKrpuTG",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e225208002gJf4EVfRkh5MGl",
+      "type": "session.text.ended",
+      "seq": 7,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "assistantMessageID": "msg_14e2251ec001TCVTPdmaKrpuTG",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e22520a0018oV69rAh9oxNYM",
+      "type": "session.step.streamed",
+      "seq": 8,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "assistantMessageID": "msg_14e2251ec001TCVTPdmaKrpuTG"
+    },
+    {
+      "id": "evt_14e22520d001bUit9psPKEu0f9",
+      "type": "session.step.ended",
+      "seq": 9,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+      "assistantMessageID": "msg_14e2251ec001TCVTPdmaKrpuTG",
+      "finish": "stop"
+    },
+    {
+      "id": "evt_14e2252100013cIZBU5nwcPQn7",
+      "type": "session.execution.succeeded",
+      "seq": 10,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    },
+    {
+      "id": "evt_14e2257f5001a9Tqy47Dxq0c49",
+      "type": "session.execution.started",
+      "seq": 11,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    },
+    {
+      "id": "evt_14e2257fa0011eRGuTgxd02Uvx",
+      "type": "session.execution.succeeded",
+      "seq": 12,
+      "sessionID": "ses_eb1ddae5bffe6bfBiMa8AS7TrL"
+    }
+  ]
+}

@@ -1,0 +1,355 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "S4: edit:ask, MOCK:WRITE, reply once, observe success, restart twice, check the work was not rerun",
+  "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+  "promptID": "msg_m1_p8cg4mdc",
+  "permissionRequestID": "per_14e223ce9001tY9DELHf1vvPmv",
+  "terminalEvent": {
+    "id": "evt_14e223d6d001KgO1Vc7exeqcAP",
+    "type": "session.execution.succeeded",
+    "seq": 17,
+    "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet"
+  },
+  "publicEventsBeforeRestart": [
+    {
+      "id": "evt_14e222f610017OKRb3fZlaqEQq",
+      "type": "server.connected"
+    },
+    {
+      "id": "evt_14e223c980013w9qgzj8I84zVs",
+      "type": "session.created",
+      "seq": 0,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "created": {
+        "permissions": [
+          {
+            "action": "edit",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ],
+        "location": "<profile>\\workspace"
+      }
+    },
+    {
+      "id": "evt_14e223ca9001UVKxQjg7djR0Wc",
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "inboxID": "msg_m1_p8cg4mdc",
+      "item": {
+        "type": "user",
+        "delivery": "steer",
+        "text": "MOCK:WRITE <profile>\\workspace\\s4-completed.txt"
+      }
+    },
+    {
+      "id": "evt_14e223cac0011f4OFnbf656ad5",
+      "type": "session.execution.started",
+      "seq": 2,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet"
+    },
+    {
+      "id": "evt_14e223cb70011OdEorEX4AWb07",
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "inboxID": "msg_m1_p8cg4mdc"
+    },
+    {
+      "id": "evt_14e223ccf001wLHrXOWClOsOn9",
+      "type": "session.step.started",
+      "seq": 5,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "agent": "build"
+    },
+    {
+      "id": "evt_14e223cd4001HYJcd3RnCuViXg",
+      "type": "session.tool.input.started",
+      "seq": 6,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "toolCallID": "call_1792312229069",
+      "name": "write"
+    },
+    {
+      "id": "evt_14e223cda001H6LQx9gPZt37aQ",
+      "type": "session.tool.input.ended",
+      "seq": 7,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "toolCallID": "call_1792312229069"
+    },
+    {
+      "id": "evt_14e223cdd001SSiEVvrxsMvOZj",
+      "type": "session.tool.called",
+      "seq": 8,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "toolCallID": "call_1792312229069",
+      "input": {
+        "path": "<profile>\\workspace\\s4-completed.txt",
+        "content": "kurisu mock write\n"
+      }
+    },
+    {
+      "id": "evt_14e223ce2001YzAKPOzV2se5P9",
+      "type": "session.step.streamed",
+      "seq": 9,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55"
+    },
+    {
+      "id": "evt_14e223ce9002o7HiMyLmxV23bt",
+      "type": "permission.asked",
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "action": "edit",
+      "resources": [
+        "s4-completed.txt"
+      ],
+      "requestID": "per_14e223ce9001tY9DELHf1vvPmv"
+    },
+    {
+      "id": "evt_14e223cf0001tPqVj4Qa6yOdCW",
+      "type": "permission.replied",
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "requestID": "per_14e223ce9001tY9DELHf1vvPmv",
+      "reply": "once"
+    },
+    {
+      "id": "evt_14e223d0a001mw6jXrdTiu4NNk",
+      "type": "session.tool.success",
+      "seq": 10,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "toolCallID": "call_1792312229069"
+    },
+    {
+      "id": "evt_14e223d0f001JSB6bcvV87Lhrb",
+      "type": "session.step.ended",
+      "seq": 11,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223cbd001T01pMk4hulAX55",
+      "finish": "tool-calls"
+    },
+    {
+      "id": "evt_14e223d4d001THH1gK6ejaP9fQ",
+      "type": "session.step.started",
+      "seq": 12,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223d25001LboWVXXdWyd9h9",
+      "agent": "build"
+    },
+    {
+      "id": "evt_14e223d53001ohhxLaGvxxBTa9",
+      "type": "session.text.started",
+      "seq": 13,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223d25001LboWVXXdWyd9h9",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e223d5d001iryJ0Gn07geRfE",
+      "type": "session.text.ended",
+      "seq": 14,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223d25001LboWVXXdWyd9h9",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e223d61001lhsVL11da3R7j7",
+      "type": "session.step.streamed",
+      "seq": 15,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223d25001LboWVXXdWyd9h9"
+    },
+    {
+      "id": "evt_14e223d65001B6jGn7v1fnVZmQ",
+      "type": "session.step.ended",
+      "seq": 16,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "assistantMessageID": "msg_14e223d25001LboWVXXdWyd9h9",
+      "finish": "stop"
+    },
+    {
+      "id": "evt_14e223d6d001KgO1Vc7exeqcAP",
+      "type": "session.execution.succeeded",
+      "seq": 17,
+      "sessionID": "ses_eb1ddc371ffeEOfHIBd2JpCAet"
+    }
+  ],
+  "afterSettlement": {
+    "at": "2026-10-18T08:30:30.750Z",
+    "outcome": "succeeded",
+    "timeIdle": 1792312229229,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s4-completed.txt",
+      "exists": true
+    },
+    "messages": [
+      {
+        "id": "msg_m1_p8cg4mdc",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s4-completed.txt"
+      },
+      {
+        "id": "msg_14e223cbd001T01pMk4hulAX55",
+        "type": "assistant",
+        "tools": [
+          {
+            "id": "call_1792312229069",
+            "name": "write",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223d25001LboWVXXdWyd9h9",
+        "type": "assistant",
+        "text": "Mock: the tool finished. Result: Created file successfully: "
+      },
+      {
+        "id": "msg_14e223d6d001KgO1Vc7exeqcAP",
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ]
+  },
+  "claim": {
+    "prerestart": {
+      "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "title": "M1 S4 completed",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312229229
+    },
+    "stopped": {
+      "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "title": "M1 S4 completed",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312229229
+    },
+    "restart1": {
+      "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "title": "M1 S4 completed",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312229229
+    },
+    "prekill": {
+      "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "title": "M1 S4 completed",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312229229
+    },
+    "postdeath": {
+      "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+      "title": "M1 S4 completed",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312229229
+    }
+  },
+  "fileMtime": {
+    "afterCompletion": 1792312229109.5576,
+    "afterRestart": 1792312229109.5576,
+    "afterSecondRestart": 1792312229109.5576
+  },
+  "afterRestart": {
+    "at": "2026-10-18T08:32:17.821Z",
+    "outcome": "succeeded",
+    "timeIdle": 1792312229229,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s4-completed.txt",
+      "exists": true
+    },
+    "messages": [
+      {
+        "id": "msg_m1_p8cg4mdc",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s4-completed.txt"
+      },
+      {
+        "id": "msg_14e223cbd001T01pMk4hulAX55",
+        "type": "assistant",
+        "tools": [
+          {
+            "id": "call_1792312229069",
+            "name": "write",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223d25001LboWVXXdWyd9h9",
+        "type": "assistant",
+        "text": "Mock: the tool finished. Result: Created file successfully: "
+      },
+      {
+        "id": "msg_14e223d6d001KgO1Vc7exeqcAP",
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ]
+  },
+  "afterSecondRestart": {
+    "at": "2026-10-18T08:35:00.072Z",
+    "outcome": "succeeded",
+    "timeIdle": 1792312229229,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s4-completed.txt",
+      "exists": true
+    },
+    "messages": [
+      {
+        "id": "msg_m1_p8cg4mdc",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s4-completed.txt"
+      },
+      {
+        "id": "msg_14e223cbd001T01pMk4hulAX55",
+        "type": "assistant",
+        "tools": [
+          {
+            "id": "call_1792312229069",
+            "name": "write",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223d25001LboWVXXdWyd9h9",
+        "type": "assistant",
+        "text": "Mock: the tool finished. Result: Created file successfully: "
+      },
+      {
+        "id": "msg_14e223d6d001KgO1Vc7exeqcAP",
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ]
+  }
+}

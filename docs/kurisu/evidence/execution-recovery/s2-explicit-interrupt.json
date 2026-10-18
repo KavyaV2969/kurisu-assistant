@@ -1,0 +1,338 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "S2: edit:ask, MOCK:WRITE, while the permission request is pending call session.interrupt with resume:false, wait for settlement, restart, observe without prompting",
+  "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+  "promptID": "msg_m1_xnxj737m",
+  "permissionRequestID": "per_14e223684001CpkJBU2Vr3bT1y",
+  "interrupt": {
+    "response": {
+      "interrupted": true
+    },
+    "requestSentAtMs": 1838,
+    "responseAtMs": 1851,
+    "note": "request and response times are ms since harness start; event receipt was not timestamped (see execution-trace.md)"
+  },
+  "terminalEvent": {
+    "id": "evt_14e223692001wa0NtsaiwWXoyO",
+    "type": "session.execution.interrupted",
+    "seq": 12,
+    "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+    "reason": "user"
+  },
+  "permissionRepliedEventForInterruptedRequest": null,
+  "publicEventsBeforeRestart": [
+    {
+      "id": "evt_14e222f610017OKRb3fZlaqEQq",
+      "type": "server.connected"
+    },
+    {
+      "id": "evt_14e223631001xDReLWLPRDZbgu",
+      "type": "session.created",
+      "seq": 0,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "created": {
+        "permissions": [
+          {
+            "action": "edit",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ],
+        "location": "<profile>\\workspace"
+      }
+    },
+    {
+      "id": "evt_14e223640001QMoLMl5jluR69M",
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "inboxID": "msg_m1_xnxj737m",
+      "item": {
+        "type": "user",
+        "delivery": "steer",
+        "text": "MOCK:WRITE <profile>\\workspace\\s2-interrupt.txt"
+      }
+    },
+    {
+      "id": "evt_14e2236460014ZUbLDcdxCTxDm",
+      "type": "session.execution.started",
+      "seq": 2,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6"
+    },
+    {
+      "id": "evt_14e223655001hHlyWRteo2u68y",
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "inboxID": "msg_m1_xnxj737m"
+    },
+    {
+      "id": "evt_14e2236710013Sc9CW0jtXlii5",
+      "type": "session.step.started",
+      "seq": 5,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "agent": "build"
+    },
+    {
+      "id": "evt_14e223675001yAMbvd48AwkeoS",
+      "type": "session.tool.input.started",
+      "seq": 6,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "toolCallID": "call_1792312227438",
+      "name": "write"
+    },
+    {
+      "id": "evt_14e2236780015N6EuHULu1eCOf",
+      "type": "session.tool.input.ended",
+      "seq": 7,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "toolCallID": "call_1792312227438"
+    },
+    {
+      "id": "evt_14e22367c001GXFLazKoulXrQM",
+      "type": "session.tool.called",
+      "seq": 8,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "toolCallID": "call_1792312227438",
+      "input": {
+        "path": "<profile>\\workspace\\s2-interrupt.txt",
+        "content": "kurisu mock write\n"
+      }
+    },
+    {
+      "id": "evt_14e22367f001g2XAU3AniDnhV6",
+      "type": "session.step.streamed",
+      "seq": 9,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1"
+    },
+    {
+      "id": "evt_14e223684002HeLCMavrxMtX58",
+      "type": "permission.asked",
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "action": "edit",
+      "resources": [
+        "s2-interrupt.txt"
+      ],
+      "requestID": "per_14e223684001CpkJBU2Vr3bT1y"
+    },
+    {
+      "id": "evt_14e22368a001NpPahkVXAgXarA",
+      "type": "session.tool.failed",
+      "seq": 10,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "toolCallID": "call_1792312227438",
+      "error": {
+        "type": "aborted",
+        "message": "Tool execution interrupted"
+      }
+    },
+    {
+      "id": "evt_14e22368d001JWxPSB04Pjrtkt",
+      "type": "session.step.failed",
+      "seq": 11,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "assistantMessageID": "msg_14e22365c001QCM6iGCaNzvrT1",
+      "error": {
+        "type": "aborted",
+        "message": "Step interrupted"
+      }
+    },
+    {
+      "id": "evt_14e223692001wa0NtsaiwWXoyO",
+      "type": "session.execution.interrupted",
+      "seq": 12,
+      "sessionID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "reason": "user"
+    }
+  ],
+  "afterSettlement": {
+    "at": "2026-10-18T08:30:28.995Z",
+    "outcome": "interrupted",
+    "timeIdle": 1792312227474,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s2-interrupt.txt",
+      "exists": false
+    },
+    "messages": [
+      {
+        "id": "msg_m1_xnxj737m",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s2-interrupt.txt"
+      },
+      {
+        "id": "msg_14e22365c001QCM6iGCaNzvrT1",
+        "type": "assistant",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        },
+        "tools": [
+          {
+            "id": "call_1792312227438",
+            "name": "write",
+            "status": "error",
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted"
+            }
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223692001wa0NtsaiwWXoyO",
+        "type": "idle",
+        "outcome": "interrupted"
+      }
+    ]
+  },
+  "claim": {
+    "prerestart": {
+      "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "title": "M1 S2 interrupt",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "interrupted",
+      "time_idle": 1792312227474
+    },
+    "stopped": {
+      "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "title": "M1 S2 interrupt",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "interrupted",
+      "time_idle": 1792312227474
+    },
+    "restart1": {
+      "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "title": "M1 S2 interrupt",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "interrupted",
+      "time_idle": 1792312227474
+    },
+    "prekill": {
+      "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "title": "M1 S2 interrupt",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "interrupted",
+      "time_idle": 1792312227474
+    },
+    "postdeath": {
+      "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+      "title": "M1 S2 interrupt",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "interrupted",
+      "time_idle": 1792312227474
+    }
+  },
+  "afterRestart": {
+    "durableLogAfterWatermark": [
+      {
+        "type": "log.synced",
+        "aggregateID": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+        "seq": 12
+      }
+    ],
+    "at": "2026-10-18T08:32:17.813Z",
+    "outcome": "interrupted",
+    "timeIdle": 1792312227474,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s2-interrupt.txt",
+      "exists": false
+    },
+    "messages": [
+      {
+        "id": "msg_m1_xnxj737m",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s2-interrupt.txt"
+      },
+      {
+        "id": "msg_14e22365c001QCM6iGCaNzvrT1",
+        "type": "assistant",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        },
+        "tools": [
+          {
+            "id": "call_1792312227438",
+            "name": "write",
+            "status": "error",
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted"
+            }
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223692001wa0NtsaiwWXoyO",
+        "type": "idle",
+        "outcome": "interrupted"
+      }
+    ]
+  },
+  "afterSecondRestart": {
+    "at": "2026-10-18T08:35:00.034Z",
+    "outcome": "interrupted",
+    "timeIdle": 1792312227474,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s2-interrupt.txt",
+      "exists": false
+    },
+    "messages": [
+      {
+        "id": "msg_m1_xnxj737m",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s2-interrupt.txt"
+      },
+      {
+        "id": "msg_14e22365c001QCM6iGCaNzvrT1",
+        "type": "assistant",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        },
+        "tools": [
+          {
+            "id": "call_1792312227438",
+            "name": "write",
+            "status": "error",
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted"
+            }
+          }
+        ]
+      },
+      {
+        "id": "msg_14e223692001wa0NtsaiwWXoyO",
+        "type": "idle",
+        "outcome": "interrupted"
+      }
+    ]
+  }
+}
