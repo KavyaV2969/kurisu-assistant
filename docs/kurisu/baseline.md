@@ -85,8 +85,9 @@ committed as a regular file. Nothing in Windows settings was changed. The other 
 
 ## Open items
 
-- Upstream's `.github/workflows` run unchanged on this repository. Seven have `schedule:` triggers and others fire on
-  issues, comments and pull requests, and the ones with `branches: [dev]` stay inert only while no `dev` branch
-  exists. They were not changed; see the branch convention in `AGENTS.md`.
+- Upstream's `.github/workflows` are unchanged in this repository. Seven have `schedule:` triggers, others fire on
+  issues, comments and pull requests, and the ones with `branches: [dev]` would run if a `dev` branch were ever
+  pushed. GitHub Actions was therefore disabled for the repository on 18 October 2026. Before re-enabling it, retarget
+  or delete the upstream workflows and write KURISU's own.
 - The full-product feasibility items in the specification (character API, Claude SDK, extension store durability,
   packaged build) have not been started.
