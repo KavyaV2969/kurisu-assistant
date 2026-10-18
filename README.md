@@ -1,3 +1,5 @@
+> **KURISU** is a fork of [OpenCode](https://github.com/anomalyco/opencode) `v2.0.32` that adds a character-driven desktop assistant as a GUI extension. See [`docs/kurisu/architecture.md`](docs/kurisu/architecture.md). The rest of this README is upstream's.
+
 <p align="center">
   <a href="https://opencode.ai">
     <picture>
