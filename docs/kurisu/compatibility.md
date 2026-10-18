@@ -54,3 +54,15 @@ Observed and relied on; recheck on upstream merges:
 - `location.directory` is stored as given; the owner compares it as an exact string.
 - At app start the KURISU main entry can run before the sidecar endpoint exists, so startup validation returns
   unavailable until an explicit check.
+
+## Observation dependencies (Milestone 4)
+
+Observed and relied on; recheck on upstream merges:
+
+- `/api/event` sends `server.connected` after the subscriber is registered, a heartbeat every 15 seconds, and the event
+  shapes in `SessionEvent`, `Permission.Event` and `Form.Event` (validated with those public definitions).
+- The tool name arrives on `session.tool.input.started`; `session.tool.called` does not repeat it.
+- `message.list` (validated with the public `PublicSessionMessage`), `session.list` with `parentID`, `permission.list` and
+  `session.form.list` are the snapshot sources; `session.log` is not used.
+- A respawned service can refuse its first reads after the stream reconnects; reconciliation retries.
+- Desktop main storage encodes stores with `Schema.toCodecJson` and refuses non-JSON values.

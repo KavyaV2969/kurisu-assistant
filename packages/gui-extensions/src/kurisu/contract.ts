@@ -11,8 +11,8 @@ import { Ipc } from "../sdk"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
-// docs/kurisu/execution-trace.md. Only `inspectServer` is callable; every other operation below is a payload schema
-// until the milestone that supplies its handler adds it to `Kurisu`.
+// docs/kurisu/execution-trace.md. Read operations and live events are callable; submission, interruption and reports
+// stay payload schemas until the milestone that supplies their handlers adds them to `Kurisu`.
 
 /**
  * Size bounds, in UTF-16 code units for text and entries for lists. Field bounds alone do not keep a payload small (32
@@ -29,6 +29,7 @@ export const ExecutionLimits = {
   label: 512,
   location: 4_096,
   list: 256,
+  activityPage: 64,
 } as const
 
 const Text = (max: number) => Schema.String.check(Schema.isMaxLength(max))
@@ -274,7 +275,11 @@ export const NativeError = Schema.Struct({ type: Label, message: Text(ExecutionL
  */
 export const EndReason = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("completed") }),
-  Schema.Struct({ kind: Schema.Literal("interrupted"), by: Schema.Literals(["user", "inactivity", "superseded"]) }),
+  // `unknown`: recovered from an idle marker, which records that the period was interrupted but not why.
+  Schema.Struct({
+    kind: Schema.Literal("interrupted"),
+    by: Schema.Literals(["user", "inactivity", "superseded", "unknown"]),
+  }),
   Schema.Struct({ kind: Schema.Literal("error"), error: NativeError }),
   Schema.Struct({ kind: Schema.Literal("unknown") }),
 ]).pipe(Schema.toTaggedUnion("kind"))
@@ -472,6 +477,7 @@ export const ObservationGap = Schema.Struct({
     "change-attribution",
     "background-activity",
     "report-source",
+    "commentary",
   ]),
   description: Text(ExecutionLimits.label),
   from: Schema.optional(Timestamp),
@@ -539,6 +545,48 @@ export const ObservedConfiguration = Schema.Struct({
 export type ObservedConfiguration = typeof ObservedConfiguration.Type
 
 /**
+ * Why a read, reconciliation or observation of a run could not be served. `session-not-tracked` is a session that is
+ * not the run's own and not a verified descendant of it.
+ */
+export const ReadFailure = Schema.Literals([
+  "run-not-found",
+  "store-invalid",
+  "endpoint-unavailable",
+  "authentication-failed",
+  "unreachable",
+  "unsupported-response",
+  "session-not-tracked",
+])
+
+export type ReadFailure = typeof ReadFailure.Type
+
+/**
+ * How far KURISU's view of the run can be trusted now.
+ * - `readiness`: `ready` only while the run's server stream is connected and the run was reconciled on that
+ *   connection; the later submission milestone waits for it.
+ * - `reconciliation`: the last snapshot refresh. `stale` means live events arrived during it and another is due.
+ * - `origin`: who started the activity observed in the run's sessions. No KURISU submission exists yet, so any activity
+ *   is `external`; it is never given a submission identity.
+ * - `pendingInput`: native inbox items KURISU did not admit.
+ * - `failure`: KURISU could not record or represent control state; readiness stays off until a later reconciliation.
+ */
+export const ObservationStatus = Schema.Struct({
+  readiness: Schema.Literals(["not-ready", "ready"]),
+  reconciliation: Schema.Union([
+    Schema.Struct({ state: Schema.Literal("never") }),
+    Schema.Struct({ state: Schema.Literal("running"), since: Timestamp }),
+    Schema.Struct({ state: Schema.Literal("current"), at: Timestamp }),
+    Schema.Struct({ state: Schema.Literal("stale"), since: Timestamp }),
+    Schema.Struct({ state: Schema.Literal("failed"), at: Timestamp, error: ReadFailure }),
+  ]).pipe(Schema.toTaggedUnion("state")),
+  origin: Schema.Literals(["none", "external"]),
+  pendingInput: NonNegativeInt,
+  failure: Schema.optional(Schema.Literals(["recording-failed", "unrepresentable"])),
+})
+
+export type ObservationStatus = typeof ObservationStatus.Type
+
+/**
  * A's authoritative view of one run. Each dimension is independent: admission can be uncertain while delivery was
  * observed, execution can be unknown while the last observation is kept, and there is no single waiting reason.
  */
@@ -554,8 +602,11 @@ export const ExecutionSnapshot = Schema.Struct({
   submission: Schema.optional(SubmissionState),
   execution: Execution,
   connection: Connection,
+  observation: ObservationStatus,
   interruption: Schema.optional(Interruption),
   interactions: List(Interaction),
+  /** Every interaction KURISU tracks for the run; more than `interactions` holds when the list was bounded. */
+  interactionTotal: NonNegativeInt,
   report: ReportStatus,
   gaps: List(ObservationGap),
   assessment: Assessment,
@@ -677,7 +728,7 @@ export const ReconcileReply = Schema.Union([
   Schema.Struct({ result: Schema.Literal("reconciled"), snapshot: ExecutionSnapshot }),
   Schema.Struct({
     result: Schema.Literal("unavailable"),
-    reason: Schema.Literals(["run-not-found", "server-unavailable"]),
+    reason: ReadFailure,
   }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
@@ -729,6 +780,13 @@ const ObservationBase = {
   }),
   attribution: Attribution,
   activity: Activity,
+  /**
+   * `live`: observed as it happened, the only kind delivered as an `observation` event or to B. `recovered`: read
+   * back from native history (activity pages), never narrated as new.
+   */
+  delivery: Schema.Literals(["live", "recovered"]),
+  /** Who started the activity: no KURISU submission exists yet, so observed work is `external`. */
+  origin: Schema.Literals(["kurisu", "external", "unknown"]),
 }
 
 /**
@@ -795,6 +853,85 @@ export const Observation = Schema.Union([
 
 export type Observation = typeof Observation.Type
 
+// Read operations ---------------------------------------------------------------------------------------------------
+
+export const RunSummary = Schema.Struct({
+  task: TaskId,
+  run: RunId,
+  server: ServerId,
+  session: SessionID,
+  created: Timestamp,
+  preparation: Preparation,
+})
+
+export type RunSummary = typeof RunSummary.Type
+
+/** `cursor` is the last run of the previous page. */
+export const ListRunsRequest = Schema.Struct({ cursor: Schema.optional(RunId) }).check(WithinPayload)
+
+export type ListRunsRequest = typeof ListRunsRequest.Type
+
+export const ListRunsReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    runs: Schema.Array(RunSummary).check(Schema.isMaxLength(ExecutionLimits.activityPage)),
+    next: Schema.optional(RunId),
+  }),
+  Schema.Struct({ result: Schema.Literal("failed"), error: ReadFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type ListRunsReply = typeof ListRunsReply.Type
+
+export const GetExecutionRequest = Schema.Struct({ run: RunId }).check(WithinPayload)
+
+export type GetExecutionRequest = typeof GetExecutionRequest.Type
+
+/** The cached snapshot, with its uncertainty. Never contacts the service. */
+export const GetExecutionReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("available"), snapshot: ExecutionSnapshot }),
+  Schema.Struct({ result: Schema.Literal("failed"), error: ReadFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type GetExecutionReply = typeof GetExecutionReply.Type
+
+/** A page of native history for the run's session or a verified descendant. `cursor` is the native page cursor. */
+export const GetActivityRequest = Schema.Struct({
+  run: RunId,
+  session: Schema.optional(SessionID),
+  cursor: Schema.optional(Text(ExecutionLimits.label)),
+}).check(WithinPayload)
+
+export type GetActivityRequest = typeof GetActivityRequest.Type
+
+/**
+ * Recovered commentary and tool activity, oldest first, at most `activityPage` items. `omitted` counts items left out to
+ * stay within bounds; `complete` is false when items were omitted or an excerpt was shortened. `next` continues to older
+ * history.
+ */
+export const ActivityPage = Schema.Struct({
+  run: RunId,
+  session: SessionID,
+  items: Schema.Array(Observation).check(Schema.isMaxLength(ExecutionLimits.activityPage)),
+  omitted: NonNegativeInt,
+  complete: Schema.Boolean,
+  next: Schema.optional(Text(ExecutionLimits.label)),
+})
+
+export type ActivityPage = typeof ActivityPage.Type
+
+export const GetActivityReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("available"), page: ActivityPage }),
+  Schema.Struct({ result: Schema.Literal("failed"), error: ReadFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type GetActivityReply = typeof GetActivityReply.Type
+
 // Service inspection --------------------------------------------------------------------------------------------------
 
 export const InspectServerRequest = Schema.Struct({ server: ServerId }).check(WithinPayload)
@@ -855,5 +992,19 @@ export const Kurisu = Ipc.define({
     setMode: { input: Schema.Literals(["chat", "agent"]) },
     /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
     inspectServer: { input: InspectServerRequest, output: InspectServerReply },
+    /** A page of saved task/run/session associations, for restoring the interface. */
+    listRuns: { input: ListRunsRequest, output: ListRunsReply },
+    /** The run's cached snapshot. Never contacts the service. */
+    getExecution: { input: GetExecutionRequest, output: GetExecutionReply },
+    /** Refreshes the run's native facts read-only; concurrent calls for one run share the refresh. */
+    reconcile: { input: ReconcileRequest, output: ReconcileReply },
+    /** A bounded page of recovered native history for the run or a verified descendant session. */
+    getActivity: { input: GetActivityRequest, output: GetActivityReply },
+  },
+  events: {
+    /** A run's snapshot changed. Reload with `getExecution`; events alone are not durable history. */
+    executionChanged: ExecutionSnapshot,
+    /** A live observation. Recovered history is never delivered here. */
+    observation: Observation,
   },
 })

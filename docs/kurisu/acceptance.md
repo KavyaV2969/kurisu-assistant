@@ -84,3 +84,39 @@ record unchanged; an explicit validation afterwards returned the same run and se
 Not covered: `inspectServer` called from a window of the live app (the codecs and handler are tested; the live call
 was made from the smoke script through the same production function). Five key guards were each broken once to
 confirm a test fails (write-before-create, divergence detection, read-before-retry, slot holding, byte budget).
+
+## Milestone 4: live observation and snapshot reconciliation
+
+Verified on 19 October 2026 on branch `live-observation` (built on Milestones 1 to 3). Milestone 3's evidence above is
+unchanged; the rows below are new verification. Semantics are in
+[`execution-contract.md`](execution-contract.md#13-live-observation-and-snapshot-reconciliation-milestone-4). Tests drive
+the production owner and the real public client against a loopback stand-in with a controllable event stream
+([`execution.test.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.test.ts)); the live run is in
+[`live-observation/smoke.json`](evidence/live-observation/smoke.json).
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Confirmed session, transient failure, then missing | Unavailable, then `blocked { missing-session }`; one create in total | test |
+| External activity blocks a run, then ends | Blocked run re-read: execution `running` then `ended`; block kept; work not adopted | test; smoke |
+| Two windows on one server | One native stream for two runs and repeated reads | test |
+| Permission right after connection | Pending with its exact identity after reconciliation | test |
+| Unrelated session and verified child | Unrelated ignored; child commentary attributed `child` with its parent | test |
+| Identical text, duplicate event, revised text | Two messages kept; duplicate ignored; ending replaces fragments | test |
+| Snapshot after newer live events | Running state and pending interaction survive; run read again | test |
+| Stream ends, stalls (45 s, fake timers) or breaks | Readiness withdrawn, one gap, reconnect, reconciliation, gap closed | test; smoke (three service kills) |
+| Endpoint or credential change (15 s check, fake timers) | New stream with the new credential; reconciled | test |
+| Old outcome with newer work | `unknown`, then `running`; never `ended` | test |
+| Permission or form vanishing during a disconnect | `gone` with disposition `unknown` | test; smoke |
+| Character consumer fails or stalls | Ingestion and A's state continue | test |
+| Reload | Revisions rise across the reload; only recovery notices emitted; history returned as `recovered`; no execution request | test; smoke (in-app reservations 256, 512, 768, 1024) |
+| Large output and many interactions | 300 interactions bounded with `interactionTotal`; 100,000-character text marked incomplete; activity page omits 16 of 80 | test |
+| Critical reference write fails | `recording-failed`, not ready, references unchanged | test |
+| Version 1 envelope | Migrated to version 2 with the same run and session | test |
+| Bridge requests | Only GET requests (the event stream included) from the observing owner; native history holds only the user's prompts and service restart notices | smoke |
+
+The live run found five defects, all fixed with tests (details in the smoke evidence): in-app reference writes failed on
+`undefined` values, each failed reconnection added a gap, a failed post-reconnect reconciliation was not retried, tool
+names were lost across a disconnect, and gaps from an earlier instance stayed open after reload.
+
+Not covered: the IPC events reaching a real window (the renderer's IPC transport is private); in-app behaviour is
+evidenced by the stored reference row and the main log. Ten guards were each broken once to confirm a test fails.

@@ -6,8 +6,10 @@ The typed boundary between the KURISU interface (**A**), the character runtime (
 inferred from them (`typeof X.Type`), so there is no second interface hierarchy to keep in step. The native behaviour
 these rules rest on is in [`execution-trace.md`](execution-trace.md).
 
-**Status.** Milestone 3 added the first live operation, `inspectServer`, and the main-owned session preparation in
-section 12. Submission, interruption, reconciliation and reports are still payload schemas only; each is added to the
+**Status.** Milestone 3 added `inspectServer` and the main-owned session preparation (section 12). Milestone 4 added
+live observation, the read operations `listRuns`, `getExecution`, `reconcile` and `getActivity`, and the
+`executionChanged` and `observation` events (section 13). Submission, interruption and reports are still payload
+schemas only; each is added to the
 `Kurisu` Ipc in the milestone that supplies a real handler. Nothing sends a prompt yet. The ownership split is a
 **proposal by C** for A and B to review; it has not been agreed.
 
@@ -246,8 +248,8 @@ Milestone 2 status; Milestone 3 additions are in section 12.
 One owner, `createExecution` in
 [`kurisu/execution/execution.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.ts), runs inside the
 existing main coordinator ([`kurisu/main.ts`](../../packages/gui-extensions/src/kurisu/main.ts)). Operations run one at
-a time. Nothing here sends a prompt, starts model execution, subscribes to events, answers interactions, interrupts,
-deletes or asks OpenCode to resume.
+a time. Nothing here sends a prompt, starts model execution, answers interactions, interrupts, deletes or asks
+OpenCode to resume. (Observation of the prepared sessions arrived in Milestone 4, section 13.)
 
 **Public: `inspectServer({ server })`.** The only new Ipc method. It resolves `ctx.serverEndpoints.get(server)` afresh,
 calls `server.info` through the public promise client with a 15 s timeout and the instance's lifetime signal, and
@@ -290,7 +292,7 @@ Rules the implementation enforces:
 
 **Store.** One main store, `executionReferences`, declared in
 [`kurisu/index.ts`](../../packages/gui-extensions/src/kurisu/index.ts) as raw JSON and decoded by the owner as a
-versioned envelope `{ version: 1, runs }`. Each run holds its task and run IDs, configuration (with server and
+versioned envelope (version 1 in Milestone 3, version 2 since Milestone 4; see section 13). Each run holds its task and run IDs, configuration (with server and
 environment), native session ID, creation time, preparation state and the verified native checkpoint (project ID and
 session creation time). A store-level decode fallback would turn an unreadable value into an empty list; with raw JSON
 an unsupported or malformed envelope blocks new preparation and stays stored for diagnosis. No credential, transcript,
@@ -299,6 +301,118 @@ tool output or copy of the native database is stored.
 **Limits.** The SDK server ID is the logical association. A PID or port change is not proof that the native database
 changed, and a successful inspection is not proof that it stayed the same (hence the checkpoint). Environment
 selection only names the endpoint; it provisions nothing. Workspace selection is not a sandbox. At app start the
-extension's restore ran before the sidecar was ready (observed), so it returned unavailable and waits for the next
-explicit validation; there is no polling yet. A `ready` association does not mean that observation is connected or
+extension's restore ran before the sidecar was ready (observed), so it returned unavailable. Since Milestone 4 the
+observer's stream keeps retrying with backoff and reconciles once the endpoint exists; there is still no polling of
+preparation itself. A `ready` association does not mean that observation is connected or
 that a prompt may be sent.
+
+## 13. Live observation and snapshot reconciliation (Milestone 4)
+
+The owner observes every **verified** association (one with a checkpoint) and exposes factual state to A and bounded
+observations to B. It still submits no prompt, answers no interaction, interrupts nothing and builds no report:
+`report.state` stays `none` and `assessment` stays `unassessed`. Code:
+[`observer.ts`](../../packages/gui-extensions/src/kurisu/execution/observer.ts) (projection and reconciliation),
+[`stream.ts`](../../packages/gui-extensions/src/kurisu/execution/stream.ts) (connections),
+[`references.ts`](../../packages/gui-extensions/src/kurisu/execution/references.ts) (stored associations),
+[`native.ts`](../../packages/gui-extensions/src/kurisu/execution/native.ts) (public wire boundary).
+
+### Ipc
+
+| Operation | Behaviour |
+|---|---|
+| `listRuns({ cursor? })` | Saved associations in creation order, 64 per page; `cursor` is the last run of the previous page |
+| `getExecution({ run })` | The cached `ExecutionSnapshot`; never contacts the service |
+| `reconcile({ run })` | Reads native snapshots and merges them; concurrent calls for a run share one refresh |
+| `getActivity({ run, session?, cursor? })` | A page of native history (16 messages) as `recovered` commentary and tool observations, at most 64 items and 1 MiB, oldest first; `session` must be the run's or a verified descendant (`session-not-tracked` otherwise) |
+| event `executionChanged` | A run's snapshot after any change; reload with `getExecution`, events are not durable history |
+| event `observation` | A `live` observation; recovered history is never delivered here |
+
+Failures are typed `ReadFailure`s (`run-not-found`, `store-invalid`, `endpoint-unavailable`, `authentication-failed`,
+`unreachable`, `unsupported-response`, `session-not-tracked`). Every outbound payload is validated against its Ipc
+schema (including the 1 MiB budget) before emission, because the host only logs encoding failures; a payload that
+cannot be represented sets `observation.failure: "unrepresentable"` and withdraws readiness.
+
+### Contract additions
+
+- `ExecutionSnapshot.observation` (`ObservationStatus`): `readiness` (`ready` only while the stream is connected and the
+  run was reconciled on that connection), `reconciliation` (`never`, `running`, `current`, `stale`, `failed` with a
+  `ReadFailure`), `origin` (`external` for any observed work, since KURISU has submitted none), `pendingInput` and
+  `failure` (`recording-failed` or `unrepresentable`).
+- `ExecutionSnapshot.interactionTotal`: every tracked interaction, when `interactions` had to be bounded.
+- `Observation.delivery` (`live` or `recovered`) and `Observation.origin` (`kurisu`, `external`, `unknown`). No
+  submission ID is ever invented for external work.
+- `EndReason.interrupted.by` gained `unknown` (an idle marker records an interruption but not its reason) and gaps gained
+  the `commentary` source.
+
+### Streams
+
+- One public `event.subscribe()` consumer per SDK server ID, shared by every run and window; the iterator is consumed at
+  once (subscribing alone does not connect). Each attempt resolves the endpoint afresh.
+- `server.connected` then reconciliation of every tracked run on that server gives readiness. An internal
+  `whenReady(run, { signal, timeout })` is the gate for Milestone 5's submission route.
+- Reconnection after end, error or overflow uses 1, 2, 4, 8, 16 s, then 30 s. A stream with no activity (events or the
+  service's 15 s heartbeats, through `onActivity`) for 45 s is replaced. The 15 s request timeout is not applied to it.
+- A main-owned 15 s timer re-resolves each tracked server's endpoint; a changed URL or credential replaces the
+  generation. Comparison data stays in memory.
+- Generations: late results from an obsolete connection are dropped. Disposal stops streams, timers and requests; no
+  cleanup path calls native interruption.
+- A disconnect is reported once per outage (only for a generation that had connected). It keeps the last observation
+  and its time, sets execution `unknown { reason: "disconnected" }`, withdraws readiness and opens one `event-stream` gap,
+  closed (with `until`) by the next successful reconciliation. A failed reconciliation on a live connection is retried
+  with the same backoff.
+
+### Event projection
+
+Correlated by server plus native session, never by the selected tab. Interpreted: execution started, succeeded,
+failed, interrupted; text started, delta, ended; tool input started (it carries the name), called, progress, success,
+failed; inbox enqueued, delivered, cancelled; restart notices; child creation; agent, model, permission and location
+changes and deletion (each triggers a read-only reconciliation); permission asked and replied; form created, replied and
+cancelled. Reasoning, title generation, catalogue updates and unrelated sessions are ignored. Child sessions are tracked
+only when a parent relationship establishes them (a creation event or paged session listing); nothing is attributed by
+timing or text.
+
+- Text is keyed by session, message and ordinal, and tools by call; fragments and progress are coalesced and published
+  at most every 250 ms. A text ending or tool result is an authoritative replacement. Duplicate event IDs are ignored;
+  identical text in different messages is not a duplicate.
+- Lifecycle and interaction changes publish at once; pending text is flushed before a terminal so progress never
+  follows it.
+- Buffers are bounded (128 text and 128 tool entries per run); evicting unpublished output records a gap. Excerpts are
+  bounded with completeness markers; native references stay exact.
+- The reader never awaits HTTP, storage-heavy work or B. B's listeners run later and are never awaited; a failing or
+  stalled listener changes nothing.
+- Native work in a ready association blocks it with `external-activity` (the work is observed, never adopted). A block
+  never lifts automatically; a stronger reason (divergence, identity change, missing session) may replace a weaker one.
+
+### Reconciliation
+
+After every connection, explicit `reconcile`, blocked-run validation and configuration event: session identity and
+configuration, verified children (paged `session.list` by parent, bounded to 64 sessions), `session.active`, the inbox,
+the newest 50 messages, and pending permissions and forms of every tracked session. `session.log` is not used (the
+managed service keeps no replayable payloads, Milestone 1).
+
+- Merge: execution and interactions are skipped if live events changed them while the reads were in flight; the run is
+  then read again. Buffered text is never replayed over a snapshot.
+- Lifecycle: an active session is `running`; the newest activity message decides otherwise. An idle marker newer than
+  any work ends the period (`completed`, `error` or `interrupted { by: "unknown" }`); an older idle marker never ends
+  newer work; work after the last marker with nothing active is `unknown` (`suspended` stays suspended). A session with
+  no activity messages is `not-started`. A missing confirmed session is blocked and its present `unknown`.
+- Interactions: pending requests are taken as listed; one that left the pending set without an observed reply becomes
+  `gone` with disposition `unknown`, never approved, denied or answered. Non-question forms stay generic linked forms.
+- Restart notices are a `recovery` observation, never a new submission. A successful reconciliation emits one compact
+  `recovery` notice (`reconciled`, or `gap` with the closed gap), not historical speech.
+
+### Persistence (envelope version 2)
+
+Each record adds `reserved` (the highest revision it may publish), a compact `observed` lifecycle (state, time, end)
+and up to 8 gaps. Version 1 envelopes migrate explicitly at startup; unreadable or unsupported ones are kept and block
+new work. Revisions are reserved 256 at a time before use and continue above the saved reservation after a reload. A
+failed reference write sets `failure: "recording-failed"` and withdraws readiness while the stored references stay
+intact. Writes are serialised through JSON, since desktop main storage refuses non-JSON values such as `undefined`.
+No transcript or event journal is stored.
+
+### Milestone 3 review corrections
+
+- A session that was verified once (it has a checkpoint) is never recreated: a transient read failure no longer erases
+  that fact, and a later missing answer blocks it as `missing-session`.
+- Blocked runs can be refreshed read-only: their execution facts update, and the block stays.
+- Each operation resolves one endpoint and inspects and acts through that same client.

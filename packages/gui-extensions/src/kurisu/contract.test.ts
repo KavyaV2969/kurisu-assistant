@@ -108,7 +108,9 @@ const snapshot = {
   },
   execution: { state: "running", since: 940, lastObservedAt: 1_000 },
   connection: { state: "connected", since: 100 },
+  observation: { readiness: "ready", reconciliation: { state: "current", at: 990 }, origin: "none", pendingInput: 0 },
   interactions: [pendingPermission],
+  interactionTotal: 1,
   report: { state: "none" },
   gaps: [],
   assessment: { state: "unassessed" },
@@ -121,6 +123,8 @@ const observationBase = {
   source: { server, session, event: "evt_14e223692001wa0NtsaiwWXoyO", seq: 9 },
   attribution: { session, role: "run", certainty: "exact" },
   activity: "continuing",
+  delivery: "live",
+  origin: "external",
 } as const
 
 describe("submission requests", () => {
@@ -497,6 +501,14 @@ test("the lifecycle example in execution-contract.md is representable", () => {
 })
 
 test("the live Kurisu Ipc exposes only its working operations", () => {
-  expect(Object.keys(Kurisu.spec.methods)).toEqual(["mode", "setMode", "inspectServer"])
-  expect(Object.keys(Kurisu.spec)).toEqual(["id", "methods"])
+  expect(Object.keys(Kurisu.spec.methods)).toEqual([
+    "mode",
+    "setMode",
+    "inspectServer",
+    "listRuns",
+    "getExecution",
+    "reconcile",
+    "getActivity",
+  ])
+  expect(Object.keys(Kurisu.spec.events)).toEqual(["executionChanged", "observation"])
 })

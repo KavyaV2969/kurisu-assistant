@@ -1,0 +1,357 @@
+{
+  "commit": "658851805c (session-ownership) plus the uncommitted Milestone 4 changes on live-observation, as committed with this evidence",
+  "date": "2026-10-19",
+  "environment": "Windows 11; fresh isolated profile <profile> started only through `bun run kurisu:dev --mock`; source service 2.0.0-local; scripted model kurisu-mock/scripted",
+  "method": [
+    "A production owner (createExecution) prepared one association into the KURISU extension's real reference row in the isolated app's drafts.sqlite; the app was restarted so its own main entry restored and observed it.",
+    "Native work was started by sending prompts through the public API, playing a user of the native interface; the bridge never sends prompts.",
+    "A second production owner ran from a script behind a recording proxy (memory store seeded from the row), so every request the bridge code sent is listed.",
+    "Disconnection was produced by killing only the verified isolated service process while a permission was pending; the isolated desktop respawned it."
+  ],
+  "defectsFoundAndFixed": [
+    "The in-app owner's reference writes failed: records carried properties set to undefined and desktop main storage refuses non-JSON values. Saves now serialise through JSON; the tests' store now encodes exactly as main storage does (20 tests fail without the fix).",
+    "Each failed reconnection attempt added another stream gap. Only a generation that delivered server.connected now reports a disconnect, and a gap opens once per outage.",
+    "A reconciliation that failed right after reconnecting (the respawned service refused the first reads) was not retried, leaving readiness off and a vanished permission pending. It is now retried with the stream backoff.",
+    "A tool lost its name across a disconnect because tool buffers were cleared. Names are kept; partial text is still dropped.",
+    "Stream gaps recorded by an earlier instance stayed open after reload. A successful reconciliation now closes every open stream gap."
+  ],
+  "inApp": {
+    "rowCheckpoints": [
+      {
+        "when": "after first in-app start (write defect present)",
+        "reserved": 256,
+        "note": "first reservation succeeded; the next write failed and the owner reported recording-failed"
+      },
+      {
+        "when": "after restart with the write fix",
+        "reserved": 512,
+        "observed": "not-started",
+        "preparation": "ready"
+      },
+      {
+        "when": "after native work and a service kill",
+        "reserved": 768,
+        "observed": "ended",
+        "preparation": "blocked/external-activity"
+      },
+      {
+        "when": "after the final reload",
+        "reserved": 1024,
+        "observed": "ended",
+        "preparation": "blocked/external-activity",
+        "openGaps": 0
+      }
+    ],
+    "mainLogAfterFinalReload": [
+      "kurisu execution restore { run: krn_7b2a5469-…, result: blocked }",
+      "no [error] lines"
+    ],
+    "note": "Reconnection after the 19:55:36 kill: the in-app owner's stream reconnected and its reconciliation succeeded at 19:55:43 (its open stream gap was closed then)."
+  },
+  "finalRound": {
+    "observations": [
+      {
+        "at": "2026-10-18T19:57:25.280Z",
+        "revision": 1025,
+        "kind": "recovery",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "gap",
+          "gap": "Stream failed; live events were not received"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:35.759Z",
+        "revision": 1028,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "started"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:35.774Z",
+        "revision": 1031,
+        "kind": "interaction",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "interaction": {
+            "kind": "permission",
+            "request": "per_150974e9a001morpMfOosiNbwl"
+          },
+          "status": "pending"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:36.019Z",
+        "revision": 1033,
+        "kind": "tool",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "name": "write",
+          "phase": "called",
+          "call": "call_1792353455750"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:56.639Z",
+        "revision": 1035,
+        "kind": "recovery",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "gap",
+          "gap": "Stream failed; live events were not received"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:56.853Z",
+        "revision": 1037,
+        "kind": "commentary",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "message": "msg_15097a0c7001QHpvbo7dbcWtcz",
+          "phase": "final",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read, shell, skill, subag",
+          "complete": true
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:56.854Z",
+        "revision": 1038,
+        "kind": "tool",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "name": "write",
+          "phase": "failed",
+          "call": "call_1792353455750"
+        }
+      },
+      {
+        "at": "2026-10-18T19:57:56.857Z",
+        "revision": 1039,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "ended",
+          "end": {
+            "kind": "completed"
+          }
+        }
+      }
+    ],
+    "lastSnapshot": {
+      "at": "2026-10-18T19:58:45.977Z",
+      "revision": 1041,
+      "preparation": "blocked/external-activity",
+      "execution": {
+        "state": "unknown",
+        "since": 1792353525975,
+        "reason": "disconnected",
+        "lastObserved": "ended",
+        "lastObservedAt": 1792353476856
+      },
+      "connection": "reconnecting",
+      "readiness": "not-ready",
+      "reconciliation": {
+        "state": "stale",
+        "since": 1792353525975
+      },
+      "origin": "external",
+      "interactions": [
+        {
+          "kind": "permission",
+          "id": "per_150974e9a001morpMfOosiNbwl",
+          "status": {
+            "state": "gone",
+            "at": 1792353476639,
+            "disposition": "unknown"
+          }
+        }
+      ],
+      "gaps": 5,
+      "openGaps": 1
+    },
+    "requestMethods": {
+      "GET": 23
+    }
+  },
+  "firstRound": {
+    "observations": [
+      {
+        "at": "2026-10-18T19:49:07.163Z",
+        "revision": 513,
+        "kind": "recovery",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "reconciled"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:12.386Z",
+        "revision": 516,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "started"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:12.424Z",
+        "revision": 519,
+        "kind": "commentary",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "message": "msg_1508fa023001UBLoj4tRcLpCPk",
+          "phase": "final",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read, shell, skill, subag",
+          "complete": true
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:12.425Z",
+        "revision": 520,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "ended",
+          "end": {
+            "kind": "completed"
+          }
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:18.043Z",
+        "revision": 523,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "started"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:18.065Z",
+        "revision": 526,
+        "kind": "interaction",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "interaction": {
+            "kind": "permission",
+            "request": "per_1508fb66a001sJ6ZtMQhDXSoqC"
+          },
+          "status": "pending"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:18.313Z",
+        "revision": 528,
+        "kind": "tool",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "name": "write",
+          "phase": "called",
+          "call": "call_1792352958034"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:40.478Z",
+        "revision": 533,
+        "kind": "commentary",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "message": "msg_150900d9f001fPiGaKLt6tpzNW",
+          "phase": "final",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read, shell, skill, subag",
+          "complete": true
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:40.480Z",
+        "revision": 534,
+        "kind": "tool",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "name": "unknown",
+          "phase": "failed",
+          "call": "call_1792352958034"
+        }
+      },
+      {
+        "at": "2026-10-18T19:49:40.490Z",
+        "revision": 535,
+        "kind": "execution",
+        "delivery": "live",
+        "origin": "external",
+        "submission": null,
+        "attribution": "run",
+        "detail": {
+          "change": "ended",
+          "end": {
+            "kind": "completed"
+          }
+        }
+      }
+    ],
+    "requestMethods": {
+      "GET": 21
+    },
+    "note": "Recorded before the gap and retry fixes; shows the multiple-gap and unretried-reconciliation defects."
+  },
+  "nativeHistory": {
+    "userMessages": 5,
+    "syntheticRestartNotices": 3,
+    "note": "Exactly the five prompts sent through the native interface; the three restart notices were added by the service when it resumed claimed work after each kill (Milestone 1 behaviour). No message came from the bridge."
+  },
+  "isolation": "Real OpenCode was not running; its database, service and config files kept the same size and modification time and the opencode:// handler was unchanged. Only processes started by the launcher or the smoke scripts were stopped.",
+  "notExercised": "The IPC events were not received by a real window: the renderer's IPC transport is private. Emission is covered by tests; in-app behaviour is shown by the reference row and main log."
+}

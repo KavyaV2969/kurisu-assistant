@@ -1,3 +1,4 @@
+import type { IpcProvider } from "../sdk"
 import type { MainSetup } from "../sdk/main"
 import { Kurisu } from "./contract"
 import { createExecution } from "./execution/execution"
@@ -9,6 +10,8 @@ import type definition from "./index"
  */
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
+  // Set once the Ipc is provided below; execution emits only after setup, from stream and refresh work.
+  let provider: IpcProvider<typeof Kurisu.spec> | undefined
 
   const execution = createExecution({
     store: ctx.stores.executionReferences,
@@ -16,16 +19,24 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     mode: () => mode.value,
     signal: ctx.scope.signal,
     log: ctx.log,
+    emit: {
+      snapshot: (snapshot) => provider?.emit("executionChanged", snapshot),
+      observation: (observation) => provider?.emit("observation", observation),
+    },
   })
 
-  ctx.provide(Kurisu, {
+  provider = ctx.provide(Kurisu, {
     mode: () => mode.value,
     setMode: (next) => mode.set(next),
-    // A closed window stops only its own wait; inspection is read-only.
+    // A closed window stops only its own wait; every operation here is read-only toward OpenCode.
     inspectServer: (request, caller) => execution.inspect(request.server, caller.signal),
+    listRuns: (request) => execution.listRuns(request.cursor),
+    getExecution: (request) => execution.getExecution(request.run),
+    reconcile: (request) => execution.reconcile(request.run),
+    getActivity: (request) => execution.getActivity(request.run, request.session, request.cursor),
   })
 
-  // Read-only validation of saved associations. An unavailable endpoint leaves them for the next explicit check.
+  // Read-only validation of saved associations, then observation of the verified ones.
   void execution.restore().catch(() => ctx.log.write("error", "kurisu execution restore failed", {}))
 }
 

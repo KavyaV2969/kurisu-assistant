@@ -1,63 +1,37 @@
-import { DateTime, Exit, Option, Schema, Struct } from "effect"
-import { ClientError, OpenCode } from "@opencode/client/promise"
-import { ServerInfo } from "@opencode/protocol/groups/server"
-import { Location } from "@opencode/schema/location"
-import { Session } from "@opencode/schema/session"
+import { Option, Schema } from "effect"
 import { SessionID } from "@opencode/schema/session-id"
-import { SessionMessage } from "@opencode/schema/session-message"
 import type { Persisted } from "../../sdk/core"
 import type { Log, ServerEndpoints } from "../../sdk/main"
 import {
   ExecutionLimits,
-  Preparation,
   RunConfiguration,
   RunId,
   TaskId,
-  Timestamp,
-  type ConfigurationField,
+  type ExecutionSnapshot,
   type InspectFailure,
   type InspectServerReply,
+  type ListRunsReply,
+  type Observation,
+  type Preparation,
   type ServerId,
 } from "../contract"
+import {
+  NativeActive,
+  NativeInbox,
+  NativeSession,
+  ServerInfo,
+  association,
+  call,
+  connect,
+  decoded,
+  type NativeConnection,
+} from "./native"
+import { createObserver } from "./observer"
+import { createReferences, type RunRecord } from "./references"
 
-// The KURISU execution owner, one per main instance. This milestone prepares and validates native session
-// associations only: it never sends a prompt, resumes, interrupts or deletes anything. See
-// docs/kurisu/execution-contract.md for the semantics.
-
-/** Bound on each native request, so a stalled service cannot hold the single owner forever. */
-const REQUEST_TIMEOUT = 15_000
-
-/** One run's persisted association. `checkpoint` is the native identity seen when it was last verified. */
-const RunRecord = Schema.Struct({
-  run: RunId,
-  task: TaskId,
-  configuration: RunConfiguration,
-  session: SessionID,
-  created: Timestamp,
-  preparation: Preparation,
-  checkpoint: Schema.optional(Schema.Struct({ project: Schema.String, created: Schema.Finite })),
-})
-
-type RunRecord = typeof RunRecord.Type
-
-/**
- * The stored envelope. The store itself holds raw JSON so that a record this version cannot read is kept for diagnosis
- * instead of silently reading as empty.
- */
-const References = Schema.Struct({ version: Schema.Literal(1), runs: Schema.Array(RunRecord) })
-
-type References = typeof References.Type
-
-/** The native session as the public API returns it (`Session.Info` with a public location). */
-const NativeSession = Schema.Struct({ ...Struct.omit(Session.Info.fields, ["location"]), location: Location.PublicRef })
-
-type NativeSession = typeof NativeSession.Type
-
-const NativeActive = Schema.Record(SessionID, Schema.Struct({ type: Schema.Literal("running") }))
-
-const NativeInbox = Schema.Array(Schema.Struct({ id: SessionMessage.ID }))
-
-const HttpStatus = Schema.Struct({ status: Schema.Number })
+// The KURISU execution owner, one per main instance. It prepares and validates native session associations
+// (references.ts holds them) and observes the verified ones (observer.ts). It never sends a prompt, answers an
+// interaction, resumes, interrupts or deletes anything. Semantics: docs/kurisu/execution-contract.md.
 
 const summaries = {
   "endpoint-unavailable": "The app has no endpoint for this server.",
@@ -65,11 +39,6 @@ const summaries = {
   unreachable: "The service did not answer in time or refused the connection.",
   "unsupported-response": "The service answered in a form this client does not support.",
 } as const
-
-/** A native call's outcome with only what the owner needs: never the endpoint, request or native cause. */
-type Call<A> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly failure: InspectFailure; readonly missing: boolean; readonly rejected: boolean }
 
 export type PrepareResult =
   | { readonly result: "ready"; readonly run: RunId; readonly task: TaskId; readonly session: SessionID }
@@ -85,8 +54,9 @@ export type PrepareResult =
   | { readonly result: "cancelled" }
 
 /**
- * Creates the execution owner. Every operation resolves the server's endpoint afresh; nothing caches credentials.
- * Operations run one at a time. `signal` is the extension instance's lifetime: after it aborts, no result is persisted.
+ * Creates the execution owner. Every operation resolves the server's endpoint once and inspects and acts through that
+ * same client; nothing caches credentials. Preparation operations run one at a time. `signal` is the extension
+ * instance's lifetime: after it aborts, nothing is persisted or published.
  */
 export function createExecution(input: {
   readonly store: Persisted<unknown, unknown>
@@ -94,7 +64,23 @@ export function createExecution(input: {
   readonly mode: () => "chat" | "agent"
   readonly signal: AbortSignal
   readonly log: Log
+  /** Delivery to windows. Called only with payloads already validated against the Kurisu Ipc schemas. */
+  readonly emit: {
+    readonly snapshot: (snapshot: ExecutionSnapshot) => void
+    readonly observation: (observation: Observation) => void
+  }
 }) {
+  const references = createReferences(input.store, input.log)
+  references.migrate()
+
+  const observer = createObserver({
+    references: { runs: () => references.load()?.runs, update: references.update },
+    endpoints: input.endpoints,
+    signal: input.signal,
+    log: input.log,
+    emit: input.emit,
+  })
+
   let tail: Promise<unknown> = Promise.resolve()
 
   const serial = <A>(work: () => Promise<A>) => {
@@ -117,24 +103,14 @@ export function createExecution(input: {
     ])
   }
 
-  const connect = (server: ServerId) => {
-    const endpoint = input.endpoints.get(server)
+  const requestSignal = (caller?: AbortSignal) => (caller ? AbortSignal.any([input.signal, caller]) : input.signal)
 
-    if (!endpoint) return undefined
-
-    return { client: OpenCode.make({ baseUrl: endpoint.url, headers: endpoint.headers }), local: endpoint.local }
-  }
-
-  const requestSignal = (caller?: AbortSignal) =>
-    AbortSignal.any([input.signal, AbortSignal.timeout(REQUEST_TIMEOUT), ...(caller ? [caller] : [])])
-
-  const call = <A>(request: (signal: AbortSignal) => Promise<A>, caller?: AbortSignal): Promise<Call<A>> =>
-    request(requestSignal(caller)).then(
-      (value) => ({ ok: true, value }),
-      (error: Error) => classify(error),
-    )
-
-  const inspect = async (server: ServerId, caller?: AbortSignal): Promise<InspectServerReply> => {
+  // Inspects through the given connection, so the endpoint inspected is the one the operation then acts through.
+  const inspectWith = async (
+    server: ServerId,
+    target: NativeConnection | undefined,
+    caller?: AbortSignal,
+  ): Promise<InspectServerReply> => {
     const at = Date.now()
 
     const failed = (error: InspectFailure): InspectServerReply => ({
@@ -145,14 +121,10 @@ export function createExecution(input: {
       summary: summaries[error],
     })
 
-    const target = connect(server)
-
     if (!target) return failed("endpoint-unavailable")
-
-    const answer = await call((signal) => target.client.server.info({ signal }), caller)
+    const answer = await call((signal) => target.client.server.info({ signal }), requestSignal(caller))
 
     if (!answer.ok) return failed(answer.failure)
-
     const info = Schema.decodeUnknownOption(ServerInfo)(answer.value)
 
     if (Option.isNone(info) || info.value.version === "" || info.value.version.length > ExecutionLimits.label)
@@ -161,118 +133,94 @@ export function createExecution(input: {
     return { result: "available", server, at, version: info.value.version, local: target.local }
   }
 
-  const load = (): References | undefined => {
-    if (input.store.value === null) return { version: 1, runs: [] }
-    const decoded = Schema.decodeUnknownExit(References)(input.store.value)
+  const inspect = (server: ServerId, caller?: AbortSignal) =>
+    inspectWith(server, connect(input.endpoints, server), caller)
 
-    return Exit.isSuccess(decoded) ? decoded.value : undefined
-  }
-
-  // Main storage writes synchronously; a throw means nothing was recorded.
-  const save = (references: References) => {
-    try {
-      input.store.set(Schema.encodeSync(References)(references))
-
-      return true
-    } catch {
-      input.log.write("error", "kurisu execution record write failed", { runs: references.runs.length })
-
-      return false
-    }
-  }
-
-  const replace = (record: RunRecord) => {
-    const references = load()
-
-    if (!references) return false
-
-    return save({ ...references, runs: references.runs.map((item) => (item.run === record.run ? record : item)) })
-  }
-
-  // Records the next state unless the instance is gone: a disposed owner must not overwrite what its successor sees.
+  // Records the next preparation unless the instance is gone: a disposed owner must not overwrite its successor's view.
   const settle = (record: RunRecord, preparation: Preparation, checkpoint = record.checkpoint): PrepareResult => {
     if (input.signal.aborted) return { result: "cancelled" }
-    const next = { ...record, preparation, checkpoint }
 
-    if (!replace(next)) return { result: "recording-failed", run: record.run }
+    const written = references.update(record.run, (latest) => ({
+      ...latest,
+      preparation,
+      checkpoint: checkpoint ?? latest.checkpoint,
+    }))
+
+    if (!written) return { result: "recording-failed", run: record.run }
     input.log.write("info", "kurisu execution preparation", {
       run: record.run,
       server: record.configuration.target.server,
       state: preparation.state,
     })
+    observer.track()
 
-    return outcome(next)
+    return outcome({ ...record, preparation, checkpoint: checkpoint ?? record.checkpoint })
   }
 
-  // Reads the session back and checks it against the request; never trusts the create reply and never repairs.
+  // Reads the session back and checks it against the request. Never trusts a create reply and never repairs. A run that
+  // was verified before (it has a checkpoint) keeps that fact through any later failure: missing then means missing.
   const verify = async (
     record: RunRecord,
-    target: NonNullable<ReturnType<typeof connect>>,
-    whenMissing: "prepared" | "missing-session" | "uncertain",
+    target: NativeConnection,
+    whenMissing: "prepared" | "uncertain",
   ): Promise<PrepareResult> => {
     const at = Date.now()
+    const verified = record.checkpoint !== undefined
 
-    // A failed read leaves a verified association as it was; anything not yet verified becomes uncertain.
     const uncertain = (): PrepareResult =>
-      record.preparation.state === "ready"
+      verified
         ? { result: "unavailable", failure: "unreachable" }
         : settle(record, { state: "uncertain", at, reason: "verification-unavailable" })
 
-    const read = await call((signal) => target.client.session.get({ sessionID: record.session }, { signal }))
+    const read = decoded(
+      await call((signal) => target.client.session.get({ sessionID: record.session }, { signal }), input.signal),
+      NativeSession,
+    )
 
     if (!read.ok && read.missing) {
-      if (whenMissing === "prepared") return settle(record, { state: "prepared", at })
+      if (verified) return settle(record, { state: "blocked", at, reason: "missing-session" })
 
-      if (whenMissing === "missing-session") return settle(record, { state: "blocked", at, reason: "missing-session" })
-
-      return uncertain()
+      return whenMissing === "prepared" ? settle(record, { state: "prepared", at }) : uncertain()
     }
 
-    if (!read.ok) return uncertain()
-    const session = Schema.decodeUnknownOption(NativeSession)(read.value)
+    if (!read.ok || read.value.id !== record.session) return uncertain()
+    const verdict = association(record, read.value)
 
-    if (Option.isNone(session) || session.value.id !== record.session) return uncertain()
-    const divergent = differences(record.configuration, session.value)
+    if (verdict.kind === "identity-changed") return settle(record, { state: "blocked", at, reason: "identity-changed" })
 
-    if (divergent.length > 0)
-      return settle(record, { state: "blocked", at, reason: "divergent-configuration", divergent })
-
-    const checkpoint = { project: session.value.projectID, created: DateTime.toEpochMillis(session.value.time.created) }
-
-    if (
-      record.checkpoint &&
-      (record.checkpoint.project !== checkpoint.project || record.checkpoint.created !== checkpoint.created)
-    )
-      return settle(record, { state: "blocked", at, reason: "identity-changed" })
+    if (verdict.kind === "divergent")
+      return settle(record, { state: "blocked", at, reason: "divergent-configuration", divergent: verdict.fields })
 
     // Nothing KURISU-managed runs yet, so any native activity or pending input was started elsewhere.
-    const active = await call((signal) => target.client.session.active({ signal }))
-    const inbox = await call((signal) => target.client.session.inbox.list({ sessionID: record.session }, { signal }))
+    const active = decoded(await call((signal) => target.client.session.active({ signal }), input.signal), NativeActive)
+
+    const inbox = decoded(
+      await call((signal) => target.client.session.inbox.list({ sessionID: record.session }, { signal }), input.signal),
+      NativeInbox,
+    )
 
     if (!active.ok || !inbox.ok) return uncertain()
-    const running = Schema.decodeUnknownOption(NativeActive)(active.value)
-    const pending = Schema.decodeUnknownOption(NativeInbox)(inbox.value)
 
-    if (Option.isNone(running) || Option.isNone(pending)) return uncertain()
+    if (Object.hasOwn(active.value, record.session) || inbox.value.length > 0)
+      return settle(record, { state: "blocked", at, reason: "external-activity" }, verdict.checkpoint)
 
-    if (Object.hasOwn(running.value, record.session) || pending.value.length > 0)
-      return settle(record, { state: "blocked", at, reason: "external-activity" }, checkpoint)
-
-    return settle(record, { state: "ready", at }, checkpoint)
+    return settle(record, { state: "ready", at }, verdict.checkpoint)
   }
 
-  const create = async (record: RunRecord, target: NonNullable<ReturnType<typeof connect>>) => {
-    const created = await call((signal) =>
-      target.client.session.create(
-        {
-          id: record.session,
-          location: { directory: record.configuration.workspace },
-          agent: record.configuration.agent,
-          model: record.configuration.model,
-          permissions: record.configuration.permissions,
-        },
-        { signal },
-      ),
+  const create = async (record: RunRecord, target: NativeConnection) => {
+    const created = await call(
+      (signal) =>
+        target.client.session.create(
+          {
+            id: record.session,
+            location: { directory: record.configuration.workspace },
+            agent: record.configuration.agent,
+            model: record.configuration.model,
+            permissions: record.configuration.permissions,
+          },
+          { signal },
+        ),
+      input.signal,
     )
 
     if (created.ok) return verify(record, target, "uncertain")
@@ -291,18 +239,18 @@ export function createExecution(input: {
     wait(
       serial(async (): Promise<PrepareResult> => {
         if (input.mode() !== "agent") return { result: "rejected", reason: "not-agent-mode" }
-        const references = load()
+        const loaded = references.load()
 
-        if (!references) return { result: "rejected", reason: "store-invalid" }
+        if (!loaded) return { result: "rejected", reason: "store-invalid" }
 
-        if (references.runs.some(holdsSlot)) return { result: "rejected", reason: "execution-unknown" }
-        const target = connect(request.configuration.target.server)
-        const inspected = await inspect(request.configuration.target.server)
+        if (loaded.runs.some(holdsSlot)) return { result: "rejected", reason: "execution-unknown" }
+        const server = request.configuration.target.server
+        const target = connect(input.endpoints, server)
+        const inspected = await inspectWith(server, target)
 
         if (inspected.result === "failed" || !target) return unavailable(inspected)
 
         if (input.signal.aborted) return { result: "cancelled" }
-
         const at = Date.now()
 
         const record: RunRecord = {
@@ -312,10 +260,17 @@ export function createExecution(input: {
           session: SessionID.create(),
           created: at,
           preparation: { state: "creating", at, attempt: 1 },
+          reserved: 0,
+          gaps: [],
         }
 
-        // The identities and the creation intent are durable before anything native changes.
-        if (!save({ ...references, runs: [...references.runs, record] })) return { result: "recording-failed" }
+        // The identities and the creation intent are durable before anything native changes. The envelope is read
+        // again here, so a record another operation wrote meanwhile is kept.
+        const current = references.load()
+
+        if (!current) return { result: "rejected", reason: "store-invalid" }
+
+        if (!references.save({ ...current, runs: [...current.runs, record] })) return { result: "recording-failed" }
 
         return create(record, target)
       }),
@@ -333,36 +288,46 @@ export function createExecution(input: {
         const record = found.record
 
         if (record.preparation.state === "blocked") return { result: "rejected", reason: "not-retryable" }
-        const target = connect(record.configuration.target.server)
-        const inspected = await inspect(record.configuration.target.server)
+        const server = record.configuration.target.server
+        const target = connect(input.endpoints, server)
+        const inspected = await inspectWith(server, target)
 
         if (inspected.result === "failed" || !target) return unavailable(inspected)
 
         if (input.signal.aborted) return { result: "cancelled" }
 
         // Read-only first: a lost acknowledgement may already have created the session.
-        const existing = await call((signal) => target.client.session.get({ sessionID: record.session }, { signal }))
+        const existing = await call(
+          (s) => target.client.session.get({ sessionID: record.session }, { signal: s }),
+          input.signal,
+        )
 
         if (existing.ok) return verify(record, target, "uncertain")
 
         if (!existing.missing)
-          return settle(record, { state: "uncertain", at: Date.now(), reason: "verification-unavailable" })
+          return record.checkpoint
+            ? { result: "unavailable", failure: existing.failure }
+            : settle(record, { state: "uncertain", at: Date.now(), reason: "verification-unavailable" })
 
-        if (record.preparation.state === "ready")
-          return settle(record, { state: "blocked", at: Date.now(), reason: "missing-session" })
+        // A session that was verified once and is now missing stays missing: never recreated, whatever happened since.
+        if (record.checkpoint) return settle(record, { state: "blocked", at: Date.now(), reason: "missing-session" })
 
         if (input.signal.aborted) return { result: "cancelled" }
         const attempt = record.preparation.state === "creating" ? record.preparation.attempt + 1 : 1
         const creating: RunRecord = { ...record, preparation: { state: "creating", at: Date.now(), attempt } }
 
-        if (!replace(creating)) return { result: "recording-failed", run }
+        if (!references.update(run, (latest) => ({ ...latest, preparation: creating.preparation })))
+          return { result: "recording-failed", run }
 
         return create(creating, target)
       }),
       signal,
     )
 
-  /** Loads a run and checks its native session read-only. Never creates, moves, switches or updates anything. */
+  /**
+   * Checks a run's association read-only. A blocked run is still refreshed (its execution facts and, if stronger,
+   * its block reason), but nothing lifts the block. Never creates, moves, switches or updates anything native.
+   */
   const validate = (run: RunId, signal?: AbortSignal) =>
     wait(
       serial(() => check(run)),
@@ -375,32 +340,40 @@ export function createExecution(input: {
     if (found.result !== "found") return found
     const record = found.record
 
-    if (record.preparation.state === "blocked") return outcome(record)
-    const target = connect(record.configuration.target.server)
-    const inspected = await inspect(record.configuration.target.server)
+    if (record.preparation.state === "blocked") {
+      await observer.reconcile(run)
+      const latest = find(run)
+
+      return latest.result === "found" ? outcome(latest.record) : latest
+    }
+
+    const server = record.configuration.target.server
+    const target = connect(input.endpoints, server)
+    const inspected = await inspectWith(server, target)
 
     // An unavailable endpoint leaves the record as it was, for the next explicit inspection.
     if (inspected.result === "failed" || !target) return unavailable(inspected)
 
     if (input.signal.aborted) return { result: "cancelled" }
 
-    return verify(record, target, record.preparation.state === "ready" ? "missing-session" : "prepared")
+    return verify(record, target, "prepared")
   }
 
-  /** Startup: validates every saved association read-only. Never polls, prompts or asks the service to resume. */
+  /** Startup: validates every saved association read-only and starts observing the verified ones. Never prompts. */
   const restore = () =>
     serial(async () => {
-      const references = load()
+      const loaded = references.load()
 
-      if (!references) {
+      if (!loaded) {
         input.log.write("warn", "kurisu execution references unreadable", {})
 
         return []
       }
 
+      observer.track()
       const results: PrepareResult[] = []
 
-      for (const record of references.runs) {
+      for (const record of loaded.runs) {
         if (input.signal.aborted) break
         const result = await check(record.run)
         input.log.write("info", "kurisu execution restore", { run: record.run, result: result.result })
@@ -411,14 +384,38 @@ export function createExecution(input: {
     })
 
   const find = (run: RunId) => {
-    const references = load()
+    const loaded = references.load()
 
-    if (!references) return { result: "rejected", reason: "store-invalid" } as const
-    const record = references.runs.find((item) => item.run === run)
+    if (!loaded) return { result: "rejected", reason: "store-invalid" } as const
+    const record = loaded.runs.find((item) => item.run === run)
 
     if (!record) return { result: "rejected", reason: "run-not-found" } as const
 
     return { result: "found", record } as const
+  }
+
+  /** A page of saved associations in creation order; `cursor` is the last run of the previous page. */
+  const listRuns = (cursor?: RunId): ListRunsReply => {
+    const loaded = references.load()
+
+    if (!loaded) return { result: "failed", error: "store-invalid" }
+    const ordered = loaded.runs.toSorted((a, b) => a.created - b.created)
+    const from = cursor ? ordered.findIndex((record) => record.run === cursor) + 1 : 0
+    const page = ordered.slice(from, from + ExecutionLimits.activityPage)
+    const last = page.at(-1)
+
+    return {
+      result: "available",
+      runs: page.map((record) => ({
+        task: record.task,
+        run: record.run,
+        server: record.configuration.target.server,
+        session: record.session,
+        created: record.created,
+        preparation: record.preparation,
+      })),
+      next: last && from + page.length < ordered.length ? last.run : undefined,
+    }
   }
 
   return {
@@ -427,8 +424,16 @@ export function createExecution(input: {
     retry,
     validate,
     restore,
+    listRuns,
+    getExecution: observer.snapshot,
+    reconcile: observer.reconcile,
+    getActivity: observer.activity,
+    /** B's live observations, never awaited by ingestion. Returns the unsubscribe. */
+    observe: observer.observe,
+    /** The readiness gate for the later submission milestone: stream connected and run reconciled on it. */
+    whenReady: observer.whenReady,
     /** The saved associations, or `undefined` when the stored envelope cannot be read. */
-    runs: () => load()?.runs,
+    runs: () => references.load()?.runs,
   }
 }
 
@@ -457,62 +462,4 @@ function holdsSlot(record: RunRecord) {
     preparation.state === "uncertain" ||
     (preparation.state === "blocked" && preparation.reason === "external-activity")
   )
-}
-
-// Exact comparison: the service stores the directory it was given, and a remote workspace must not be resolved
-// against this machine's filesystem. Permission rules are ordered (the last match wins), so order matters.
-function differences(requested: RunConfiguration, session: NativeSession) {
-  const fields: ConfigurationField[] = []
-
-  if (session.location.directory !== requested.workspace) fields.push("workspace")
-
-  if (session.agent !== requested.agent) fields.push("agent")
-
-  if (
-    session.model?.providerID !== requested.model.providerID ||
-    session.model.id !== requested.model.id ||
-    variant(session.model) !== variant(requested.model)
-  )
-    fields.push("model")
-
-  if (JSON.stringify(rules(session.permissions ?? [])) !== JSON.stringify(rules(requested.permissions)))
-    fields.push("permissions")
-
-  return fields
-}
-
-// Native session info reports an absent variant as "default" (core session/info.ts), and model switching compares
-// them the same way.
-function variant(model: RunConfiguration["model"]) {
-  return model.variant ?? "default"
-}
-
-function rules(ruleset: RunConfiguration["permissions"]) {
-  return ruleset.map((rule) => [rule.action, rule.resource, rule.effect])
-}
-
-// Maps a native failure to a fixed category. `missing` is a declared session-not-found; `rejected` is a declared
-// refusal of the request itself, which means nothing was created.
-function classify(error: Error): Call<never> {
-  if (error instanceof ClientError) {
-    const status = Schema.decodeUnknownOption(HttpStatus)(error.cause).pipe(Option.map((value) => value.status))
-    const code = Option.getOrUndefined(status)
-
-    if (code === 401 || code === 403)
-      return { ok: false, failure: "authentication-failed", missing: false, rejected: false }
-
-    if (error.reason === "Transport" || code === 503 || code === 502 || code === 504)
-      return { ok: false, failure: "unreachable", missing: false, rejected: false }
-
-    return { ok: false, failure: "unsupported-response", missing: false, rejected: false }
-  }
-
-  if (error.name === "UnauthorizedError")
-    return { ok: false, failure: "authentication-failed", missing: false, rejected: false }
-
-  if (error.name === "SessionNotFoundError")
-    return { ok: false, failure: "unsupported-response", missing: true, rejected: false }
-  const refused = ["InvalidRequestError", "LocationNotFoundError", "AgentNotFoundError", "ProviderNotFoundError"]
-
-  return { ok: false, failure: "unsupported-response", missing: false, rejected: refused.includes(error.name) }
 }
