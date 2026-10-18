@@ -1,3 +1,0 @@
-# src
-
-React frontend source.
