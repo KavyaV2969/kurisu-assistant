@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import type { ServerEndpoints } from "../../sdk/main"
 import type { InterruptReply, InterruptRequest, Interruption } from "../contract"
-import { NativeSession, association, call, connect, decoded, type Call } from "./native"
+import { NativeSession, association, call, connect, decoded, type Call } from "../native"
 import type { DispatchGuard, createObserver } from "./observer"
 import type { RunRecord, createReferences } from "./references"
 

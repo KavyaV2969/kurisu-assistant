@@ -34,7 +34,7 @@ import {
   decoded,
   type Call,
   type NativeConnection,
-} from "./native"
+} from "../native"
 import { createObserver } from "./observer"
 import { createInterrupter } from "./interrupt"
 import { createReports } from "./reports"

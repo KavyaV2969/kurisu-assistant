@@ -10,6 +10,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Ipc } from "../sdk"
 import { Dialogue } from "./character/dialogue"
 import { CharacterCapabilities } from "./character/capabilities"
+
 export { CharacterCapabilities } from "./character/capabilities"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
@@ -1273,6 +1274,9 @@ export const CancelCharacterGenerationRequest = Schema.Struct({
   requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
 }).check(WithinPayload)
 
+/** B1 returns plain text, so it uses the context-text bound. Segment and narration limits land in B3. */
+const MAX_CHARACTER_TEXT = ExecutionLimits.contextText
+
 export type CancelCharacterGenerationRequest = typeof CancelCharacterGenerationRequest.Type
 
 export const GenerateCharacterReply = Schema.Union([
@@ -1280,7 +1284,8 @@ export const GenerateCharacterReply = Schema.Union([
     result: Schema.Literal("ready"),
     requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
     revision: NonNegativeInt,
-    dialogue: Dialogue,
+    /** B1 returns plain generated text. Validated dialogue segments land in B3. */
+    text: Text(MAX_CHARACTER_TEXT),
   }),
   Schema.Struct({
     result: Schema.Literal("failed"),
@@ -1317,8 +1322,14 @@ export const Kurisu = Ipc.define({
     setMode: { input: Schema.Literals(["chat", "agent"]) },
     /** Reads the selected character provider/model configuration. */
     getCharacterConfig: { output: CharacterProviderConfig },
-    /** Updates the selected character provider/model configuration. */
-    setCharacterConfig: { input: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }), output: CharacterProviderConfig },
+    /** Updates the selected character provider/model configuration; empty ids are rejected at the boundary. */
+    setCharacterConfig: {
+      input: Schema.Struct({
+        providerID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+        modelID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+      }),
+      output: CharacterProviderConfig,
+    },
     /** Reads the current character capability record. */
     getCharacterCapabilities: { output: CharacterCapabilities },
     /** Lists available character packs. */

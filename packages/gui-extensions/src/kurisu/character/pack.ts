@@ -34,7 +34,9 @@ function inside(root: string, relativePath: string): string {
   if (relativePath.length === 0 || isAbsolute(relativePath)) throw new Error("path escapes pack root")
   const full = resolve(root, relativePath)
   const rel = relative(root, full)
+
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new Error("path escapes pack root")
+
   return full
 }
 
@@ -50,6 +52,7 @@ export function loadPack(root: string): LoadedPack {
 
   if (!(manifest.fallbackExpression in manifest.expressions)) throw new Error("fallback expression is not declared")
 
+  // SAFETY: `manifest.prompts` is the schema's fixed set of prompt keys, so mapping every entry keeps that key set.
   const resolvedPrompts = Object.fromEntries(
     Object.entries(manifest.prompts).map(([key, value]) => [key, inside(resolvedRoot, value)]),
   ) as Record<keyof PackManifest["prompts"], string>
@@ -67,15 +70,19 @@ export function loadPack(root: string): LoadedPack {
  */
 export function discoverCharacterPacks(roots: readonly string[]): Array<{ root: string; manifest: PackManifest }> {
   const found: Array<{ root: string; manifest: PackManifest }> = []
+
   for (const root of roots) {
     let entries: string[]
+
     try {
       entries = readdirSync(root)
     } catch {
       continue
     }
+
     for (const entry of entries) {
       const candidate = resolve(root, entry)
+
       try {
         if (!statSync(candidate).isDirectory()) continue
         const pack = loadPack(candidate)
@@ -85,5 +92,6 @@ export function discoverCharacterPacks(roots: readonly string[]): Array<{ root: 
       }
     }
   }
+
   return found
 }

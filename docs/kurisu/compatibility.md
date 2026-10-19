@@ -120,3 +120,18 @@ Observed and relied on; recheck on upstream merges:
 - A saved permissions-only block can recover read-only only while a fresh, complete reconciliation finds an extra
   browser grant, an otherwise matching verified identity/configuration, and no external activity. An exact match with
   no extra grant cannot explain an old block and does not lift it. Other blocks remain in place.
+
+## Character generation dependencies (Milestone B1)
+
+Observed and relied on; recheck on upstream merges:
+
+- `client.generate.text` calls `POST /api/experimental/generate` and returns the unwrapped `{ text }`
+  (`packages/protocol/src/groups/generate.ts`). The route is stateless: its request is `{ prompt, model }` and it exposes
+  no tools, no usage accounting and no output-token limit. If upstream changes that payload, the capability record in
+  `docs/kurisu/provider-capabilities.md` must be re-derived.
+- `GenerateHandler` reports a bad model as `400 InvalidRequestError` and every other generation failure as
+  `503 ServiceUnavailableError`; a provider without credentials uses the message "Generation credentials are
+  unavailable". The classifier keys the credential case on that message, so a reworded message would become
+  `provider-error` rather than `authentication-failed`.
+- Cancellation is enforced client-side (abort plus request-id/revision identity). Whether OpenCode stops the upstream
+  provider's generation is unmeasured; correctness does not depend on it.

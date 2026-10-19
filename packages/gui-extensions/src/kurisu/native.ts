@@ -9,8 +9,8 @@ import { Session } from "@opencode/schema/session"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "@opencode/schema/session-message"
-import type { ServerEndpoints } from "../../sdk/main"
-import type { ConfigurationField, InspectFailure, RunConfiguration, ServerId } from "../contract"
+import type { ServerEndpoints } from "../sdk/main"
+import type { ConfigurationField, InspectFailure, RunConfiguration, ServerId } from "./contract"
 
 // The public OpenCode boundary shared by preparation, observation and reconciliation: the wire schemas every answer is
 // validated with, one client per operation generation, and the fixed failure categories.
@@ -78,13 +78,35 @@ export function connect(endpoints: ServerEndpoints, server: ServerId): NativeCon
   }
 }
 
+/**
+ * What a failed call ran into before it is reduced to a public category. `declared` is a protocol error body (its
+ * `_tag` becomes `Error.name`); `status` is an HTTP status the client decoded; `abort` separates our timeout from a
+ * caller cancellation. A message is retained only to classify, never to show or log.
+ */
+export type CallCause =
+  | { readonly kind: "status"; readonly status: number; readonly message?: string }
+  | { readonly kind: "declared"; readonly tag: string; readonly message?: string }
+  | { readonly kind: "abort"; readonly timeout: boolean }
+  | { readonly kind: "transport" }
+  | { readonly kind: "unknown" }
+
 /** A native call's outcome with only what callers need: never the endpoint, request or native cause. */
 export type Call<A> =
   | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly failure: InspectFailure; readonly missing: boolean; readonly rejected: boolean }
+  | {
+      readonly ok: false
+      readonly failure: InspectFailure
+      readonly missing: boolean
+      readonly rejected: boolean
+      readonly cause: CallCause
+    }
 
-export function call<A>(request: (signal: AbortSignal) => Promise<A>, signal: AbortSignal): Promise<Call<A>> {
-  return request(AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT)])).then(
+export function call<A>(
+  request: (signal: AbortSignal) => Promise<A>,
+  signal: AbortSignal,
+  timeoutMs = REQUEST_TIMEOUT,
+): Promise<Call<A>> {
+  return request(AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])).then(
     (value) => ({ ok: true, value }),
     (error: Error) => classify(error),
   )
@@ -95,32 +117,55 @@ export function decoded<A, I>(answer: Call<unknown>, schema: Schema.Codec<A, I>)
   if (!answer.ok) return answer
   const value = Schema.decodeUnknownOption(schema)(answer.value)
 
-  if (Option.isNone(value)) return { ok: false, failure: "unsupported-response", missing: false, rejected: false }
+  if (Option.isNone(value))
+    return {
+      ok: false,
+      failure: "unsupported-response",
+      missing: false,
+      rejected: false,
+      cause: { kind: "unknown" },
+    }
 
   return { ok: true, value: value.value }
 }
 
 // Maps a native failure to a fixed category. `missing` is a declared session-not-found; `rejected` is a declared
 // refusal of the request itself, which means nothing was created.
-function classify(error: Error): Call<never> {
+export function classify(error: Error): Call<never> {
+  const stopped = aborted(error)
+
+  if (stopped)
+    return {
+      ok: false,
+      failure: "unreachable",
+      missing: false,
+      rejected: false,
+      cause: { kind: "abort", timeout: stopped.timeout },
+    }
+
   if (error instanceof ClientError) {
     const status = Schema.decodeUnknownOption(HttpStatus)(error.cause).pipe(Option.map((value) => value.status))
     const code = Option.getOrUndefined(status)
 
+    const cause: CallCause =
+      code === undefined ? { kind: "transport" } : { kind: "status", status: code, message: error.message }
+
     if (code === 401 || code === 403)
-      return { ok: false, failure: "authentication-failed", missing: false, rejected: false }
+      return { ok: false, failure: "authentication-failed", missing: false, rejected: false, cause }
 
     if (error.reason === "Transport" || code === 503 || code === 502 || code === 504)
-      return { ok: false, failure: "unreachable", missing: false, rejected: false }
+      return { ok: false, failure: "unreachable", missing: false, rejected: false, cause }
 
-    return { ok: false, failure: "unsupported-response", missing: false, rejected: false }
+    return { ok: false, failure: "unsupported-response", missing: false, rejected: false, cause }
   }
 
+  const cause: CallCause = { kind: "declared", tag: error.name, message: error.message }
+
   if (error.name === "UnauthorizedError")
-    return { ok: false, failure: "authentication-failed", missing: false, rejected: false }
+    return { ok: false, failure: "authentication-failed", missing: false, rejected: false, cause }
 
   if (error.name === "SessionNotFoundError" || error.name === "MessageNotFoundError")
-    return { ok: false, failure: "unsupported-response", missing: true, rejected: false }
+    return { ok: false, failure: "unsupported-response", missing: true, rejected: false, cause }
 
   const refused = [
     "InvalidRequestError",
@@ -130,7 +175,26 @@ function classify(error: Error): Call<never> {
     "ProviderNotFoundError",
   ]
 
-  return { ok: false, failure: "unsupported-response", missing: false, rejected: refused.includes(error.name) }
+  return {
+    ok: false,
+    failure: "unsupported-response",
+    missing: false,
+    rejected: refused.includes(error.name),
+    cause,
+  }
+}
+
+// The client wraps a failed fetch in `ClientError("Transport", { cause })`, so the abort reason is one level down.
+function aborted(error: Error): { readonly timeout: boolean } | undefined {
+  for (const candidate of [error, error.cause]) {
+    if (!(candidate instanceof Error)) continue
+
+    if (candidate.name === "TimeoutError") return { timeout: true }
+
+    if (candidate.name === "AbortError") return { timeout: false }
+  }
+
+  return undefined
 }
 
 /**

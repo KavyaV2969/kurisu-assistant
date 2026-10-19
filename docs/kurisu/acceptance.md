@@ -264,3 +264,30 @@ approval/stop observations were rechecked with explicit awaited Ipc polling. A p
 C's execution module is complete for this pinned local integration and accepted browser policy. A's product interface,
 B's runtime, physical mouse input, real models and remote servers remain outside this acceptance. The native atomic
 admission/interrupt precondition and denial/restart limitations documented in compatibility.md still apply.
+
+## Milestone B1: character generation boundary
+
+Fixture-verified on 19 October 2026 on `dev2`. This is the transport and lifetime boundary only — no product interface,
+no validated dialogue (B3), no real provider smoke yet. Facts and per-row verification are in
+[provider-capabilities.md](provider-capabilities.md).
+
+`generateCharacter` calls `client.generate.text` against the selected provider/model, returns plain generated text
+(B1-only, pending B3 validation), and never exposes tools or a persisted execution session. Each request carries a
+request id and the configuration revision it started under; a reply is published only while the request still owns its
+slot and `revision` is unchanged, so a cancel or a configuration change discards a late response. Config changes and
+instance shutdown abort in-flight work; one runtime serves every caller.
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Happy path: generate with a configured model | Verified: `ready` with the model's text | `character/character.test.ts` |
+| Failure matrix (no endpoint, 400, 401/403, 503 credentials, 503 other, malformed body, timeout, abort, empty, oversized) | Verified: each maps to its documented kind | `character/provider.test.ts` |
+| No tools, no `tool_choice`, no persisted session | Verified at the model request: the outgoing body is `{ prompt, model }` only | `character/provider.test.ts` |
+| Cancel in-flight generation | Verified: one `cancelled` settlement, no publication | `character/character.test.ts` |
+| Configuration change mid-flight | Verified: late response discarded | `character/character.test.ts` |
+| Instance scope shutdown | Verified: in-flight work aborted | `character/character.test.ts` |
+| Sanitised diagnostics | Verified: canary prompt and credential absent from logs, reply and events | `character/character.test.ts` |
+| Capability record | Protocol-derived (structured output, usage, token limit = `unavailable`; tools = none) | [provider-capabilities.md](provider-capabilities.md) |
+
+**Not verified:** upstream-generation cancellation (needs the isolated service plus a slow fake provider) and the
+real-provider smoke (one bounded request, one abort, one bad model) — both require `bun run kurisu:dev` and stay out of
+the repository. A's interface and B3 dialogue validation remain outside B1.

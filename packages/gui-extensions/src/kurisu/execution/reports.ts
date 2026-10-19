@@ -17,7 +17,7 @@ import {
   type ToolOutcome,
 } from "../contract"
 import { readHistory } from "./history"
-import { connect, type NativeMessage } from "./native"
+import { connect, type NativeMessage } from "../native"
 import type { createObserver } from "./observer"
 import {
   REPORT_VERSIONS,

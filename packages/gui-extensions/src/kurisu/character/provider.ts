@@ -1,6 +1,8 @@
-import { OpenCode } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import type { ServerEndpoints } from "../../sdk/main"
 import type { ServerId } from "../contract"
+import { call, connect } from "../native"
+import type { CallCause } from "../native"
 
 export type CharacterGenerationErrorKind =
   | "endpoint-unavailable"
@@ -9,19 +11,33 @@ export type CharacterGenerationErrorKind =
   | "provider-error"
   | "cancelled"
   | "timeout"
+  | "empty-input"
   | "oversized-input"
 
+/**
+ * One transport failure. The message is the classified kind, never the provider's text: provider messages may echo
+ * the prompt or a credential, and this error reaches the renderer.
+ */
 export class CharacterGenerationError extends Error {
   readonly kind: CharacterGenerationErrorKind
   readonly requestId: string
 
-  constructor(kind: CharacterGenerationErrorKind, requestId: string, message?: string) {
-    super(message ?? kind)
+  constructor(kind: CharacterGenerationErrorKind, requestId: string) {
+    super(kind)
     this.name = "CharacterGenerationError"
     this.kind = kind
     this.requestId = requestId
   }
 }
+
+/**
+ * Bound on the assembled prompt, in UTF-16 code units. The contract bounds the user's text at
+ * `ExecutionLimits.contextText`; this leaves room for the pack prompts and the bounded conversation history around it.
+ */
+export const MAX_PROMPT_CHARS = 32_768
+
+/** The generate route's default request timeout. */
+export const DEFAULT_TIMEOUT_MS = 30_000
 
 export type CharacterGenerationRequest = {
   readonly endpoints: ServerEndpoints
@@ -32,102 +48,80 @@ export type CharacterGenerationRequest = {
   readonly timeoutMs?: number
   readonly maxPromptChars?: number
   readonly requestId?: string
-  readonly fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }
 
 export type CharacterGenerationResult = { readonly text: string; readonly requestId: string }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")
-}
-
-function classify(error: unknown, requestId: string): CharacterGenerationError {
-  if (error instanceof CharacterGenerationError) return error
-
-  if (isAbortError(error)) {
-    const name = error instanceof Error ? error.name : ""
-    return new CharacterGenerationError(name === "TimeoutError" ? "timeout" : "cancelled", requestId, name)
-  }
-
-  if (error && typeof error === "object") {
-    const record = error as {
-      status?: unknown
-      cause?: { status?: unknown; message?: unknown } | Error
-      detail?: unknown
-      message?: unknown
-      name?: unknown
-    }
-    const causeStatus = record.cause && typeof record.cause === "object" ? (record.cause as { status?: unknown }).status : undefined
-    const status = typeof record.status === "number" ? record.status : typeof causeStatus === "number" ? causeStatus : undefined
-    const detail = [record.detail, record.cause instanceof Error ? record.cause.message : (record.cause as { message?: unknown })?.message, record.message]
-      .filter((value) => typeof value === "string")
-      .join(" ")
-
-    if (typeof status === "number") {
-      if (status === 400) return new CharacterGenerationError("unsupported-model", requestId)
-      if (status === 401 || status === 403) return new CharacterGenerationError("authentication-failed", requestId)
-      if (status === 503) {
-        if (/credential|auth|unauthor|forbidden/i.test(detail)) {
-          return new CharacterGenerationError("authentication-failed", requestId)
-        }
-        return new CharacterGenerationError("provider-error", requestId)
-      }
-    }
-    const name = typeof record.name === "string" ? record.name : ""
-    const reason = (error as { reason?: unknown }).reason
-    if (name === "InvalidRequestError") return new CharacterGenerationError("unsupported-model", requestId)
-    if (name === "ServiceUnavailableError") {
-      if (/credential|auth|unauthor|forbidden/i.test(detail)) {
-        return new CharacterGenerationError("authentication-failed", requestId)
-      }
-      return new CharacterGenerationError("provider-error", requestId)
-    }
-    if (reason === "Transport" || /timed out/i.test(detail)) {
-      if (/timed out/i.test(detail)) return new CharacterGenerationError("timeout", requestId)
-      return new CharacterGenerationError("cancelled", requestId)
-    }
-    if (name.toLowerCase().includes("abort") || /abort/i.test(detail)) {
-      return new CharacterGenerationError("cancelled", requestId)
-    }
-  }
-
-  return new CharacterGenerationError("provider-error", requestId)
-}
+const GeneratedText = Schema.Struct({ text: Schema.String })
 
 /**
- * Generates one tool-free character response through the selected server's OpenCode
- * `server.generate.text` route. Authentication stays in main; the renderer never sees credentials.
+ * Generates one tool-free character response through the selected server's OpenCode `/api/experimental/generate`
+ * route. Authentication stays in main; the renderer never sees credentials. The route exposes no tools and creates no
+ * persisted session, so this is the generation boundary itself, not an execution agent told not to use tools.
  */
 export async function generateCharacterText(request: CharacterGenerationRequest): Promise<CharacterGenerationResult> {
   const requestId = request.requestId ?? crypto.randomUUID()
-  const maxPromptChars = request.maxPromptChars ?? 32_768
+  const maxPromptChars = request.maxPromptChars ?? MAX_PROMPT_CHARS
 
-  if (request.prompt.length === 0 || request.prompt.length > maxPromptChars) {
-    throw new CharacterGenerationError("oversized-input", requestId)
+  if (request.prompt.length === 0) throw new CharacterGenerationError("empty-input", requestId)
+
+  if (request.prompt.length > maxPromptChars) throw new CharacterGenerationError("oversized-input", requestId)
+
+  const connection = connect(request.endpoints, request.server)
+
+  if (!connection) throw new CharacterGenerationError("endpoint-unavailable", requestId)
+
+  const answer = await call(
+    (signal) =>
+      connection.client.generate.text(
+        {
+          prompt: request.prompt,
+          model: request.model ? { providerID: request.model.providerID, id: request.model.modelID } : undefined,
+        },
+        { signal },
+      ),
+    request.signal ?? new AbortController().signal,
+    request.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+  )
+
+  if (!answer.ok) throw generationFailure(answer.cause, requestId)
+
+  // The transport can resolve after the caller stopped caring; the reply is discarded rather than published.
+  if (request.signal?.aborted) throw new CharacterGenerationError("cancelled", requestId)
+
+  const text = Schema.decodeUnknownOption(GeneratedText)(answer.value)
+
+  if (Option.isNone(text)) throw new CharacterGenerationError("provider-error", requestId)
+
+  return { text: text.value.text, requestId }
+}
+
+function generationFailure(cause: CallCause, requestId: string): CharacterGenerationError {
+  if (cause.kind === "abort")
+    return new CharacterGenerationError(cause.timeout ? "timeout" : "cancelled", requestId)
+
+  if (cause.kind === "status") {
+    if (cause.status === 400) return new CharacterGenerationError("unsupported-model", requestId)
+
+    if (cause.status === 401 || cause.status === 403)
+      return new CharacterGenerationError("authentication-failed", requestId)
+
+    return new CharacterGenerationError("provider-error", requestId)
   }
 
-  const endpoint = request.endpoints.get(request.server)
-  if (!endpoint) throw new CharacterGenerationError("endpoint-unavailable", requestId)
+  if (cause.kind === "declared") {
+    if (cause.tag === "InvalidRequestError") return new CharacterGenerationError("unsupported-model", requestId)
 
-  const client = OpenCode.make({ baseUrl: endpoint.url, headers: endpoint.headers, fetch: request.fetch as unknown as typeof globalThis.fetch })
-  const timeoutMs = request.timeoutMs ?? 30_000
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const signals = [request.signal, timeoutSignal].filter((signal): signal is AbortSignal => Boolean(signal))
-  const combined = signals.length > 0 ? AbortSignal.any(signals) : undefined
+    if (cause.tag === "UnauthorizedError") return new CharacterGenerationError("authentication-failed", requestId)
 
-  try {
-    const result = await client.generate.text(
-      {
-        prompt: request.prompt,
-        model: request.model ? { providerID: request.model.providerID, id: request.model.modelID } : undefined,
-      },
-      combined ? { signal: combined } : undefined,
-    )
-
-    if (request.signal?.aborted) throw new CharacterGenerationError("cancelled", requestId)
-
-    return { text: result.text, requestId }
-  } catch (error) {
-    throw classify(error, requestId)
+    // `GenerateHandler` reports model selection as 400 and every other generation failure as 503, including a
+    // provider without credentials ("Generation credentials are unavailable").
+    if (cause.tag === "ServiceUnavailableError")
+      return new CharacterGenerationError(
+        /credentials are unavailable/i.test(cause.message ?? "") ? "authentication-failed" : "provider-error",
+        requestId,
+      )
   }
+
+  return new CharacterGenerationError("provider-error", requestId)
 }

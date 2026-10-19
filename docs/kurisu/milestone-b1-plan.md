@@ -1,5 +1,9 @@
 # Milestone B1 — Prove the generation boundary (plan)
 
+> **Superseded by results.** The B1 boundary is implemented on `dev2`; the measured capability and failure facts live in
+> [provider-capabilities.md](provider-capabilities.md). This file is kept as the original plan of record. Two exit
+> items remain unmeasured and are called out there: upstream-generation cancellation and the real-provider smoke.
+
 ## Goal
 Demonstrate that one explicitly selected character model generates text through a verified, tool-free
 transport, with cancellation, failure isolation and sanitised diagnostics. No execution session is

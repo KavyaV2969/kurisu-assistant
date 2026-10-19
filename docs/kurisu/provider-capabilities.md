@@ -1,35 +1,66 @@
 # Character provider capabilities (B1)
 
-## Route
-- `client.server.generate.text({ prompt, model })` → `POST /api/experimental/generate`
-- Returns `{ text }`. No structured-output enforcement, usage accounting or output-token limit is provided by this route.
-
-## Verified / unknown / unavailable
-| Capability | State | Notes |
-|---|---|---|
-| Structured output | unknown | Prompt-based JSON only; validate at dialogue boundary (B3). |
-| Usage accounting | unknown | Report unknown, not zero. |
-| Output token limit | unknown | Enforce client-side prompt bound only. |
-| Cancellation | unknown | Test whether aborting the HTTP request stops upstream generation; document result. |
-
-## Failure classification
-endpoint-unavailable, authentication-failed, unsupported-model, provider-error, cancelled, timeout, oversized-input.
+Status: implemented on `dev2`. This page separates what was **measured by a fixture test**, what is **derived from the
+public route schema**, and what is **still unmeasured**. Do not read an `unavailable` row as a guess: each one is either
+a protocol fact or a recorded observation.
 
 ## Route trace
-`client.generate.text` → `POST /api/experimental/generate` → `GenerateHandler` (`packages/server/src/handlers/generate.ts`) →
-`Generate.Service.text` → core generate → `llm.generate`. The outgoing request carries no tools and creates no persisted execution session.
 
-## Cancellation observation
-Aborting the HTTP request cancels the client wait; whether upstream generation stops is provider-dependent and must be measured. Mandatory response invalidation (request id + config revision) applies regardless.
+`client.generate.text({ prompt, model })` (`packages/client/src/promise/generated/client.ts`, generated from
+`packages/protocol/src/groups/generate.ts`) → `POST /api/experimental/generate` → `GenerateHandler`
+(`packages/server/src/handlers/generate.ts`) → `Generate.Service.text` (`packages/core/src/generate.ts`) → `llm.generate`.
+The client method unwraps the envelope, so callers receive `{ text }`.
+
+The request body is only `{ prompt, model }` (`model` is `{ providerID, id, variant? }`). The success body is only
+`{ data: { text } }`. Nothing else is sent or returned.
+
+## Capability table
+
+| Capability | State | How established |
+|---|---|---|
+| Structured output | `unavailable` | Protocol schema: the payload has only `prompt` and `model`; no schema/format field exists. |
+| Usage accounting | `unavailable` | Protocol schema: the response is `{ data: { text } }`; no usage field exists. |
+| Output token limit | `unavailable` | Protocol schema: no request field exists, and the handler sets none on `LLM.request`. |
+| Cancellation (HTTP request) | `verified` | Fixture test: aborting the caller signal rejects the call and is classified `cancelled`. |
+| Cancellation (upstream generation) | **unmeasured** | Requires the isolated server plus a slow fake provider; see *Cancellation observation*. |
+| Tools exposed | `verified` (none) | Fixture test: the outgoing request body has no `tools` and no `tool_choice`. |
+
+`character/capabilities.ts` derives these from whether a provider/model is configured: with none, every capability is
+`unknown` and the entry reports `unavailable`; with both, the states above apply. The record is refreshed on every
+`setCharacterConfig`/`selectCharacterPack` and read through `getCharacterCapabilities`.
 
 ## Failure table
-| Case | Status | Kind |
+
+| Case | Source | Kind |
 |---|---|---|
-| Missing endpoint | n/a | endpoint-unavailable |
-| 400 InvalidRequestError (bad model) | 400 | unsupported-model |
-| 401/403 | 401/403 | authentication-failed |
-| 503 with auth/credential detail | 503 | authentication-failed |
-| 503 otherwise | 503 | provider-error |
-| Timeout | client | timeout |
-| Abort | client | cancelled |
-| Empty/oversized prompt | client | oversized-input |
+| No endpoint for the server | client | `endpoint-unavailable` |
+| Empty prompt | client | `empty-input` |
+| Prompt over `MAX_PROMPT_CHARS` | client | `oversized-input` |
+| `400 InvalidRequestError` (incl. "Model unavailable") | declared body | `unsupported-model` |
+| `401` / `403` | declared body / status | `authentication-failed` |
+| `503 ServiceUnavailableError` with "credentials are unavailable" | declared body | `authentication-failed` |
+| `503` otherwise, `502`, `504`, transport failure | declared body / status | `provider-error` |
+| Response body not `{ text }` | client | `provider-error` |
+| Request timeout (`DEFAULT_TIMEOUT_MS`, or the call's `timeoutMs`) | client | `timeout` |
+| Caller/instance abort | client | `cancelled` |
+
+Every non-`cancelled`, non-`timeout` failure is logged as `{ requestId, kind, revision, durationMs }` only. The prompt,
+the credential and the provider's message never reach a log, the Ipc reply, or the status event — asserted with a
+canary prompt and credential in `character/character.test.ts`.
+
+## Cancellation observation
+
+Aborting the HTTP request stops the client wait and is verified by fixture. Whether OpenCode interrupts the upstream
+provider's generation is **not yet measured**: it needs the isolated service with a slow local provider that records
+whether its connection closes. Until that is recorded, correctness does not depend on it — `generateCharacter` accepts a
+reply only while the request still owns its slot and `characterConfig.revision` is unchanged, so a response produced
+after a cancel or a configuration change is discarded (fixture: "a configuration change discards a late response").
+
+## Evidence
+
+- `character/provider.test.ts` — real loopback server + real client: the failure matrix, timeout, abort, empty/oversized
+  input, the model-reference shape, and the absent `tools`/`tool_choice`.
+- `character/character.test.ts` — the real main entry: happy path, cancel, config-change discard, scope shutdown, two
+  concurrent requests, execution-read isolation after a failed generation, and log/reply/event sanitisation.
+- Real-provider smoke (bounded request, abort, bad model) is **not recorded here**: it requires
+  `bun run kurisu:dev` with a configured key and stays out of the repository. Record it separately when run.

@@ -8,14 +8,22 @@ import type {
   CharacterMessage,
 } from "./contract"
 import { createExecution } from "./execution/execution"
+import { capabilitiesFor } from "./character/capabilities"
 import { discoverCharacterPacks, loadPack } from "./character/pack"
-import { generateCharacterText } from "./character/provider"
+import { CharacterGenerationError, generateCharacterText } from "./character/provider"
+import type { CharacterGenerationErrorKind } from "./character/provider"
 import type definition from "./index"
+
+/** The desktop's canonical local server id, as `ServerRef.id` and `ServerEndpoints.get` use it. */
+const LocalServer = ServerId.make("sidecar")
 
 const packRoots = () => {
   const roots = [path.join(process.cwd(), "characters")]
+
   if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "characters"))
+
   if (process.env.KURISU_CHARACTERS_DIR) roots.push(process.env.KURISU_CHARACTERS_DIR)
+
   return roots
 }
 
@@ -30,11 +38,13 @@ const buildPrompt = (
   text: string,
 ) => {
   const found = findPack(config.pack.id, config.pack.version)
+
   if (!found) throw new Error("character pack not found")
   const pack = loadPack(found.root)
   const core = pack.readPrompt("core")
   const chat = pack.readPrompt("chat")
   const history = (conversation?.messages ?? []).slice(-8).map((message) => `${message.role}: ${message.text}`).join("\n")
+
   return `${core}\n\n${chat}\n\nConversation:\n${history}\n\nUser: ${text}\nCharacter:`
 }
 
@@ -60,16 +70,38 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const activeGenerations = new Map<string, AbortController>()
   const conversationInFlight = new Set<string>()
 
+  characterCapabilities.set(capabilitiesFor(characterConfig.value))
+
+  // Losing the instance must not leave a fetch running against a dead Ipc. The scope signal already aborts the
+  // combined request signal; this also clears the map so nothing settles against an unloaded extension.
+  ctx.scope.addFinalizer(() => {
+    for (const controller of activeGenerations.values()) controller.abort()
+    activeGenerations.clear()
+  })
+
   const emitStatus = (requestId: string, status: CharacterGenerationStatus, revision: number, reason?: string) => {
     provider?.emit("characterGenerationChanged", { requestId, status, revision, reason })
+  }
+
+  /** Diagnostics only: never the prompt, the credential or a provider message. */
+  const logGeneration = (requestId: string, kind: CharacterGenerationErrorKind, revision: number, started: number) => {
+    ctx.log.write("error", "kurisu character generation failed", {
+      requestId,
+      kind,
+      revision,
+      durationMs: Math.round(performance.now() - started),
+    })
   }
 
   const getConversation = (id: string) => conversations.value.conversations.find((item) => item.id === id)
 
   const appendMessage = (conversationId: string, message: CharacterMessage) => {
     conversations.update((draft) => {
+      // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates that
+      // shape so the message array can be pushed to.
       const mutable = draft as { conversations: Array<{ id: string; messages: CharacterMessage[]; updatedAt: number }> }
       const target = mutable.conversations.find((item) => item.id === conversationId)
+
       if (!target) return
       target.messages.push(message)
       target.updatedAt = Date.now()
@@ -79,18 +111,23 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const ensureConversation = (id?: string) => {
     if (id) {
       const existing = getConversation(id)
+
       if (existing) return existing
     }
-    const created = {
+
+    const created: CharacterConversation = {
       id: `ccv_${crypto.randomUUID()}`,
-      messages: [] as CharacterMessage[],
+      messages: [],
       updatedAt: Date.now(),
-    } as CharacterConversation
+    }
+
     conversations.update((draft) => {
+      // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
       const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
       mutable.conversations.push(created)
       mutable.activeConversationId = created.id
     })
+
     return created
   }
 
@@ -109,13 +146,20 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     getCharacterConfig: () => characterConfig.value,
 
     setCharacterConfig: (request) => {
+      // A configuration change invalidates every in-flight generation: a late reply must never be published under
+      // the new model or pack.
+      for (const controller of activeGenerations.values()) controller.abort()
+
       const next = {
         providerID: request.providerID,
         modelID: request.modelID,
         pack: characterConfig.value.pack,
         revision: characterConfig.value.revision + 1,
       }
+
       characterConfig.set(next)
+      characterCapabilities.set(capabilitiesFor(next))
+
       return next
     },
 
@@ -131,14 +175,19 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
     selectCharacterPack: (request) => {
       const found = findPack(request.id)
+
       if (!found) throw new Error("character pack not found")
+
       const next = {
         providerID: characterConfig.value.providerID,
         modelID: characterConfig.value.modelID,
         pack: { id: found.manifest.id, version: found.manifest.version },
         revision: characterConfig.value.revision + 1,
       }
+
       characterConfig.set(next)
+      characterCapabilities.set(capabilitiesFor(next))
+
       return next
     },
 
@@ -146,18 +195,28 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
     createCharacterConversation: (request) => {
       const created = ensureConversation()
+
       if (request.title) {
         conversations.update((draft) => {
+          // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
           const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
           const target = mutable.conversations.find((item) => item.id === created.id)
-          if (target) (target as { title?: string }).title = request.title
+
+          if (target) {
+            // SAFETY: the draft is deep-mutable and `title` is an optional field of the stored conversation.
+            const titled = target as { title?: string }
+
+            titled.title = request.title
+          }
         })
       }
+
       return { conversation: created.id }
     },
 
     selectCharacterConversation: (request) => {
       conversations.update((draft) => {
+        // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
         const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
         mutable.activeConversationId = request.conversation
       })
@@ -170,18 +229,22 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (config.providerID === "" || config.modelID === "") {
         emitStatus(requestId, "unavailable", config.revision, "character provider not configured")
+
         return { result: "rejected", reason: "character provider not configured" }
       }
 
       const existing = conversations.value.conversations.find((item) =>
         item.messages.some((message) => message.requestId === requestId),
       )
+
       if (existing) {
         emitStatus(requestId, "ready", config.revision)
+
         return { result: "duplicate", requestId, conversation: existing.id, revision: config.revision }
       }
 
       const conversation = ensureConversation(request.conversation)
+
       if (conversationInFlight.has(conversation.id)) {
         return { result: "rejected", reason: "conversation busy" }
       }
@@ -189,6 +252,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       conversationInFlight.add(conversation.id)
       const controller = new AbortController()
       activeGenerations.set(requestId, controller)
+
       const combinedSignal = caller?.signal
         ? AbortSignal.any([ctx.scope.signal, caller.signal, controller.signal])
         : AbortSignal.any([ctx.scope.signal, controller.signal])
@@ -200,22 +264,30 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         createdAt: Date.now(),
         status: "complete",
       }
+
       appendMessage(conversation.id, userMessage)
 
       emitStatus(requestId, "generating", config.revision)
 
       try {
         const prompt = buildPrompt(config, getConversation(conversation.id), request.text)
+
         const generated = await generateCharacterText({
           endpoints: ctx.serverEndpoints,
-          server: "sidecar" as ServerId,
+          server: LocalServer,
           prompt,
           model: { providerID: config.providerID, modelID: config.modelID },
           signal: combinedSignal,
           requestId,
         })
 
-        if (controller.signal.aborted || combinedSignal.aborted || characterConfig.value.revision !== configRevision) {
+        // The slot and the configuration are both part of the identity: a reply that lost either is historical.
+        const current =
+          activeGenerations.get(requestId) === controller &&
+          characterConfig.value.revision === configRevision &&
+          !combinedSignal.aborted
+
+        if (!current) {
           appendMessage(conversation.id, {
             id: `ccm_${crypto.randomUUID()}`,
             role: "character",
@@ -225,6 +297,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
             status: "cancelled",
           })
           emitStatus(requestId, "cancelled", config.revision)
+
           return { result: "rejected", reason: "cancelled" }
         }
 
@@ -237,6 +310,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           requestId,
           status: "complete",
         }
+
         appendMessage(conversation.id, characterMessage)
 
         provider?.emit("characterDialogue", {
@@ -246,22 +320,25 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           dialogue: { segments: [{ text: generated.text, expression: "neutral" }] },
         })
         emitStatus(requestId, "ready", config.revision)
+
         return { result: "accepted", requestId, conversation: conversation.id, revision: config.revision }
       } catch (error) {
-        const reason = error instanceof Error ? error.message : "provider-error"
+        const kind = error instanceof CharacterGenerationError ? error.kind : "provider-error"
         appendMessage(conversation.id, {
           id: `ccm_${crypto.randomUUID()}`,
           role: "character",
           text: "",
           createdAt: Date.now(),
           requestId,
-          status: "failed",
+          status: kind === "cancelled" ? "cancelled" : "failed",
         })
-        emitStatus(requestId, "failed", config.revision, reason)
-        return { result: "rejected", reason }
+        emitStatus(requestId, kind === "cancelled" ? "cancelled" : "failed", config.revision, kind)
+
+        return { result: "rejected", reason: kind }
       } finally {
         conversationInFlight.delete(conversation.id)
-        activeGenerations.delete(requestId)
+
+        if (activeGenerations.get(requestId) === controller) activeGenerations.delete(requestId)
       }
     },
 
@@ -271,57 +348,68 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       const configRevision = config.revision
 
       if (config.providerID === "" || config.modelID === "") {
-        emitStatus(requestId, "unavailable", config.revision, "character provider not configured")
-        return { result: "failed", requestId, reason: "character provider not configured" }
+        emitStatus(requestId, "unavailable", config.revision, "unavailable")
+
+        return { result: "failed", requestId, reason: "unavailable" }
       }
 
       const controller = new AbortController()
       activeGenerations.set(requestId, controller)
+
       const combinedSignal = caller?.signal
         ? AbortSignal.any([ctx.scope.signal, caller.signal, controller.signal])
         : AbortSignal.any([ctx.scope.signal, controller.signal])
+
+      const started = performance.now()
 
       emitStatus(requestId, "generating", config.revision)
 
       try {
         const generated = await generateCharacterText({
           endpoints: ctx.serverEndpoints,
-          server: "sidecar" as ServerId,
+          server: LocalServer,
           prompt: request.text,
           model: { providerID: config.providerID, modelID: config.modelID },
           signal: combinedSignal,
           requestId,
         })
 
-        if (controller.signal.aborted || combinedSignal.aborted || characterConfig.value.revision !== configRevision) {
-          activeGenerations.delete(requestId)
+        // Accept only while this request still owns the slot and the configuration it started under is current.
+        const current =
+          activeGenerations.get(requestId) === controller &&
+          characterConfig.value.revision === configRevision &&
+          !combinedSignal.aborted
+
+        if (!current) {
           emitStatus(requestId, "cancelled", config.revision)
+
           return { result: "failed", requestId, reason: "cancelled" }
         }
 
-        activeGenerations.delete(requestId)
         emitStatus(requestId, "ready", config.revision)
-        return {
-          result: "ready",
-          requestId,
-          revision: config.revision,
-          dialogue: { segments: [{ text: generated.text, expression: "neutral" }] },
-        }
+
+        return { result: "ready", requestId, revision: config.revision, text: generated.text }
       } catch (error) {
-        activeGenerations.delete(requestId)
-        const reason = error instanceof Error ? error.message : "provider-error"
-        emitStatus(requestId, "failed", config.revision, reason)
-        return { result: "failed", requestId, reason }
+        const kind = error instanceof CharacterGenerationError ? error.kind : "provider-error"
+        logGeneration(requestId, kind, config.revision, started)
+
+        if (kind === "cancelled") {
+          emitStatus(requestId, "cancelled", config.revision, kind)
+
+          return { result: "failed", requestId, reason: kind }
+        }
+
+        emitStatus(requestId, "failed", config.revision, kind)
+
+        return { result: "failed", requestId, reason: kind }
+      } finally {
+        if (activeGenerations.get(requestId) === controller) activeGenerations.delete(requestId)
       }
     },
 
     cancelCharacterGeneration: (request) => {
-      const controller = activeGenerations.get(request.requestId)
-      if (controller) {
-        controller.abort()
-        activeGenerations.delete(request.requestId)
-        emitStatus(request.requestId, "cancelled", characterConfig.value.revision)
-      }
+      // The awaiting handler observes the abort and emits one `cancelled`; deleting the entry here would race it.
+      activeGenerations.get(request.requestId)?.abort()
     },
   })
 

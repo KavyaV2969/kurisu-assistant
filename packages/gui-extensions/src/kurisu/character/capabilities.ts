@@ -16,13 +16,35 @@ export const CharacterCapabilities = Schema.Struct({
   usageAccounting: CapabilityState,
   outputTokenLimit: CapabilityState,
   cancellation: CapabilityState,
+  toolsExposed: CapabilityState,
 })
 
 export type CharacterCapabilities = typeof CharacterCapabilities.Type
+
+/**
+ * Facts about the only route KURISU may call, `POST /api/experimental/generate`, from its public schema
+ * (`packages/protocol/src/groups/generate.ts`): the request is `{ prompt, model }` and the response is
+ * `{ data: { text } }`. No structured-output, usage or token-limit field exists, so those capabilities are unavailable
+ * rather than unknown. Cancellation of the HTTP request and the absence of tools are verified by
+ * `character/provider.test.ts`.
+ */
+const routeCapabilities: CharacterCapabilities = {
+  structuredOutput: "unavailable",
+  usageAccounting: "unavailable",
+  outputTokenLimit: "unavailable",
+  cancellation: "verified",
+  toolsExposed: "verified",
+}
 
 export const defaultCapabilities: CharacterCapabilities = {
   structuredOutput: "unknown",
   usageAccounting: "unknown",
   outputTokenLimit: "unknown",
   cancellation: "unknown",
+  toolsExposed: "unknown",
+}
+
+/** Capabilities for a configuration, derived from the route contract rather than stored guesses. */
+export function capabilitiesFor(config: { readonly providerID: string; readonly modelID: string }): CharacterCapabilities {
+  return config.providerID === "" || config.modelID === "" ? defaultCapabilities : routeCapabilities
 }

@@ -1,7 +1,7 @@
 import type { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SubmissionId } from "../contract"
-import { NativeMessages, call, decoded, type Call, type NativeConnection, type NativeMessage } from "./native"
+import { NativeMessages, call, decoded, type Call, type NativeConnection, type NativeMessage } from "../native"
 import type { RunRecord } from "./references"
 
 // Native history reads shared by attribution and reports. History order, not arrival time, says whose an assistant

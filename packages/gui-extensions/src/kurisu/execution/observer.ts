@@ -47,7 +47,7 @@ import {
   decoded,
   type Call,
   type NativeConnection,
-} from "./native"
+} from "../native"
 import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
 import { cancelled, delivered, ended, finished, pending } from "./submission"

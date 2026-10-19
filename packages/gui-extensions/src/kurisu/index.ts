@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
 import { CharacterCapabilities, CharacterConversationState, CharacterProviderConfig, Kurisu } from "./contract"
+import { defaultCapabilities } from "./character/capabilities"
 import en from "./i18n/en"
 
 export default Extension.define({
@@ -20,12 +21,7 @@ export default Extension.define({
       revision: 0,
     }),
     characterConversations: Store.main(CharacterConversationState, { conversations: [], activeConversationId: undefined }),
-    characterCapabilities: Store.main(CharacterCapabilities, {
-      structuredOutput: "unknown",
-      usageAccounting: "unknown",
-      outputTokenLimit: "unknown",
-      cancellation: "unknown",
-    }),
+    characterCapabilities: Store.main(CharacterCapabilities, defaultCapabilities),
   },
   i18n: { en },
 })

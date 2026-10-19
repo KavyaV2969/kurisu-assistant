@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bu
 import { Option, Schema } from "effect"
 import { MessageNotFoundError, SessionNotFoundError, UnauthorizedError } from "@opencode/protocol/errors"
 import { SessionID } from "@opencode/schema/session-id"
-import type { IpcImpl, Persisted } from "../../sdk/core"
+import type { IpcImpl, Mutable, Persisted } from "../../sdk/core"
 import {
   ContinueRunRequest,
   ExecutionLimits,
@@ -15,6 +15,9 @@ import {
   InterruptRequest,
   GetReportRequest,
   TaskId,
+  type CharacterCapabilities,
+  type CharacterConversationState,
+  type CharacterProviderConfig,
   type ExecutionSnapshot,
   type Observation,
 } from "../contract"
@@ -1514,26 +1517,22 @@ describe("submission", () => {
 
     const memory = memoryStore()
     let mode: typeof Kurisu.spec.methods.mode.output.Type = "agent"
-    let characterConfig: {
-      providerID: string
-      modelID: string
-      pack: { id: string; version: string }
-      revision: number
-    } = { providerID: "", modelID: "", pack: { id: "kurisu", version: "0.1.0" }, revision: 0 }
-    let characterConversations: { conversations: any[]; activeConversationId?: string } = {
-      conversations: [],
-      activeConversationId: undefined,
+
+    let characterConfig: CharacterProviderConfig = {
+      providerID: "",
+      modelID: "",
+      pack: { id: "kurisu", version: "0.1.0" },
+      revision: 0,
     }
-    let characterCapabilities: {
-      structuredOutput: "unavailable" | "unknown" | "verified"
-      usageAccounting: "unavailable" | "unknown" | "verified"
-      outputTokenLimit: "unavailable" | "unknown" | "verified"
-      cancellation: "unavailable" | "unknown" | "verified"
-    } = {
+
+    let characterConversations: Mutable<CharacterConversationState> = { conversations: [] }
+
+    let characterCapabilities: CharacterCapabilities = {
       structuredOutput: "unknown",
       usageAccounting: "unknown",
       outputTokenLimit: "unknown",
       cancellation: "unknown",
+      toolsExposed: "unknown",
     }
 
     const unused = (): never => {
@@ -1565,7 +1564,7 @@ describe("submission", () => {
           ready: () => true,
           update: unused,
           set: (value) => {
-            characterConfig = value as typeof characterConfig
+            characterConfig = value
           },
         },
         characterConversations: {
@@ -1573,27 +1572,23 @@ describe("submission", () => {
             return characterConversations
           },
           ready: () => true,
-          update: (fn: (draft: typeof characterConversations) => void) => {
-            fn(characterConversations)
+          update: (mutate) => {
+            mutate(characterConversations)
           },
-          set: (value) => {
-            characterConversations = value as typeof characterConversations
-          },
+          set: unused,
         },
         characterCapabilities: {
           get value() {
             return characterCapabilities
           },
           ready: () => true,
-          update: (fn: (draft: typeof characterCapabilities) => void) => {
-            fn(characterCapabilities)
-          },
+          update: unused,
           set: (value) => {
-            characterCapabilities = value as typeof characterCapabilities
+            characterCapabilities = value
           },
         },
       },
-      scope: { signal: lifetime(), addFinalizer: unused, fork: unused, close: unused },
+      scope: { signal: lifetime(), addFinalizer: () => () => undefined, fork: unused, close: unused },
       storage: { store: unused, remove: unused },
       log: { write: () => undefined },
       lifecycle: { restart: unused },
