@@ -543,6 +543,9 @@ export function createHost(input: {
 
                 if (options.focusable === false) win.showInactive()
                 else win.show()
+
+                // Windows can drop the topmost flag while a window is hidden; showing restores it.
+                if (options.alwaysOnTop) win.setAlwaysOnTop(true)
               },
               hide: () => {
                 if (!win.isDestroyed()) win.hide()

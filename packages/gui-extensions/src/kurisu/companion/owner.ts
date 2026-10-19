@@ -1,4 +1,5 @@
 import type { BrowserWindow } from "electron"
+import os from "node:os"
 import type { ExecutionSnapshot, Observation } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
@@ -9,6 +10,7 @@ import { createStateMachine } from "./machine"
 import type { Native } from "./native"
 import { place, type Edge } from "./placement"
 import { fromObservation, fromSnapshot } from "./source-execution"
+import { batteryFrom, cpuPercent, cpuTimes, isQuiet, memoryPercent, type CpuTimes } from "./system"
 import { createLauncher, type Launcher } from "./summon"
 
 /** The taskbar window's size, DIPs: the character in one corner and room for the peek card beside it. */
@@ -16,6 +18,9 @@ export const taskbarSize = { width: 300, height: 240 }
 
 /** How often fullscreen apps are checked for, ms. */
 const fullscreenPoll = 2_000
+
+/** How often idle time, CPU, memory, battery and quiet hours are sampled, ms (Phase 3). */
+const systemPoll = 5_000
 
 /** What the companion owner needs from the KURISU main setup. */
 export interface CompanionInput {
@@ -96,10 +101,15 @@ export interface Companion {
  */
 export function createCompanion(input: CompanionInput): Companion {
   const now = () => input.now?.() ?? Date.now()
-  const machine = createStateMachine(defaults, now())
+  // Thresholds live in the companion store, so the settings page can change them without code (Phase 8).
+  const machine = createStateMachine(input.prefs.value.thresholds ?? defaults, now())
   let revision = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let poll: ReturnType<typeof setInterval> | undefined
+  let systemTimer: ReturnType<typeof setInterval> | undefined
+  let cpuSample: CpuTimes | undefined
+  // The DND state last given to the machine: manual DND or quiet hours.
+  let dndApplied = false
   let surface: SurfaceWindow | undefined
   let fullscreen: boolean | undefined
   let edge: Edge = "bottom"
@@ -198,7 +208,36 @@ export function createCompanion(input: CompanionInput): Companion {
     dispatch({ type: next ? "FULLSCREEN_ON" : "FULLSCREEN_OFF" })
   }
 
-  // Display changes and fullscreen polling run only while the window is open, so a switched-off companion costs nothing.
+  // Do-not-disturb is the user's switch or quiet hours; the machine hears only changes.
+  const syncDnd = () => {
+    const next = input.prefs.value.dnd || isQuiet(new Date(now()).getHours(), input.prefs.value.quiet)
+
+    if (next === dndApplied) return
+    dndApplied = next
+    dispatch({ type: next ? "DND_ON" : "DND_OFF" })
+  }
+
+  // System-wide idle time (not just this app's windows), CPU, memory and battery. The machine publishes only visible
+  // changes, so a sample that changes nothing sends nothing to the windows.
+  const sampleSystem = (loaded: Native) => {
+    if (!electron) return
+    const hour = new Date(now()).getHours()
+    const times = cpuTimes(os.cpus())
+    const cpu = cpuSample ? cpuPercent(cpuSample, times) : 0
+    const status = loaded.power()
+
+    cpuSample = times
+    dispatch({ type: "IDLE_TICK", idleSeconds: electron.powerMonitor.getSystemIdleTime(), hour })
+    dispatch({
+      type: "SYSTEM_STATS",
+      cpu,
+      memory: memoryPercent(os.freemem(), os.totalmem()),
+      battery: status ? batteryFrom(status) : undefined,
+    })
+    syncDnd()
+  }
+
+  // Display changes and polling run only while the window is open, so a switched-off companion costs nothing.
   const watch = (screen: Electron.Screen) => {
     screen.on("display-added", reposition)
     screen.on("display-removed", reposition)
@@ -208,7 +247,9 @@ export function createCompanion(input: CompanionInput): Companion {
     void native.then((loaded) => {
       if (!surface || poll !== undefined) return
       checkFullscreen(loaded)
+      sampleSystem(loaded)
       poll = setInterval(() => checkFullscreen(loaded), fullscreenPoll)
+      systemTimer = setInterval(() => sampleSystem(loaded), systemPoll)
     })
   }
 
@@ -218,6 +259,9 @@ export function createCompanion(input: CompanionInput): Companion {
     electron?.screen.off("display-metrics-changed", reposition)
     clearInterval(poll)
     poll = undefined
+    clearInterval(systemTimer)
+    systemTimer = undefined
+    cpuSample = undefined
 
     // Nothing reports fullscreen while closed; reopening starts from what the next check finds.
     if (fullscreen) dispatch({ type: "FULLSCREEN_OFF" })
@@ -289,7 +333,7 @@ export function createCompanion(input: CompanionInput): Companion {
     closeSurface()
   })
 
-  if (input.prefs.value.dnd) dispatch({ type: "DND_ON" })
+  syncDnd()
 
   if (input.prefs.value.enabled) void openSurface()
 
@@ -335,7 +379,7 @@ export function createCompanion(input: CompanionInput): Companion {
       input.prefs.update((draft) => {
         draft.dnd = dnd
       })
-      dispatch({ type: dnd ? "DND_ON" : "DND_OFF" })
+      syncDnd()
       publish()
     },
   }

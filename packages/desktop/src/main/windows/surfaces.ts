@@ -135,6 +135,9 @@ export function createSurfaceWindow(input: SurfaceWindowInput, setup: SurfaceSet
     },
   })
 
+  // The constructor option alone does not keep a frameless transparent window topmost on Windows (seen live: the
+  // window stayed under a maximised app), so it is applied explicitly as well.
+  if (input.alwaysOnTop) win.setAlwaysOnTop(true)
   allowRendererPermissions(win)
   wireNavigationPolicy(win, (url) => setup.openExternal(url))
   wireRendererHeaders(win)

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { Ipc } from "../../sdk/core"
 import { RunConfiguration, RunId } from "../contract"
+import { Thresholds } from "./config"
 import { overlays, states } from "./states"
 
 // The companion's own Ipc, separate from the execution contract in `kurisu/contract.ts` (owned with B and C), so the
@@ -41,8 +42,20 @@ export const CompanionView = Schema.Struct({
 
 export type CompanionView = typeof CompanionView.Type
 
-/** The user's companion choices, stored by main. */
-export const CompanionPrefs = Schema.Struct({ enabled: Schema.Boolean, dnd: Schema.Boolean })
+/** The user's companion choices, stored by main. Later additions are optional, so stored values from before stay valid. */
+export const CompanionPrefs = Schema.Struct({
+  enabled: Schema.Boolean,
+  dnd: Schema.Boolean,
+  /** Quiet hours (local hours, `until` exclusive, may wrap midnight): the character hides as with do-not-disturb. */
+  quiet: Schema.optional(
+    Schema.Struct({
+      from: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+      until: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+    }),
+  ),
+  /** The state machine's thresholds (SPEC.md §2: "all thresholds live in config"); defaults when absent. */
+  thresholds: Schema.optional(Thresholds),
+})
 
 export type CompanionPrefs = typeof CompanionPrefs.Type
 

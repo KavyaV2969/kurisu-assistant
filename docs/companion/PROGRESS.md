@@ -11,7 +11,7 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
   - [x] 2a. Generic surface-window host capability
   - [x] 2b. KURISU main side
   - [x] 2c. Taskbar surface UI (peek card, manual test guide)
-- [ ] 3. Idle & system awareness
+- [x] 3. Idle & system awareness
 - [ ] 4. Quick bubble
 - [x] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
   - [x] 4b-1. Summon, tray, collapsed launcher
@@ -130,6 +130,54 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
 - **Not yet verified:** the component story (Playwright Chromium is not installed; needs the user's OK to download
   ~150 MB), and a real surface window on screen: the first user is 2b/2c. All files are listed in
   `docs/kurisu/upstream-patches.md`.
+
+## Phase 3 result
+
+- **Polling in main** (`owner.ts`, 5 s, only while the taskbar window is open; torn down with it): `IDLE_TICK` from
+  `powerMonitor.getSystemIdleTime()` + local hour; `SYSTEM_STATS` from `os.cpus()` deltas, `os.freemem()/totalmem()`
+  and battery via koffi `GetSystemPowerStatus` (`native.ts`, parsed with a schema; desktops and unknown levels report no
+  battery); quiet hours → effective DND (manual DND or quiet hours), dispatched only on change. Fullscreen stays on its
+  own 2 s poll.
+- **Config:** `CompanionPrefs` gains optional `quiet: { from, until }` and `thresholds` (validated `Thresholds`), so
+  stored values from before stay valid and settings (Phase 8) can edit them; the owner reads thresholds at start.
+- **Pure helpers** `companion/system.ts` (+10 tests): CPU percent from two samples, memory percent, battery from a power
+  status, quiet hours (wrapping midnight).
+- **Host fix found live (2a bug):** surface windows were not actually topmost on Windows (`topmost=False` via Win32;
+  the companion sat under a maximised app). `surfaces.ts` now calls `setAlwaysOnTop(true)` after creation and the
+  host's `show()` reapplies it. Confirmed on the real screen: the companion shows above the taskbar on top of a
+  maximised window.
+- **Verified live:** at 02:28 the companion showed the 🥱 `tired` overlay ("Kurisu: Idle, late night"), which only the
+  new polling can produce; battery read as mains/100 % (no overlay, correct); fullscreen read live; no animation runs
+  while idle (`document.getAnimations()` empty; Chromium produced no frames for the idle window). Bored/sleeping
+  thresholds (5/20 min) and `strained` (CPU ≥ 85 %) are covered by unit tests; seeing them live needs 5 minutes without
+  input or a CPU load.
+- **Idle cost (dev build, 60 s, companion idle and visible):** companion renderer 0.96 % of one core (0.04 % of all 24
+  cores), 68 MB working set / 86 MB private; main process (whole app, polling included) 0.57 % of one core, 144 MB.
+  The dev build includes the Vite dev client; a packaged build should be lower.
+- Checks: typecheck 35/35, full lint and lint:changed clean, 279 KURISU tests, 109 desktop main/shared tests.
+
+## Phase 3 plan (2026-10-20; the user asked to plan and then build in one go)
+
+- **Sources, polled in main every 5 s while the taskbar companion window is open** (one timer, torn down with the
+  window and the extension scope; nothing runs while it is switched off):
+  - `IDLE_TICK`: `powerMonitor.getSystemIdleTime()` (system-wide input idle) + local hour → idle/bored/sleeping, waking
+    on input, `tired` late at night (thresholds already in `config.ts`).
+  - `SYSTEM_STATS`: CPU from `os.cpus()` time deltas between polls, memory from `os.freemem()/os.totalmem()`, battery
+    from koffi `kernel32!GetSystemPowerStatus` (level and mains/battery; no battery or unknown level → none). Without
+    koffi: `powerMonitor.isOnBatteryPower()` gives charging only, so no `low_battery`.
+  - **Quiet hours**: an optional `quiet: { from, until }` (local hours, may wrap midnight) in the companion prefs; effective
+    DND = manual DND or inside quiet hours, dispatched as `DND_ON/OFF` only on change. Off by default; the settings UI
+    for it and for thresholds is Phase 8.
+- **Thresholds store:** `companionThresholds` (`Store.main(Thresholds, defaults)`) in `kurisu/index.ts`, read by the
+  owner, so settings can edit them later without code changes.
+- **Only changes reach windows:** the machine already publishes only visible changes; polls that change nothing send
+  nothing.
+- **Renderer power saving:** the placeholder animates only thinking/attention/needs_permission (CSS), nothing in the idle
+  family; hidden windows are throttled by Chromium. Verify no animation runs while idle.
+- **Pure helpers with tests** (`companion/system.ts`): CPU percent from two samples, memory percent, battery from a
+  power status, quiet-hours check.
+- **Report:** idle CPU and memory of the companion window's renderer process (found by its `surface:kurisu:taskbar`
+  bootstrap argument) over 60 s, plus the main process's share of the polling.
 
 ## Phase 4b-2 result
 
@@ -330,6 +378,8 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
+- **Phase 3 is done (committed, not pushed).** Next: Phase 4 (quick bubble from the taskbar character) or Phase 5 (full
+  window), plan first.
 - **Phase 4b is done (committed, verified live).** 
   Next: Phase 3 (idle and system awareness) or Phase 4 (quick bubble), plan mode first.
 - **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19
