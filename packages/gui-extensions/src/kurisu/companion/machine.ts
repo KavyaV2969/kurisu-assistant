@@ -338,7 +338,24 @@ export interface CharacterStateMachine {
 export function createStateMachine(config: Thresholds, now: number): CharacterStateMachine {
   let thresholds = config
   let facts = initial
-  let current: CharacterView = { state: derive(facts, now, thresholds), overlays: [], since: now }
+
+  // The projection a deliberately summoned surface shows: the same facts without the ambient suppression.
+  const unsuppressed = (at: number) => {
+    const open = { ...facts, fullscreen: false, dnd: false }
+
+    return { state: derive(open, at, thresholds), overlays: deriveOverlays(open, thresholds) }
+  }
+
+  const same = (a: readonly Overlay[], b: readonly Overlay[]) =>
+    a.length === b.length && a.every((overlay, index) => overlay === b[index])
+
+  let current: CharacterView = {
+    state: derive(facts, now, thresholds),
+    overlays: [],
+    since: now,
+    revealed: unsuppressed(now),
+  }
+
   let clock = now
   const listeners = new Set<(view: CharacterView) => void>()
 
@@ -346,14 +363,16 @@ export function createStateMachine(config: Thresholds, now: number): CharacterSt
     clock = Math.max(clock, at)
     const state = derive(facts, clock, thresholds)
     const overlays = deriveOverlays(facts, thresholds)
+    const revealed = unsuppressed(clock)
 
     const changed =
       state !== current.state ||
-      overlays.length !== current.overlays.length ||
-      overlays.some((overlay, index) => overlay !== current.overlays[index])
+      !same(overlays, current.overlays) ||
+      revealed.state !== current.revealed.state ||
+      !same(revealed.overlays, current.revealed.overlays)
 
     if (!changed) return current
-    current = { state, overlays, since: state === current.state ? current.since : clock }
+    current = { state, overlays, since: state === current.state ? current.since : clock, revealed }
 
     for (const listener of [...listeners]) listener(current)
 

@@ -26,6 +26,8 @@ export const CompanionView = Schema.Struct({
   overlays: Schema.Array(Schema.Literals(overlays)),
   /** When the state began, epoch ms. */
   since: Schema.Number,
+  /** The state and overlays without ambient suppression, for deliberately summoned surfaces (`CharacterView`). */
+  revealed: Schema.Struct({ state: Schema.Literals(states), overlays: Schema.Array(Schema.Literals(overlays)) }),
   /** Increases with every published change. */
   revision: Schema.Number,
   /** The taskbar companion is switched on. */

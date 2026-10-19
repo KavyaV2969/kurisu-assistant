@@ -251,3 +251,25 @@ describe("least thinking time", () => {
   })
 })
 
+describe("summoned surfaces", () => {
+  test("during fullscreen the ambient state hides, but the revealed state still shows a waiting request", () => {
+    const machine = createStateMachine(defaults, 0)
+    const seen: string[] = []
+
+    machine.subscribe((view) => seen.push(`${view.state}/${view.revealed.state}`))
+    machine.dispatch({ type: "FULLSCREEN_ON" }, 1)
+    machine.dispatch({ type: "PERMISSION_REQUESTED", id: "p" }, 2)
+    expect(machine.view()).toMatchObject({ state: "hidden", revealed: { state: "needs_permission" } })
+    // The request arriving behind fullscreen is still published, so a summoned companion updates.
+    expect(seen).toEqual(["hidden/idle", "hidden/needs_permission"])
+  })
+
+  test("overlays are suppressed for ambient surfaces only", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch({ type: "RUN_PROBLEM", id: "r", problem: "disconnected" }, 1)
+    machine.dispatch({ type: "DND_ON" }, 2)
+    expect(machine.view()).toMatchObject({ overlays: [], revealed: { state: "idle", overlays: ["disconnected"] } })
+  })
+})
+

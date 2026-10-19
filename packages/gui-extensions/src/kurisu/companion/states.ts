@@ -44,4 +44,9 @@ export interface CharacterView {
   readonly overlays: readonly Overlay[]
   /** When the current base state began, epoch milliseconds. */
   readonly since: number
+  /**
+   * The same projection without the ambient suppression (fullscreen, quiet hours, DND): what a deliberately summoned
+   * surface shows, so the companion never reads "hidden" when the user called it.
+   */
+  readonly revealed: { readonly state: CharacterState; readonly overlays: readonly Overlay[] }
 }

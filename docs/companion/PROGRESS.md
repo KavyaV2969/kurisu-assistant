@@ -7,7 +7,7 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 
 - [~] M0. Reconcile contracts and scope (plan and progress recorded; re-check B/C branches each milestone)
 - [x] M1. Summonable shell (built and verified live: earlier phases 4b-1, 4b-2)
-- [~] M2. Usable Agent interface (built; live check of every request type, and a hidden-window permission, pending)
+- [x] M2. Usable Agent interface (verified live 2026-10-20; uncommitted)
 - [ ] M3. Character integration (waits for B's `dev2`)
 - [ ] M4. Daily-use controls and lifecycle
 - [ ] M5. Packaged Windows prototype
@@ -19,6 +19,39 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 
 Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) for history.
 
+## M2 result (uncommitted)
+
+- **Test scenarios:** the dev mock model gained `MOCK:QUESTION` (asks one question) and `MOCK:CHILD` (a subagent runs
+  `MOCK:BASH`, so the permission comes from a child session; subagents are not offered the question tool). The
+  isolated dev profile's OpenCode config sets `"permission": { "bash": "ask" }` (backup `opencode.json.before-m2`), so
+  `MOCK:BASH` waits for approval; without it OpenCode allows the echo.
+- **Verified live:**
+  - A permission raised while the companion was hidden: the summoned bar read "Needs your permission"; the expanded
+    companion listed it with its command, its session and "Open in OpenCode", which focused OpenCode on that session
+    with its own prompt (Deny / Allow always / Allow once, not relabelled).
+  - A child-session permission: "Open in OpenCode" opened the exact child session (breadcrumb "parent / Run a shell
+    command").
+  - Allow once: the request left the list, activity said "(no longer waiting)", the tool ran, the turn ended. Deny: "✗
+    The user declined this tool call", the child "Paused by OpenCode", the report said "Nothing has checked whether
+    the goal was met".
+  - A question: shown with "Open in OpenCode". Stop task from the companion: "Interrupted · The stop was observed" in
+    under a second; the question became "(no longer waiting)".
+  - Sending a new task while one is active: C refuses honestly ("Not sent: another task is still active").
+  - Everything above ran with no character runtime (B), as required.
+- **Fixes found live:**
+  - The companion showed only the task it had selected at app start; tasks started in OpenCode (and their requests)
+    never appeared. It now follows the newest task each time it is summoned (`RunTracker.follow`); picking an earlier
+    task is M4's task selection.
+  - A deliberately summoned companion read "hidden" during a fullscreen app. The machine now also publishes `revealed`
+    (the same facts without ambient fullscreen/DND suppression), which the summoned companion uses; the taskbar keeps
+    the suppressed state (+2 tests).
+- **Request to C:** questions lose their text. `execution/observer.ts` (around line 1308) builds the question as
+  `field.title ?? field.description ?? field.key`; OpenCode's question tool puts the short header in `title`
+  ("Branch") and the question in `description` ("Which branch should I use?"), so rows read "Question: Questions |
+  Branch". Prefer `description`, or keep both.
+- Lost-answer retry: covered by unit tests (`remote.test.ts`); not reproducible live without breaking the connection.
+- Checks: gui-extensions 472 tests, typecheck 35/35, lint:changed and full lint clean.
+
 ## Task list mapping (Developer A tasks → milestones)
 
 | Task | Where it stands |
@@ -27,7 +60,7 @@ Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) fo
 | A2 Data-only character assets | Done for the current pack; manifest alignment with B's schema in M3 |
 | A3 Explicit input routing | Done for Agent (one submitter, forwarding from the companion); Chat routing in M3 |
 | A4 Dialogue and factual task information separate | Done (task card independent of narration); dialogue content in M3 |
-| A5 Approvals and questions unavoidable but accurate | Done: shown faithfully, answered natively, each opens its own session; M2 live check pending |
+| A5 Approvals and questions unavoidable but accurate | Done and verified live (M2), incl. child sessions; question text needs C's fix |
 | A6 One dialogue renderer, three presentation modes | Silent/VN done; Full Voice in M6 |
 | A7 Voice playback and microphone | M6 |
 | A8 Compact desktop behaviour | Done: summonable companion, tray, shortcut, taskbar character (optional) |
@@ -410,7 +443,8 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
-- **Next: M2 verification** (PHASE_PROMPTS.md M2), then M3 once B's `dev2` lands, or M4. The old Phase 4 (quick bubble)
+- **M2 is done (above).** Next: M3 once B's `dev2` lands (check with `git fetch`), otherwise M4 (task/history selection,
+  settings, accessibility, lifecycle). The old Phase 4 (quick bubble)
   and Phase 5 (full window) are replaced: the bubble is an optional extra, the full window is the expanded companion.
 - Phase 3 is done (committed); the review fixes and doc rewrite above are the latest work.
 - **Phase 4b is done (committed, verified live).** 

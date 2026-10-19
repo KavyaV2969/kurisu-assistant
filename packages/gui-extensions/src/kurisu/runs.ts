@@ -24,6 +24,8 @@ export interface RunTracker {
    * @param run - The run to show.
    */
   select(run: RunId): void
+  /** Selects the most recently created run (reading every page of `listRuns`), as on start. */
+  follow(): void
 }
 
 /**
@@ -70,6 +72,24 @@ export function trackRun(kurisu: Accessor<Live<Client>>): RunTracker {
     void load(run).catch(() => undefined)
   }
 
+  // The most recently created run, reading every page of `listRuns`.
+  const latest = async (client: Client, signal?: AbortSignal) => {
+    const runs: RunSummary[] = []
+    let cursor: RunId | undefined
+
+    for (let page = 0; page < PAGES; page++) {
+      const reply = await client.listRuns(cursor ? { cursor } : {}, { signal })
+
+      if (signal?.aborted || reply.result !== "available") return undefined
+      runs.push(...reply.runs)
+
+      if (!reply.next) break
+      cursor = reply.next
+    }
+
+    return newest(runs)?.run
+  }
+
   // Synchronises with main for each coordinator generation; the listener and the load end with it.
   createKeyed(kurisu, (client) => {
     const controller = new AbortController()
@@ -80,27 +100,25 @@ export function trackRun(kurisu: Accessor<Live<Client>>): RunTracker {
       const shown = selected()
 
       if (shown) return load(shown, controller.signal)
-      const runs: RunSummary[] = []
-      let cursor: RunId | undefined
-
-      for (let page = 0; page < PAGES; page++) {
-        const reply = await client.listRuns(cursor ? { cursor } : {}, { signal: controller.signal })
-
-        if (controller.signal.aborted || reply.result !== "available") return
-        runs.push(...reply.runs)
-
-        if (!reply.next) break
-        cursor = reply.next
-      }
-
-      const latest = newest(runs)
+      const run = await latest(client, controller.signal)
 
       // A run selected meanwhile (a submission confirmed while the list loaded) wins over the newest saved one.
-      if (latest && !selected()) select(latest.run)
+      if (run && !selected()) select(run)
     })().catch(() => undefined)
   })
 
-  return { run: current, selected, select }
+  const follow = () => {
+    const live = kurisu()
+
+    if (live.status !== "active") return
+    void latest(live.value)
+      .then((run) => {
+        if (run && run !== selected()) select(run)
+      })
+      .catch(() => undefined)
+  }
+
+  return { run: current, selected, select, follow }
 }
 
 /**

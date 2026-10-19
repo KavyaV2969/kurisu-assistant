@@ -2,6 +2,9 @@
 // history paths run with no real provider and no credentials. Triggers are matched in the last user message:
 //   MOCK:BASH            asks the shell tool to run a harmless echo
 //   MOCK:WRITE <path>    asks the write tool to create <path> (an absolute path inside a disposable workspace)
+//   MOCK:QUESTION        asks the user one question with two options (the question tool)
+//   MOCK:CHILD           starts a subagent whose prompt is MOCK:BASH, so a permission comes from a child session
+//                        (subagents are not offered the question tool)
 // Anything else gets a plain text reply. A tool result is answered with a short text summary.
 const port = Number(process.env.KURISU_MOCK_LLM_PORT ?? 4010)
 
@@ -48,6 +51,22 @@ const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
   if (write) {
     const name = find("write")
     if (name) return { tool: { name, args: fill(schemaOf(name), { path: write[1], content: "kurisu mock write\n" }) } }
+  }
+
+  if (user.includes("MOCK:QUESTION")) {
+    const name = find("question")
+    const options = [
+      { label: "main", description: "Work on the main branch" },
+      { label: "dev", description: "Work on the dev branch" },
+    ]
+
+    if (name) return { tool: { name, args: { questions: [{ question: "Which branch should I use?", header: "Branch", options }] } } }
+  }
+
+  if (user.includes("MOCK:CHILD")) {
+    const name = find("subagent")
+
+    if (name) return { tool: { name, args: { agent: "general", description: "Run a shell command", prompt: "MOCK:BASH" } } }
   }
 
   return { text: `Mock reply. Offered tools: ${names.join(", ") || "none"}` }

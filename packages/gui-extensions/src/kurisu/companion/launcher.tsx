@@ -123,6 +123,13 @@ export default function Launcher(props: {
     () => queueMicrotask(() => input?.focus()),
   )
 
+  // Each time the companion is summoned it shows what is happening now: the newest task, with its waiting requests,
+  // wherever it was started. Picking an earlier task arrives with task selection (milestone M4).
+  createKeyed(
+    () => view()?.launcher !== undefined && view()?.launcher !== "hidden",
+    () => props.shared.follow(),
+  )
+
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return
     event.preventDefault()
@@ -182,11 +189,11 @@ export default function Launcher(props: {
               >
                 <Portrait
                   pack={props.pack}
-                  expression={expressionOf(view()?.state)}
+                  expression={expressionOf(view()?.revealed.state)}
                   name={props.name}
                   label={ctx.t("companion.label", {
                     name: props.name,
-                    state: ctx.t(`companion.state.${view()?.state ?? "idle"}`),
+                    state: ctx.t(`companion.state.${view()?.revealed.state ?? "idle"}`),
                   })}
                 />
                 <SegmentedControl
