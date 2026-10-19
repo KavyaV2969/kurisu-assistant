@@ -8,6 +8,7 @@ import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "@openco
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Ipc } from "../sdk"
+import { Dialogue } from "./character/dialogue"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
@@ -51,6 +52,15 @@ const Prefixed = (prefix: string) => Schema.String.check(Schema.isStartingWith(p
 
 /** Epoch milliseconds on the KURISU main process clock. */
 export const Timestamp = NonNegativeInt
+
+// Character configuration (B1) ---------------------------------------------------------------------------------------
+export const CharacterProviderConfig = Schema.Struct({
+  providerID: Schema.String.check(Schema.isMaxLength(128)),
+  modelID: Schema.String.check(Schema.isMaxLength(256)),
+  revision: NonNegativeInt,
+})
+
+export type CharacterProviderConfig = typeof CharacterProviderConfig.Type
 
 /** Bounded text with an explicit completeness flag; `total` is the full length when known. */
 export const Excerpt = Schema.Struct({
@@ -1143,6 +1153,42 @@ export const InspectServerReply = Schema.Union([
 
 export type InspectServerReply = typeof InspectServerReply.Type
 
+// Character generation (B1) ------------------------------------------------------------------------------------------
+export const CharacterGenerationStatus = Schema.Literals(["generating", "ready", "unavailable", "cancelled", "failed"])
+
+export type CharacterGenerationStatus = typeof CharacterGenerationStatus.Type
+
+export const GenerateCharacterRequest = Schema.Struct({
+  conversation: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  text: Text(ExecutionLimits.contextText),
+}).check(WithinPayload)
+
+export type GenerateCharacterRequest = typeof GenerateCharacterRequest.Type
+
+export const CancelCharacterGenerationRequest = Schema.Struct({
+  requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+}).check(WithinPayload)
+
+export type CancelCharacterGenerationRequest = typeof CancelCharacterGenerationRequest.Type
+
+export const GenerateCharacterReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("ready"),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+    revision: NonNegativeInt,
+    dialogue: Dialogue,
+  }),
+  Schema.Struct({
+    result: Schema.Literal("failed"),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+    reason: Schema.String.check(Schema.isMaxLength(128)),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type GenerateCharacterReply = typeof GenerateCharacterReply.Type
+
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
 /**
@@ -1165,6 +1211,14 @@ export const Kurisu = Ipc.define({
     mode: { output: Schema.Literals(["chat", "agent"]) },
     /** Selects Conversation or Agent mode for future input. */
     setMode: { input: Schema.Literals(["chat", "agent"]) },
+    /** Reads the selected character provider/model configuration. */
+    getCharacterConfig: { output: CharacterProviderConfig },
+    /** Updates the selected character provider/model configuration. */
+    setCharacterConfig: { input: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }), output: CharacterProviderConfig },
+    /** Generates one character dialogue response in Conversation Mode. */
+    generateCharacter: { input: GenerateCharacterRequest, output: GenerateCharacterReply },
+    /** Cancels an in-flight character generation by request id. */
+    cancelCharacterGeneration: { input: CancelCharacterGenerationRequest },
     /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
     inspectServer: { input: InspectServerRequest, output: InspectServerReply },
     /** A page of saved task/run/session associations, for restoring the interface. */
@@ -1181,5 +1235,12 @@ export const Kurisu = Ipc.define({
     executionChanged: ExecutionSnapshot,
     /** A live observation. Recovered history is never delivered here. */
     observation: Observation,
+    /** Character generation status update. */
+    characterGenerationChanged: Schema.Struct({
+      requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+      status: CharacterGenerationStatus,
+      revision: NonNegativeInt,
+      reason: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+    }),
   },
 })

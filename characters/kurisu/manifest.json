@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "kurisu",
+  "name": "Kurisu",
+  "version": "0.1.0",
+  "expressions": {
+    "neutral": "expressions/neutral.png",
+    "thinking": "expressions/thinking.png",
+    "smug": "expressions/smug.png",
+    "annoyed": "expressions/annoyed.png",
+    "happy": "expressions/happy.png",
+    "embarrassed": "expressions/embarrassed.png",
+    "worried": "expressions/worried.png"
+  },
+  "fallbackExpression": "neutral",
+  "prompts": {
+    "core": "core.md",
+    "chat": "chat.md",
+    "live": "live.md",
+    "final": "final.md"
+  }
+}
