@@ -12,6 +12,18 @@ New files under `docs/kurisu`, `script/kurisu`, `characters` and `packages/gui-e
 | `AGENTS.md` | Integration branch is `main`; use `kurisu:dev` | Process | none |
 | `.opencode/command/rmslop.md` | Diff against `origin/main` | Process | none |
 | `README.md` | KURISU fork notice at the top | Docs | none |
+| `packages/gui-extensions/src/sdk/registries.ts` | `Surface` registry (proposal, companion Phase 2a) | Surface windows | `extension-host.spec.ts` "a surface window shows only the surface it was opened for" |
+| `packages/gui-extensions/src/sdk/main.ts` | `ctx.surfaces` (`Surfaces`, `SurfaceOptions`, `SurfaceWindow`) | Surface windows | `bun typecheck` (gui-extensions, desktop) |
+| `packages/gui-extensions/README.md` | Guide tables list `Surface` and `ctx.surfaces` | Surface windows | `bun run lint` (sdk-docs) |
+| `packages/gui-extensions/src/kurisu/execution/execution.test.ts` | C's fake `MainContext` gains `surfaces: { open: unused }` for the new required member | Surface windows | the test itself |
+| `packages/desktop/src/main/windows/surfaces.ts` (new) | Creates surface windows: frameless, optional transparency, same preload and security policies as app windows, not persisted or restored | Surface windows | manual check in `kurisu:dev` (needs Electron) |
+| `packages/desktop/src/main/windows/appearance.ts` | Theme background colour is not forced on surface windows; the file's existing lint findings fixed without behaviour change (platform chrome helper, `Predicate.isString`) | Surface windows | manual check |
+| `packages/desktop/src/main/extension/host.ts` | Implements `ctx.surfaces` (windows owned by the extension instance); broadcasts and per-window wiring include surface windows; surfaces close when the last app window closes, so they never keep the app running | Surface windows | `bun typecheck` (desktop) |
+| `packages/desktop/src/main/extension/index.ts` | Passes the app windows' preload path and external-URL policy to the host for surface windows | Surface windows | `bun typecheck` (desktop) |
+| `packages/desktop/src/shared/window-bootstrap.ts` | Optional `surface: { extension, id }` in the window bootstrap | Surface windows | `window-bootstrap.test.ts` |
+| `packages/desktop/src/renderer/index.tsx`, `surface-app.tsx` (new), `styles.css` | Surface windows render only `ExtensionSurface` on a transparent page and skip the app menu and deep links | Surface windows | manual check |
+| `packages/app/src/runtime/extension/surface.tsx` (new), `packages/app/src/desktop.ts` | `ExtensionSurface` renders one surface with its extension context and error isolation | Surface windows | `extension-host.spec.ts` |
+| `packages/app/component-tests/extension-host.fixture.tsx` | Fixture can render as a surface window | Surface windows | `extension-host.spec.ts` |
 
 ## Branches
 

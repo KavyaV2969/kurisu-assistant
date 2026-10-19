@@ -1,10 +1,11 @@
 import { app, BrowserWindow, nativeImage, nativeTheme } from "electron"
-import type { Path } from "effect"
+import { Predicate, type Path } from "effect"
 import { type TitlebarTheme } from "../../shared/ipc-contract"
 import { WindowFullscreenChanged, WindowPinchZoomChanged, WindowZoomChanged } from "../../shared/ipc-rpc/events"
 import { emitIpcEvent } from "../ipc-events"
 import type { DesktopPaths } from "../paths"
 import { BACKGROUND_COLOR_KEY, PINCH_ZOOM_ENABLED_KEY } from "../storage/keys"
+import { isSurfaceWindow } from "./surfaces"
 import { getStore } from "../storage/store"
 import { storedBackgroundColor, titlebarOverlay, tone } from "./defaults"
 
@@ -25,19 +26,7 @@ export function windowAppearance(path: Path.Path, paths: DesktopPaths.Resolved) 
     title: "OpenCode",
     icon: iconPath(path, paths),
     backgroundColor: backgroundColor ?? storedBackgroundColor(),
-    ...(process.platform === "darwin"
-      ? {
-          titleBarStyle: "hidden" as const,
-          trafficLightPosition: { x: 14, y: 14 },
-        }
-      : {}),
-    ...(process.platform === "win32"
-      ? {
-          frame: false,
-          titleBarStyle: "hidden" as const,
-          titleBarOverlay: overlay({ mode }),
-        }
-      : {}),
+    ...platformChrome(mode),
     webPreferences: {
       preload: paths.preloadPath,
       contextIsolation: true,
@@ -45,6 +34,16 @@ export function windowAppearance(path: Path.Path, paths: DesktopPaths.Resolved) 
       sandbox: true,
     },
   }
+}
+
+// The hidden titlebar each platform draws its own controls into; other platforms keep the native frame.
+function platformChrome(mode: ReturnType<typeof tone>) {
+  if (process.platform === "darwin") return { titleBarStyle: "hidden" as const, trafficLightPosition: { x: 14, y: 14 } }
+
+  if (process.platform === "win32")
+    return { frame: false, titleBarStyle: "hidden" as const, titleBarOverlay: overlay({ mode }) }
+
+  return {}
 }
 
 export function setDockIcon(path: Path.Path, paths: DesktopPaths.Resolved) {
@@ -59,7 +58,8 @@ export function setBackgroundColor(color: string) {
   // settings file on each set, so only persist a change.
   if (getBackgroundColor() !== color) getStore().set(BACKGROUND_COLOR_KEY, color)
   backgroundColor = color
-  BrowserWindow.getAllWindows().forEach((win) => {
+  // Surface windows draw their own background (often transparent), so the theme colour is not forced on them.
+  BrowserWindow.getAllWindows().filter((win) => !isSurfaceWindow(win)).forEach((win) => {
     win.setBackgroundColor(color)
 
     if (process.platform === "darwin") win.invalidateShadow()
@@ -69,7 +69,7 @@ export function setBackgroundColor(color: string) {
 export function getBackgroundColor() {
   const stored = getStore().get(BACKGROUND_COLOR_KEY)
 
-  return backgroundColor ?? (typeof stored === "string" ? stored : undefined)
+  return backgroundColor ?? (Predicate.isString(stored) ? stored : undefined)
 }
 
 export function setTitlebar(win: BrowserWindow, theme: Partial<TitlebarTheme> = {}) {

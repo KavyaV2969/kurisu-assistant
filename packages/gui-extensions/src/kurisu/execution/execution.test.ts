@@ -1549,6 +1549,7 @@ describe("submission", () => {
       },
       windows: { get: unused, list: unused, focused: unused, on: unused },
       embeds: { create: unused },
+      surfaces: { open: unused },
       cli: { version: "test", command: [], development: true },
       provide(token, impl) {
         expect(token.id).toBe(Kurisu.id)

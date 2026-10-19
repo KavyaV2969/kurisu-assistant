@@ -38,11 +38,12 @@ import { createInstalled } from "../src/runtime/extension/installed"
 import { extensionEnabled } from "@opencode/gui-extensions/sdk/bridge"
 import { createRegion, RegionContent } from "../src/runtime/extension/panels"
 import { ExtensionSlot } from "../src/runtime/extension/render"
+import { ExtensionSurface } from "../src/runtime/extension/surface"
 import { persistedHandle } from "../src/runtime/extension/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { GuiExtensionsSettings } from "../src/runtime/extension/settings-page-dev"
 
-export { bindExtension, useExtension, Contract, createKeyed, Panel, Slot, Store } from "@opencode/gui-extensions/sdk"
+export { bindExtension, useExtension, Contract, createKeyed, Panel, Slot, Store, Surface } from "@opencode/gui-extensions/sdk"
 
 export { Schema }
 
@@ -205,6 +206,8 @@ export function mountExtensions(input: {
   stored?: Readonly<Record<string, Json>>
   /** Shows the production developer settings page for status-label contracts. */
   settings?: boolean
+  /** Renders as a surface window would: only this extension surface, after the window-bottom slot. */
+  surface?: { readonly extension: string; readonly id: string }
 }) {
   const held = Promise.withResolvers<void>()
   const [disabled, setDisabled] = createSignal<ReadonlySet<string>>(new Set(input.disabled ?? []))
@@ -281,6 +284,9 @@ export function mountExtensions(input: {
           <GuiExtensionsSettings />
         </Show>
         <ExtensionSlot at="window.bottom" input={{}} />
+        <Show when={input.surface}>
+          {(surface) => <ExtensionSurface extension={surface().extension} id={surface().id} />}
+        </Show>
       </Show>
     )
   }

@@ -25,6 +25,7 @@ import {
   type Registry,
   type ServerEndpoint,
   type ServerEndpoints,
+  type Surfaces,
   type Windows,
 } from "@opencode/gui-extensions/sdk/main"
 import { Exit, Match, Predicate, Schema } from "effect"
@@ -51,6 +52,13 @@ import { SidecarCredentials } from "../service/sidecar-credentials"
 import type { Database } from "../storage/database"
 import type { StateStore } from "../storage/state"
 import { getLastFocusedWindow, getMainWindows, onMainWindow } from "../windows"
+import {
+  closeSurfaceWindows,
+  createSurfaceWindow,
+  getSurfaceWindows,
+  onSurfaceWindow,
+  type SurfaceSetup,
+} from "../windows/surfaces"
 import { ExtensionError } from "./error"
 import { createLifecycle, type ErrorLog, type Instance, type Revision } from "./lifecycle"
 import { createManager } from "./manager"
@@ -114,6 +122,8 @@ export function createHost(input: {
   /** The server endpoints each window last pushed. */
   readonly servers: Map<number, readonly ExtensionEndpoint[]>
   readonly restart: (handoff?: () => void | Promise<void>) => Promise<void>
+  /** The preload and external-URL policy app windows use, for the surface windows extensions open. */
+  readonly surfaces: SurfaceSetup
   readonly log: ErrorLog
   /** Extension logs at their own level. */
   readonly write: <Data extends Readonly<Record<string, unknown>>>(
@@ -140,7 +150,10 @@ export function createHost(input: {
   const closed = new Set<(win: BrowserWindow) => void>()
   const status = { sequence: 0, disposed: false, menubarQueued: false }
 
-  const broadcast = (event: DesktopEvent) => getMainWindows().forEach((win) => emitIpcEvent(win.webContents, event))
+  // Surface windows run the extension host too, so they hear the same extension events as app windows.
+  const broadcast = (event: DesktopEvent) =>
+    [...getMainWindows(), ...getSurfaceWindows()].forEach((win) => emitIpcEvent(win.webContents, event))
+
   const changed = () => broadcast(new ExtensionsChanged({ list: installed() }))
 
   const subscribers = (ipc: string, window?: number) => {
@@ -496,6 +509,46 @@ export function createHost(input: {
           },
         } satisfies Embeds)
       },
+      get surfaces() {
+        return (created.surfaces ??= {
+          open: (options) => {
+            const win = createSurfaceWindow({ ...options, extension: id }, input.surfaces)
+            const closedHandlers = new Set<() => void>()
+
+            win.once("closed", () => closedHandlers.forEach((handler) => handler()))
+
+            const close = () => {
+              if (!win.isDestroyed()) win.destroy()
+            }
+
+            // Owned by the instance: a disabled, reloaded or quitting extension takes its windows with it.
+            contribute(close)
+
+            if (signal.aborted) close()
+
+            return {
+              window: win,
+              show: () => {
+                if (win.isDestroyed()) return
+
+                if (options.focusable === false) win.showInactive()
+                else win.show()
+              },
+              hide: () => {
+                if (!win.isDestroyed()) win.hide()
+              },
+              close,
+              on: (_event, handler) => {
+                closedHandlers.add(handler)
+
+                return () => {
+                  closedHandlers.delete(handler)
+                }
+              },
+            }
+          },
+        } satisfies Surfaces)
+      },
       get cli() {
         return input.cli
       },
@@ -564,6 +617,9 @@ export function createHost(input: {
       },
     )
     win.once("closed", () => {
+      // Surface windows never keep the app running on their own: with the last app window gone they close too, so
+      // the platform's quit-on-last-window behaviour is unchanged.
+      if (getMainWindows().length === 0) closeSurfaceWindows()
       embeds.releaseWindow(window)
       forget()
       input.servers.delete(window)
@@ -572,7 +628,9 @@ export function createHost(input: {
   }
 
   getMainWindows().forEach(wire)
+  getSurfaceWindows().forEach(wire)
   const stopWindows = onMainWindow(wire)
+  const stopSurfaces = onSurfaceWindow(wire)
 
   const stopLocale = onNativeTranslations(() => {
     const locale = nativeLocale()
@@ -723,6 +781,7 @@ export function createHost(input: {
     async dispose() {
       status.disposed = true
       stopWindows()
+      stopSurfaces()
       stopLocale()
       // The menu is not rebuilt from here on (`publishMenubar`), so a kept extension's items stay in it.
       await lifecycle.dispose()

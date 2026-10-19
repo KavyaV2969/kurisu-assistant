@@ -8,6 +8,9 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
 - [x] 0. Recon & plan (this file)
 - [x] 1. State machine + placeholder renderer
 - [ ] 2. Taskbar companion window (includes the surface-window host patch)
+  - [x] 2a. Generic surface-window host capability
+  - [ ] 2b. KURISU main side
+  - [ ] 2c. Taskbar surface UI
 - [ ] 3. Idle & system awareness
 - [ ] 4. Quick bubble
 - [ ] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
@@ -99,9 +102,91 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
   `lint:changed` clean, harness exercised in Storybook (thinking → speaking → needs_permission → success → idle after
   2 s, error → idle after 3 s, overlays, sleeping → waking → idle, working → long_task, DND hides), axe: no violations.
 
+## Phase 2a result
+
+- **SDK:** `Surface` registry `{ id, render() }` (`sdk/registries.ts`); main `ctx.surfaces.open({ id, width, height,
+  x?, y?, transparent?, alwaysOnTop?, focusable?, skipTaskbar?, resizable? })` returns `{ window, show, hide, close,
+  on("closed") }` (`sdk/main.ts`). Windows open hidden; `show()` uses `showInactive` when `focusable: false`; they are
+  closed with the extension's scope. README guide rows added.
+- **Desktop main:** `main/windows/surfaces.ts` creates the frameless window (transparent: `#00000000`, no shadow) with
+  the same preload and security policies (permissions, navigation, headers), a stable bootstrap id
+  `surface:<extension>:<id>` and `surface: { extension, id }` in the bootstrap. Surface windows are not persisted or
+  restored, are skipped by the theme background, get extension broadcasts, and close with the last app window.
+  `extension/host.ts` implements `ctx.surfaces`; `extension/index.ts` passes the preload and the external-URL opener
+  (`windows/index.ts` left untouched).
+- **Desktop renderer:** `renderer/index.tsx` renders `DesktopSurfaceApp` (`renderer/surface-app.tsx`: platform,
+  locale, `AppBaseProviders`, `ExtensionSurface`) when the bootstrap has `surface`; no menu, deep links, router or
+  shell; transparent document (`styles.css`, `html[data-surface]`).
+- **App:** `runtime/extension/surface.tsx` `ExtensionSurface` renders the one matching contribution inside
+  `Contribution` (error isolation, extension context); exported from `app/src/desktop.ts`.
+- **Tests:** window-bootstrap surface round trip (desktop); extension-host component story "a surface window shows
+  only the surface it was opened for". C's execution test fake context gains a `surfaces` stub.
+- **Verified:** typecheck (gui-extensions, app, desktop), `lint:changed` clean (50 files), `bun run check` 35/35,
+  KURISU tests 241 pass, desktop shared/windows tests 14 pass, and the real app (`kurisu:dev --mock`) still boots: the
+  service is ready, the main window renders the shell and the KURISU pill, with no `data-surface`.
+- **Not yet verified:** the component story (Playwright Chromium is not installed; needs the user's OK to download
+  ~150 MB), and a real surface window on screen: the first user is 2b/2c. All files are listed in
+  `docs/kurisu/upstream-patches.md`.
+
+## Phase 2 plan (approved 2026-10-19)
+
+Split into three sessions: **2a** host capability, **2b** main side, **2c** taskbar surface UI.
+
+### 2a. Generic "surface window" host capability (upstream patch, recorded)
+- **SDK (renderer):** a `Surface` registry: `{ id, render() }`. The host renders a surface only inside a surface window
+  opened for `${extension}:${id}`; normal windows ignore it.
+- **SDK (main):** `ctx.surfaces.open({ id, bounds, transparent, alwaysOnTop, focusable, skipTaskbar, resizable })`
+  returning a handle with the `BrowserWindow` (for bounds and `setIgnoreMouseEvents`), `show`, `hide`, `close` and
+  `on("closed")`; closed with the extension's scope.
+- **Desktop main:** creates the window with those options, applies the existing security policies (renderer
+  permissions, navigation policy, headers), passes `surface: { extension, id }` in the window bootstrap arguments
+  (`shared/window-bootstrap.ts`) and loads the same `index.html`. Surface windows are not added to the persisted
+  window list and are not restored on start.
+- **Desktop renderer:** `DesktopApp` sees `bootstrap.surface` and renders the app providers + extension host + that
+  one surface on a transparent body, instead of `AppInterface`.
+- **Tests:** desktop unit tests (bootstrap argument round trip, window options, not persisted); extension host
+  component test that a surface renders only in its window. TSDoc + README guide update (SDK rules).
+
+### 2b. KURISU main side
+- New Ipc `KurisuCompanion` in its own `companion/contract.ts` (declared in `kurisu/index.ts`, provided in
+  `kurisu/main.ts`), so B's and C's `contract.ts` is not touched: `state` snapshot + `changed` event, `pointer(inside)`,
+  `menu()`, `peek(open)`.
+- The `CharacterStateMachine` instance in main, fed by `source-execution.ts` (pure, tested mapping of C's
+  observations) and scheduled with `nextChange()`.
+- `placement.ts` (pure, tested): taskbar edge from `display.bounds` vs `display.workArea`; auto-hide fallback (no
+  difference → bottom edge with a small offset); position in DIPs; re-run on `screen` `display-added`, `-removed`,
+  `-metrics-changed` and on taskbar changes (work area change).
+- `native.ts` (koffi, loaded lazily, no-op fallback): `SHQueryUserNotificationState` every 2 s →
+  `FULLSCREEN_ON/OFF` (QUNS_BUSY / RUNNING_D3D_FULL_SCREEN / PRESENTATION_MODE count as fullscreen).
+- Click-through: window starts with `setIgnoreMouseEvents(true, { forward: true })`; the renderer reports pointer
+  enter/leave of `getHitArea()` and main toggles it.
+- Right-click menu: Electron `Menu.popup` in main: Open full window (focus the OpenCode window, stub), Do not disturb
+  (toggle, `DND_ON/OFF`), Settings (stub: open KURISU settings), Quit (`app.quit`; the OpenCode background service and
+  running work continue, per the existing service model).
+- Dependency: add `koffi` (pinned exact version) after checking licence and size.
+
+### 2c. Taskbar surface UI
+- `taskbar.tsx`: the surface: `PlaceholderRenderer` driven by the `changed` event, transparent background, reports hit
+  area, hover opens the peek card, click is a stub for the bubble (Phase 4), right-click asks main for the menu.
+- `peek.tsx`: state label + current task status from the run tracker (status line, waiting requests).
+- Manual test guide for every edge case (below).
+
+### OS / Electron APIs
+`BrowserWindow` (transparent, frame false, alwaysOnTop, skipTaskbar, focusable, setIgnoreMouseEvents forward,
+setBounds, showInactive), `screen` (getDisplayNearestPoint, getPrimaryDisplay, bounds, workArea, scaleFactor, display
+events), `Menu.popup`, `app.quit`, koffi → shell32 `SHQueryUserNotificationState`.
+
+### Edge cases to handle and test
+Taskbar bottom/top/left/right; auto-hide taskbar; taskbar moved while running; second monitor added/removed; window on
+a secondary monitor; DPI 100/125/150 % and changing scale; resolution change; fullscreen game/video/presentation hides
+and returns; DND hides; clicks pass through outside the character; hover/peek near screen edges (card stays on screen);
+companion not stealing focus; Quit while a task runs; koffi missing (no fullscreen hiding, everything else works).
+
 ## Notes for next session
 
-- **Next: Phase 2** (taskbar companion window, plan mode first). Read this file and SPEC.md §3.1 only.
+- **2a is done (above, committed).** Next session: 2b (KURISU main side), then 2c. Open a test surface early in 2b
+  to see a real transparent window, and run the extension-host component story once Chromium is installed.
+- Phase 2 (taskbar companion window, plan mode first). Read this file and SPEC.md §3.1 only.
   It starts with the generic "surface window" host patch (SDK + `packages/app` + `packages/desktop`, recorded in
   `docs/kurisu/upstream-patches.md`), then `native.ts` with `koffi` (fullscreen via `SHQueryUserNotificationState`),
   then the KURISU taskbar surface. Phase 4b (summonable companion) follows Phase 2.
@@ -109,5 +194,5 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
   add the `companionState` snapshot + `companionChanged` event and `companionEvent` input to the KURISU Ipc.
 - Write `source-execution.ts` (pure, tested) mapping C's `observation` kinds to `CompanionEvent` as listed in "Event
   interface"; `mood()` in `kurisu/agent.ts` then becomes redundant for the companion.
-- Uncommitted on the branch: the activity list and instant reaction (pre-spec), `docs/companion/*` updates, and all of
-  Phase 1. Nothing is pushed.
+- Committed on the branch: the activity list and instant reaction (pre-spec), `docs/companion/*` updates, and all of
+  Phase 1 are committed (`97a80a3`). Phase 2a is committed too. Nothing after `4c8488d` is pushed.

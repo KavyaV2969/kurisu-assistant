@@ -45,6 +45,66 @@ export interface Windows {
   on(event: "open" | "close", handler: (window: BrowserWindow) => void): Cleanup
 }
 
+/** How `Surfaces.open` creates a surface window. Sizes and positions are in DIPs (CSS pixels at 100% scale). */
+export interface SurfaceOptions {
+  /** The `Surface` contribution of this extension the window shows. */
+  readonly id: string
+  /** Initial width. */
+  readonly width: number
+  /** Initial height. */
+  readonly height: number
+  /** Initial left edge; defaults to centred on the primary display. */
+  readonly x?: number
+  /** Initial top edge; defaults to centred on the primary display. */
+  readonly y?: number
+  /** A transparent window: only what the surface draws is visible. Defaults to false. */
+  readonly transparent?: boolean
+  /** Stays above other windows. Defaults to false. */
+  readonly alwaysOnTop?: boolean
+  /** Can take keyboard focus. Defaults to true; false suits an ambient overlay. */
+  readonly focusable?: boolean
+  /** Left out of the taskbar and Alt+Tab. Defaults to false. */
+  readonly skipTaskbar?: boolean
+  /** The user can resize it. Defaults to false. */
+  readonly resizable?: boolean
+}
+
+/**
+ * A surface window: a frameless window that shows one `Surface` contribution and nothing of the app shell. It is not
+ * restored on the next launch. The host closes it when the extension instance goes away.
+ */
+export interface SurfaceWindow {
+  /** The Electron window, for bounds, `setIgnoreMouseEvents` and similar window-level calls. */
+  readonly window: BrowserWindow
+  /** Shows the window; without focus when it is not focusable. */
+  show(): void
+  /** Hides the window; the surface keeps running. */
+  hide(): void
+  /** Closes the window. Does nothing once it is closed. */
+  close(): void
+  /**
+   * Runs when the window closes, whether by `close`, the user or the instance going away.
+   *
+   * @param event - `closed`.
+   * @param handler - Runs once.
+   * @returns Removes the listener.
+   */
+  on(event: "closed", handler: () => void): Cleanup
+}
+
+/** Opens windows that show only one of the extension's surfaces. */
+export interface Surfaces {
+  /**
+   * Opens a hidden surface window for one of this extension's `Surface` contributions; call `show` when it should
+   * appear. The window loads the app's renderer, so the surface has the extension's context, stores and Ipc. Opened
+   * after the instance went away, it is closed at once.
+   *
+   * @param options - The surface id, size and window behaviour.
+   * @returns The window's handle.
+   */
+  open(options: SurfaceOptions): SurfaceWindow
+}
+
 /** A web page placed in a window's layout. The window shows it with `Embeds.View`. */
 export interface Embed {
   /** The id a window passes to `Embeds.View` and `Embeds.capture`. */
@@ -327,6 +387,16 @@ export interface MainContext<D = never> extends BaseContext {
    * ```
    */
   readonly embeds: Embeds
+  /**
+   * Opens frameless windows that show one of the extension's `Surface` contributions and no app shell.
+   *
+   * @example
+   * ```ts
+   * const companion = ctx.surfaces.open({ id: "companion", width: 360, height: 120, transparent: true })
+   * companion.show()
+   * ```
+   */
+  readonly surfaces: Surfaces
   /**
    * The opencode CLI the app runs.
    *
