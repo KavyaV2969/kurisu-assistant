@@ -32,6 +32,7 @@ export type CharacterGenerationRequest = {
   readonly timeoutMs?: number
   readonly maxPromptChars?: number
   readonly requestId?: string
+  readonly fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }
 
 export type CharacterGenerationResult = { readonly text: string; readonly requestId: string }
@@ -49,14 +50,43 @@ function classify(error: unknown, requestId: string): CharacterGenerationError {
   }
 
   if (error && typeof error === "object") {
-    const status = (error as { status?: unknown; cause?: { status?: unknown } }).status ??
-      (error as { cause?: { status?: unknown } }).cause?.status
-    if (typeof status === "number") {
-      if (status === 401 || status === 403) return new CharacterGenerationError("authentication-failed", requestId)
-      if (status === 404) return new CharacterGenerationError("unsupported-model", requestId)
+    const record = error as {
+      status?: unknown
+      cause?: { status?: unknown; message?: unknown } | Error
+      detail?: unknown
+      message?: unknown
+      name?: unknown
     }
-    const name = (error as { name?: unknown }).name
-    if (typeof name === "string" && name.toLowerCase().includes("abort")) {
+    const causeStatus = record.cause && typeof record.cause === "object" ? (record.cause as { status?: unknown }).status : undefined
+    const status = typeof record.status === "number" ? record.status : typeof causeStatus === "number" ? causeStatus : undefined
+    const detail = [record.detail, record.cause instanceof Error ? record.cause.message : (record.cause as { message?: unknown })?.message, record.message]
+      .filter((value) => typeof value === "string")
+      .join(" ")
+
+    if (typeof status === "number") {
+      if (status === 400) return new CharacterGenerationError("unsupported-model", requestId)
+      if (status === 401 || status === 403) return new CharacterGenerationError("authentication-failed", requestId)
+      if (status === 503) {
+        if (/credential|auth|unauthor|forbidden/i.test(detail)) {
+          return new CharacterGenerationError("authentication-failed", requestId)
+        }
+        return new CharacterGenerationError("provider-error", requestId)
+      }
+    }
+    const name = typeof record.name === "string" ? record.name : ""
+    const reason = (error as { reason?: unknown }).reason
+    if (name === "InvalidRequestError") return new CharacterGenerationError("unsupported-model", requestId)
+    if (name === "ServiceUnavailableError") {
+      if (/credential|auth|unauthor|forbidden/i.test(detail)) {
+        return new CharacterGenerationError("authentication-failed", requestId)
+      }
+      return new CharacterGenerationError("provider-error", requestId)
+    }
+    if (reason === "Transport" || /timed out/i.test(detail)) {
+      if (/timed out/i.test(detail)) return new CharacterGenerationError("timeout", requestId)
+      return new CharacterGenerationError("cancelled", requestId)
+    }
+    if (name.toLowerCase().includes("abort") || /abort/i.test(detail)) {
       return new CharacterGenerationError("cancelled", requestId)
     }
   }
@@ -79,17 +109,17 @@ export async function generateCharacterText(request: CharacterGenerationRequest)
   const endpoint = request.endpoints.get(request.server)
   if (!endpoint) throw new CharacterGenerationError("endpoint-unavailable", requestId)
 
-  const client = OpenCode.make({ baseUrl: endpoint.url, headers: endpoint.headers })
+  const client = OpenCode.make({ baseUrl: endpoint.url, headers: endpoint.headers, fetch: request.fetch as unknown as typeof globalThis.fetch })
   const timeoutMs = request.timeoutMs ?? 30_000
   const timeoutSignal = AbortSignal.timeout(timeoutMs)
   const signals = [request.signal, timeoutSignal].filter((signal): signal is AbortSignal => Boolean(signal))
   const combined = signals.length > 0 ? AbortSignal.any(signals) : undefined
 
   try {
-    const result = await client.server.generate.text(
+    const result = await client.generate.text(
       {
         prompt: request.prompt,
-        model: request.model ? { providerID: request.model.providerID, modelID: request.model.modelID } : undefined,
+        model: request.model ? { providerID: request.model.providerID, id: request.model.modelID } : undefined,
       },
       combined ? { signal: combined } : undefined,
     )

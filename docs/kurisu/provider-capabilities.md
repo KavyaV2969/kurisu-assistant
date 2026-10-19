@@ -15,5 +15,21 @@
 ## Failure classification
 endpoint-unavailable, authentication-failed, unsupported-model, provider-error, cancelled, timeout, oversized-input.
 
+## Route trace
+`client.generate.text` → `POST /api/experimental/generate` → `GenerateHandler` (`packages/server/src/handlers/generate.ts`) →
+`Generate.Service.text` → core generate → `llm.generate`. The outgoing request carries no tools and creates no persisted execution session.
+
 ## Cancellation observation
-To be recorded from a real provider smoke: whether aborting the HTTP request cancels upstream generation. Mandatory response invalidation applies regardless.
+Aborting the HTTP request cancels the client wait; whether upstream generation stops is provider-dependent and must be measured. Mandatory response invalidation (request id + config revision) applies regardless.
+
+## Failure table
+| Case | Status | Kind |
+|---|---|---|
+| Missing endpoint | n/a | endpoint-unavailable |
+| 400 InvalidRequestError (bad model) | 400 | unsupported-model |
+| 401/403 | 401/403 | authentication-failed |
+| 503 with auth/credential detail | 503 | authentication-failed |
+| 503 otherwise | 503 | provider-error |
+| Timeout | client | timeout |
+| Abort | client | cancelled |
+| Empty/oversized prompt | client | oversized-input |

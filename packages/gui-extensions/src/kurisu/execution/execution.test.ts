@@ -1514,6 +1514,27 @@ describe("submission", () => {
 
     const memory = memoryStore()
     let mode: typeof Kurisu.spec.methods.mode.output.Type = "agent"
+    let characterConfig: {
+      providerID: string
+      modelID: string
+      pack: { id: string; version: string }
+      revision: number
+    } = { providerID: "", modelID: "", pack: { id: "kurisu", version: "0.1.0" }, revision: 0 }
+    let characterConversations: { conversations: any[]; activeConversationId?: string } = {
+      conversations: [],
+      activeConversationId: undefined,
+    }
+    let characterCapabilities: {
+      structuredOutput: "unavailable" | "unknown" | "verified"
+      usageAccounting: "unavailable" | "unknown" | "verified"
+      outputTokenLimit: "unavailable" | "unknown" | "verified"
+      cancellation: "unavailable" | "unknown" | "verified"
+    } = {
+      structuredOutput: "unknown",
+      usageAccounting: "unknown",
+      outputTokenLimit: "unknown",
+      cancellation: "unknown",
+    }
 
     const unused = (): never => {
       throw new Error("unexpected host capability")
@@ -1535,6 +1556,40 @@ describe("submission", () => {
           update: unused,
           set: (value) => {
             mode = value
+          },
+        },
+        characterConfig: {
+          get value() {
+            return characterConfig
+          },
+          ready: () => true,
+          update: unused,
+          set: (value) => {
+            characterConfig = value as typeof characterConfig
+          },
+        },
+        characterConversations: {
+          get value() {
+            return characterConversations
+          },
+          ready: () => true,
+          update: (fn: (draft: typeof characterConversations) => void) => {
+            fn(characterConversations)
+          },
+          set: (value) => {
+            characterConversations = value as typeof characterConversations
+          },
+        },
+        characterCapabilities: {
+          get value() {
+            return characterCapabilities
+          },
+          ready: () => true,
+          update: (fn: (draft: typeof characterCapabilities) => void) => {
+            fn(characterCapabilities)
+          },
+          set: (value) => {
+            characterCapabilities = value as typeof characterCapabilities
           },
         },
       },

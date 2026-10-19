@@ -9,6 +9,8 @@ import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Ipc } from "../sdk"
 import { Dialogue } from "./character/dialogue"
+import { CharacterCapabilities } from "./character/capabilities"
+export { CharacterCapabilities } from "./character/capabilities"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
@@ -53,14 +55,51 @@ const Prefixed = (prefix: string) => Schema.String.check(Schema.isStartingWith(p
 /** Epoch milliseconds on the KURISU main process clock. */
 export const Timestamp = NonNegativeInt
 
-// Character configuration (B1) ---------------------------------------------------------------------------------------
+// Character configuration (B1/B2) ------------------------------------------------------------------------------------
+export const CharacterPackRef = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+})
+
+export type CharacterPackRef = typeof CharacterPackRef.Type
+
 export const CharacterProviderConfig = Schema.Struct({
   providerID: Schema.String.check(Schema.isMaxLength(128)),
   modelID: Schema.String.check(Schema.isMaxLength(256)),
+  pack: CharacterPackRef,
   revision: NonNegativeInt,
 })
 
 export type CharacterProviderConfig = typeof CharacterProviderConfig.Type
+
+// Character conversation (B2) ---------------------------------------------------------------------------------------
+export const CharacterMessage = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  role: Schema.Literals(["user", "character"]),
+  text: Text(ExecutionLimits.contextText),
+  expression: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
+  createdAt: Timestamp,
+  requestId: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(64))),
+  status: Schema.Literals(["complete", "cancelled", "failed"]),
+})
+
+export type CharacterMessage = typeof CharacterMessage.Type
+
+export const CharacterConversation = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  title: Schema.optional(Text(ExecutionLimits.label)),
+  messages: Schema.Array(CharacterMessage).check(Schema.isMaxLength(256)),
+  updatedAt: Timestamp,
+})
+
+export type CharacterConversation = typeof CharacterConversation.Type
+
+export const CharacterConversationState = Schema.Struct({
+  conversations: Schema.Array(CharacterConversation).check(Schema.isMaxLength(64)),
+  activeConversationId: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
+})
+
+export type CharacterConversationState = typeof CharacterConversationState.Type
 
 /** Bounded text with an explicit completeness flag; `total` is the full length when known. */
 export const Excerpt = Schema.Struct({
@@ -1153,6 +1192,71 @@ export const InspectServerReply = Schema.Union([
 
 export type InspectServerReply = typeof InspectServerReply.Type
 
+// Character packs (B2) ----------------------------------------------------------------------------------------------
+export const CharacterPackSummary = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+})
+
+export type CharacterPackSummary = typeof CharacterPackSummary.Type
+
+export const ListCharacterPacksReply = Schema.Struct({
+  packs: Schema.Array(CharacterPackSummary).check(Schema.isMaxLength(64)),
+})
+
+export type ListCharacterPacksReply = typeof ListCharacterPacksReply.Type
+
+export const SelectCharacterPackRequest = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+}).check(WithinPayload)
+
+export type SelectCharacterPackRequest = typeof SelectCharacterPackRequest.Type
+
+// Character chat (B2) -----------------------------------------------------------------------------------------------
+export const SubmitCharacterChatRequest = Schema.Struct({
+  requestKey: SubmissionKey,
+  conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  text: Text(ExecutionLimits.contextText),
+}).check(WithinPayload)
+
+export type SubmitCharacterChatRequest = typeof SubmitCharacterChatRequest.Type
+
+export const SubmitCharacterChatReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("accepted"),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+    conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    revision: NonNegativeInt,
+  }),
+  Schema.Struct({
+    result: Schema.Literal("duplicate"),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+    conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    revision: NonNegativeInt,
+  }),
+  Schema.Struct({
+    result: Schema.Literal("rejected"),
+    reason: Schema.String.check(Schema.isMaxLength(128)),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type SubmitCharacterChatReply = typeof SubmitCharacterChatReply.Type
+
+export const CreateCharacterConversationRequest = Schema.Struct({
+  title: Schema.optional(Text(ExecutionLimits.label)),
+}).check(WithinPayload)
+
+export type CreateCharacterConversationRequest = typeof CreateCharacterConversationRequest.Type
+
+export const SelectCharacterConversationRequest = Schema.Struct({
+  conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+}).check(WithinPayload)
+
+export type SelectCharacterConversationRequest = typeof SelectCharacterConversationRequest.Type
+
 // Character generation (B1) ------------------------------------------------------------------------------------------
 export const CharacterGenerationStatus = Schema.Literals(["generating", "ready", "unavailable", "cancelled", "failed"])
 
@@ -1215,6 +1319,20 @@ export const Kurisu = Ipc.define({
     getCharacterConfig: { output: CharacterProviderConfig },
     /** Updates the selected character provider/model configuration. */
     setCharacterConfig: { input: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }), output: CharacterProviderConfig },
+    /** Reads the current character capability record. */
+    getCharacterCapabilities: { output: CharacterCapabilities },
+    /** Lists available character packs. */
+    listCharacterPacks: { output: ListCharacterPacksReply },
+    /** Selects a character pack and increments configuration revision. */
+    selectCharacterPack: { input: SelectCharacterPackRequest, output: CharacterProviderConfig },
+    /** Reads all character conversations. */
+    listCharacterConversations: { output: CharacterConversationState },
+    /** Creates a new character conversation. */
+    createCharacterConversation: { input: CreateCharacterConversationRequest, output: Schema.Struct({ conversation: Schema.String }) },
+    /** Selects the active character conversation. */
+    selectCharacterConversation: { input: SelectCharacterConversationRequest },
+    /** Submits a chat message in the selected conversation. */
+    submitCharacterChat: { input: SubmitCharacterChatRequest, output: SubmitCharacterChatReply },
     /** Generates one character dialogue response in Conversation Mode. */
     generateCharacter: { input: GenerateCharacterRequest, output: GenerateCharacterReply },
     /** Cancels an in-flight character generation by request id. */
@@ -1241,6 +1359,13 @@ export const Kurisu = Ipc.define({
       status: CharacterGenerationStatus,
       revision: NonNegativeInt,
       reason: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+    }),
+    /** Validated character dialogue for a chat request. */
+    characterDialogue: Schema.Struct({
+      requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+      conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      revision: NonNegativeInt,
+      dialogue: Dialogue,
     }),
   },
 })

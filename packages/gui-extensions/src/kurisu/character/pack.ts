@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { readFileSync, realpathSync } from "node:fs"
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
 /**
@@ -59,4 +59,31 @@ export function loadPack(root: string): LoadedPack {
   const readPrompt = (name: keyof PackManifest["prompts"]) => readFileSync(resolvedPrompts[name], "utf8")
 
   return { root: resolvedRoot, manifest, readPrompt, resolveAsset }
+}
+
+/**
+ * Discovers character packs under the given roots (directories containing pack folders with manifest.json).
+ * Missing roots are ignored.
+ */
+export function discoverCharacterPacks(roots: readonly string[]): Array<{ root: string; manifest: PackManifest }> {
+  const found: Array<{ root: string; manifest: PackManifest }> = []
+  for (const root of roots) {
+    let entries: string[]
+    try {
+      entries = readdirSync(root)
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const candidate = resolve(root, entry)
+      try {
+        if (!statSync(candidate).isDirectory()) continue
+        const pack = loadPack(candidate)
+        found.push({ root: pack.root, manifest: pack.manifest })
+      } catch {
+        continue
+      }
+    }
+  }
+  return found
 }

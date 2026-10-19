@@ -513,11 +513,27 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "getReport",
     "mode",
     "setMode",
+    "getCharacterConfig",
+    "setCharacterConfig",
+    "getCharacterCapabilities",
+    "listCharacterPacks",
+    "selectCharacterPack",
+    "listCharacterConversations",
+    "createCharacterConversation",
+    "selectCharacterConversation",
+    "submitCharacterChat",
+    "generateCharacter",
+    "cancelCharacterGeneration",
     "inspectServer",
     "listRuns",
     "getExecution",
     "reconcile",
     "getActivity",
   ])
-  expect(Object.keys(Kurisu.spec.events)).toEqual(["executionChanged", "observation"])
+  expect(Object.keys(Kurisu.spec.events)).toEqual([
+    "executionChanged",
+    "observation",
+    "characterGenerationChanged",
+    "characterDialogue",
+  ])
 })

@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
-import { CharacterProviderConfig, Kurisu } from "./contract"
+import { CharacterCapabilities, CharacterConversationState, CharacterProviderConfig, Kurisu } from "./contract"
 import en from "./i18n/en"
 
 export default Extension.define({
@@ -13,7 +13,19 @@ export default Extension.define({
     // record this build cannot read instead of letting the store's decode fallback turn it into an empty list.
     executionReferences: Store.main(Schema.Unknown, null),
     // Selected character provider/model configuration, independent of execution configuration.
-    characterConfig: Store.main(CharacterProviderConfig, { providerID: "", modelID: "", revision: 0 }),
+    characterConfig: Store.main(CharacterProviderConfig, {
+      providerID: "",
+      modelID: "",
+      pack: { id: "kurisu", version: "0.1.0" },
+      revision: 0,
+    }),
+    characterConversations: Store.main(CharacterConversationState, { conversations: [], activeConversationId: undefined }),
+    characterCapabilities: Store.main(CharacterCapabilities, {
+      structuredOutput: "unknown",
+      usageAccounting: "unknown",
+      outputTokenLimit: "unknown",
+      cancellation: "unknown",
+    }),
   },
   i18n: { en },
 })
