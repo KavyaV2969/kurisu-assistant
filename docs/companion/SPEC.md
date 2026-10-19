@@ -149,6 +149,49 @@ System-aware overlays (layer on top of the base state, don't replace it):
 > - In Agent mode the transcript is editable and needs an explicit send (task list A7); a transcript never answers a
 >   permission request.
 
+### 3.5 Summonable companion (Quick → Full)
+- You should be able to press a global shortcut and summon KURISU over whatever you're doing, like a PowerToys launcher. You shouldn't need to navigate through OpenCode to reach her.
+- It combines the large character presence and expression changes of an Undertale/VN conversation with a terminal-style agent transcript, activity and command input.
+- Three views:
+  - **Collapsed launcher:** a small summonable command bar.
+  - **Expanded companion:** large portrait, dialogue/activity area and input. This is the main experience.
+  - **Technical details:** OpenCode's full interface when you need commands, diffs, logs or native approvals.
+- Escape or closing the companion hides it while work continues. The tray and shortcut bring it back.
+- These views share the existing execution owner and character runtime (and the same `CharacterStateMachine`).
+- The expanded popup could look roughly like this:
+
+```
+┌─ KURISU ────────────────────────────────────────┐
+│                 │ OpenCode · project-name       │
+│                 │                              │
+│  Large character│ Kurisu: “Let’s see what broke.”│
+│  portrait with  │                              │
+│  expressions    │ › Inspecting authentication   │
+│                 │ ✓ Read login.test.ts          │
+│                 │ › Running tests…              │
+│                 │                              │
+├─────────────────┴──────────────────────────────┤
+│ Agent ▾   > Fix the failing authentication tests│
+└────────────────────────────────────────────────┘
+```
+
+- **Priority:** the side panel shipped so far is an early integration surface. This desktop presentation is the real product surface and is a priority for Developer A, alongside the correctness fixes from the review.
+
+> **Implementation (KURISU):**
+> - One frameless window with two sizes (collapsed bar, expanded companion), centred on the display that has focus,
+>   built on the same extension "surface window" host capability as 3.1 (Phase 2). It is a separate surface from the
+>   taskbar character; the quick bubble (3.2) stays as the taskbar entry point, and both share one conversation.
+> - Global shortcut and tray: `globalShortcut` / `Tray` in `kurisu/main.ts`; Esc and close hide the window
+>   (`hide()`, never quit); execution keeps running in the main coordinator.
+> - Expanded view reuses the existing pieces: portrait/renderer (`render/`), the activity list
+>   (`kurisu/activity-view.tsx`), task card and report (`kurisu/task.tsx`, `kurisu/report.tsx`), mode switch and input
+>   with the persisted pending-submission logic (`kurisu/agent.ts`). The header shows backend and project from the
+>   run configuration.
+> - Technical details: open or focus the OpenCode window on the run's session (`Sessions.open(server, session)`, the
+>   generic SDK call also needed by 3.4).
+> - Activity lines like "✓ Read login.test.ts" need the tool's input or title; C's tool observations currently carry
+>   only the tool name, phase and output, so ask C to add a bounded input summary.
+
 ### 3.4 Full window (Full)
 - Standard chat UI: conversation list, message thread, input, code blocks, file attachments.
 - Character panel in a corner of the window, mirroring the same state machine.
@@ -229,6 +272,7 @@ Implementations, in order:
 | 2 | Taskbar companion window | Overlay positioned, click-through, fullscreen hide | A (host patch reviewed by team) |
 | 3 | Idle & system awareness | Idle/bored/sleep, CPU/battery/late-night overlays, DND | A |
 | 4 | Quick bubble | Popover chat, hotkeys, selected-text, file drop, expand | A (chat: B, agent: C) |
+| 4b | Summonable companion | Global-shortcut launcher, expanded companion, technical-details handoff, hide on Esc | A (priority; chat: B, agent: C) |
 | 5 | Full window + agent mode | Chat UI, character panel, tool steps, permission prompts | A (permission reply: C) |
 | 6 | Voice | Push-to-talk, STT/TTS hooks, lip sync, opt-in wake word | B engines, A UI and playback |
 | 7 | Personality layer | Persona packs, flavour dial | B, A rendering |

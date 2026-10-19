@@ -128,6 +128,29 @@ main yet, use a clearly labelled development fixture and never present it as rea
 Plan mode first. When done, update PROGRESS.md and stop.
 ```
 
+## Phase 4b ⚑: Summonable launcher + expanded companion
+
+```
+Read docs/companion/PROGRESS.md, then SPEC.md section 3.5 only (and the 3.1 implementation note for the surface window).
+
+Build the summonable companion:
+- A global shortcut summons KURISU over whatever the user is doing, without navigating through OpenCode.
+- Collapsed launcher: a small command bar (mode + input).
+- Expanded companion: large portrait with expressions on the left; dialogue and terminal-style activity on the right
+  ("› Running tests…", "✓ Read login.test.ts"); header with backend and project; mode + input at the bottom.
+- Technical details: a control that opens OpenCode's full interface on the run's session (commands, diffs, logs, native approvals).
+- Esc / close hides the companion while work continues; the tray and the shortcut bring it back.
+- All views share the existing execution owner, character runtime and CharacterStateMachine (no copies).
+
+KURISU: reuse the surface window from Phase 2 (one window, collapsed and expanded sizes, centred on the focused
+display) and the existing view pieces (render/, activity-view.tsx, task.tsx, report.tsx, agent.ts submission logic).
+Technical details needs the generic Sessions.open SDK call (upstream patch, recorded). If tool input titles are not in
+C's observations yet, show tool name + output and list the request to C in PROGRESS.md.
+This is a priority surface (SPEC 3.5): if Phase 2's surface window exists, it may be built right after Phase 2.
+
+Plan mode first. When done, update PROGRESS.md and stop.
+```
+
 ## Phase 5 ⚑: Full window + agent mode
 
 ```
@@ -224,6 +247,6 @@ Plan mode first. When done, update PROGRESS.md and stop.
 ## Tips for saving session limit
 - One phase per session, then `/clear`. PROGRESS.md is the memory between sessions.
 - If a phase is running long, say: "Stop here, write what's done and what's left into PROGRESS.md." Then continue in a fresh session.
-- Phases 2, 4, 5 and 6 are the big ones. If they hit the limit, split each into "core" and "edge cases".
+- Phases 2, 4, 4b, 5 and 6 are the big ones. If they hit the limit, split each into "core" and "edge cases".
 - Phases 3, 7 and 8 can be handed to teammates in parallel once phase 1 is done.
 - KURISU: keep E:\kurisu\HANDOFF.md in step with PROGRESS.md for anything outside the companion (branches, reviews, team decisions).
