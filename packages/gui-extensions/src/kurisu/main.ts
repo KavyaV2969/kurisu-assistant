@@ -26,9 +26,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   })
 
   provider = ctx.provide(Kurisu, {
+    // Returns once the submission is durable; its preparation and dispatch continue here whatever the window does.
+    submit: (request) => execution.submit(request),
+    interrupt: (request) => execution.interrupt(request),
+    getReport: (request) => execution.getReport(request),
     mode: () => mode.value,
     setMode: (next) => mode.set(next),
-    // A closed window stops only its own wait; every operation here is read-only toward OpenCode.
+    // A closed window stops only its own wait; every operation below is read-only toward OpenCode.
     inspectServer: (request, caller) => execution.inspect(request.server, caller.signal),
     listRuns: (request) => execution.listRuns(request.cursor),
     getExecution: (request) => execution.getExecution(request.run),

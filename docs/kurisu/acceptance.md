@@ -1,7 +1,8 @@
 # Acceptance
 
 Tracks the section 26 scenarios and the section 31 feature matrix in `architecture.md`. None of those product
-scenarios has been verified yet: no KURISU bridge exists. The [Stage 1 baseline](baseline.md) records the unmodified
+scenarios has been fully verified yet. The bridge milestones below have focused owner/contract and isolated-service
+evidence, not complete product acceptance. The [Stage 1 baseline](baseline.md) records the unmodified
 desktop and is kept as historical evidence.
 
 ## Milestone 1: execution trace and recovery semantics
@@ -42,7 +43,7 @@ service connection or recovery exists yet, and A and B have not yet reviewed the
 | Verified success cannot be expressed without criteria and evidence | Verified | `contract.test.ts` |
 | Report revisions and incomplete evidence survive serialization | Verified | `contract.test.ts` |
 | The live `Kurisu` Ipc exposes only `mode` and `setMode` | Verified | `contract.test.ts` |
-| Duplicate prevention, single active slot, stale-narration rejection, reconnection | Not implemented; acceptance requirements for the handler milestones | [`execution-contract.md`](execution-contract.md#4-operations-payloads-now-handlers-later) |
+| Duplicate prevention, single active slot, stale-narration rejection, reconnection | Milestone 2 did not implement these; later milestone results below | [`execution-contract.md`](execution-contract.md#4-operations) |
 
 Three guards (forbidden continuation keys, required assessment evidence, `gone` without a decision) were each
 weakened once to confirm their test fails.
@@ -120,3 +121,111 @@ names were lost across a disconnect, and gaps from an earlier instance stayed op
 
 Not covered: the IPC events reaching a real window (the renderer's IPC transport is private); in-app behaviour is
 evidenced by the stored reference row and the main log. Ten guards were each broken once to confirm a test fails.
+
+## Milestone 5: one durable, safe submission route
+
+Verified on 19 October 2026 on `durable-submission`, based on `76873b9271` (`live-observation`). The main coordinator
+registers `Kurisu.submit`; schema, registration and real HTTP/SSE owner tests are in
+[`execution.test.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.test.ts). Semantics:
+[`execution-contract.md`, section 14](execution-contract.md#14-one-durable-safe-submission-route-milestone-5).
+Sanitised isolated-service evidence: [`durable-submission/smoke.json`](evidence/durable-submission/smoke.json).
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Main registration and declared IPC schemas | Actual main entry provides submit; decoded request/encoded reply reaches the production owner; Chat-mode duplicate retains identity | test |
+| Two identical submissions concurrently / delayed acknowledgement | One durable record, native session and prompt; original identities returned with `duplicate: true` | test; smoke (`smoke-k1`, 4 s held reply) |
+| Same key, changed instruction/context/target/configuration | `key-conflict`; no new mutation | test |
+| Two different keys race | Only one reserves the desktop-wide slot | test |
+| Persistence fails before dispatch marker | No prompt call; explicit identical Agent-mode retry may resume only when no attempt was recorded | test |
+| Renderer closes or extension reloads | Main operation outlives caller; reload does not replay; original identities reconcile read-only | test; smoke (fourth acknowledgement lost) |
+| Permission immediately after admission | Exact owning session and managed submission captured; slot remains held | test; smoke (answered through native API, not bridge) |
+| Delivery/end precedes acknowledgement | Stronger event facts survive reply/timeout | test; smoke |
+| Lost acknowledgement with inbox or exact delivered message | Acceptance recovered read-only, even outside latest 50 messages; no resend | test; smoke (fourth prompt) |
+| Lost acknowledgement without conclusive evidence | Remains uncertain; blocks another key; no new prompt ID | test |
+| Cancellation then duplicate/late acknowledgement | Cancellation retained; no re-admission | test |
+| Own execution and history / external input or configuration change | Own delivered work is managed; external work remains divergence, never adopted/repaired | test; smoke (first permission); continuation-origin regression below |
+| Model changes during reconciliation | Immediately stale; older read cannot authorize dispatch; another read required | test |
+| Second-page child permission / inspection beyond 64 sessions | Permission discovered; incomplete inspection withholds dispatch and slot release | test |
+| Native staged revert | Refused/withheld, revert untouched | test |
+| Clean end then continuation | Same run/session/configuration, fresh submission/prompt IDs; prior keys remain available beyond 256 records and reload | test; smoke (four native user IDs) |
+| Character consumer fails or stalls | Admission and factual activity continue independently | test |
+
+Continuation review found three regressions and proved each assertion failed before its correction: settled keys were
+evicted beyond 256 records, incomplete child inspection could release a finished submission, and managed history was
+mislabelled external between continuations. Key eviction is removed; incomplete inspection keeps the slot; reconciliation
+preserves managed history without relabelling actual external activity. The requested reconciliation-notice origin fix
+also has a failing-before/passing-after assertion. Earlier milestone evidence remains unchanged.
+
+The smoke run used a fresh `kurisu:dev --mock` profile, a script calling the production owner with decoded requests and
+the real extension reference row, and a recording proxy delaying acknowledgements. Read-only inspection of both saved
+databases confirmed **four recorded prompt IDs equal exactly four native user messages**, one native session, and no
+pending inbox item. The app's own main owner reconciled the fourth attempt after reload: acceptance/delivery/end came
+from snapshots and its slot was released. Main logged startup restore `unavailable` before the service was ready,
+consistent with Milestone 3; later stream reconciliation completed it.
+
+**Live acceptance still missing:** this smoke did not invoke submit from a real renderer IPC client or answer permission
+by clicking the native UI. The native user was simulated through `permission.reply`; no bridge response operation was
+added. Those UI steps must not be claimed verified. Follow-up code corrections were tested, not rerun against that
+historical smoke. Native recovery may repeat tools; no objective-success/report verification was performed.
+
+Continuation verification: GUI-extension package suite **249 pass, 0 fail**; package `bun typecheck`, changed-file
+lint and `git diff --check` pass. Repository `bun run check` passes (35 typecheck tasks); its lint output retains
+pre-existing repository-wide warnings, including an unused ast-grep suppression. No public Protocol/Server API or
+generated client changed.
+
+## Milestone 6: interruption, factual reports and final acceptance
+
+Verified on 19 October 2026 on `durable-submission` (based on `76873b9271`, with the uncommitted Milestone 5 and
+Milestone 6 work). Semantics: [`execution-contract.md`, section 15](execution-contract.md#15-interruption-factual-reports-and-attribution-milestone-6).
+Sanitised live evidence: [`interruption-reports/smoke.json`](evidence/interruption-reports/smoke.json).
+
+Coverage is stated per level, and each level only claims what it exercised:
+
+- **Fixture**: the production owner against the HTTP/SSE stand-in in
+  [`execution.test.ts`](../../packages/gui-extensions/src/kurisu/execution/execution.test.ts), through the declared Ipc
+  schemas.
+- **Live bridge**: the isolated `kurisu:dev --mock` desktop, driven from its own renderer through the production Ipc
+  path by the development-only harness (`kurisu/harness.ts`).
+- **Product interface**: A's finished interface. Not covered: KURISU's view is still a placeholder.
+
+| Scenario | Result | Fixture | Live bridge |
+|---|---|---|---|
+| External input during managed execution | The next step is unknown, never the delivered submission; an older message keeps its exact owner | test | |
+| Late output after release and during a continuation | Keeps its original submission; the run is not marked external | test | |
+| Output of a child created during a managed turn | Attributed to that submission; a never-submitted run's activity is external | test | |
+| Child starting after the active-set read | The older refresh neither releases the slot nor makes the run eligible | test | |
+| Incomplete child inspection | Withholds submission and release | test | |
+| Stop: correct target, acknowledgement `true`/`false` | One native call with `resume: false`; acknowledgement separate from the observed ending; late results still arrive | test | `acknowledged { true }`, a late `write` failure after it, ending `interrupted { user }` observed |
+| Stale submission, duplicate operation key, failed persistence | `stale-target`; a duplicate returns the record without a call; `recording-failed` sends nothing | test | duplicate key before and after reload |
+| Lost acknowledgement, changed target | `unknown { connection-lost }` and a read-only reconciliation; `not-sent { target-changed }` without a call | test | |
+| Reload with a pending stop | `unknown`, never replayed | test | nothing replayed (native history) |
+| Stream loss after a stop | No resubmission and no repeated stop | test | |
+| Reports: source-linked, unassessed, paginated (210+ messages), shell metadata, change references, bounded | As specified; `assessment` stays `unassessed`; a zero exit is a command outcome only | test | complete reports for an allowed write and an interrupted write |
+| Multiple submissions in one session, external input in the busy period | Each report keeps its own range; intruding input is excluded, disclosed and makes it incomplete | test | |
+| Suspension, then resumed end | An explicitly incomplete report without an end reason, then a new version with the end | test | |
+| Late result, facts changing during a build | A new version only for changed facts; an outdated build records no version | test | |
+| Reload reconstruction | Same version, identical body; an unreproducible older version answers `version-missing` | test | both reports byte-identical after reload; version 1 served |
+| Native interactions: several pending, allow once/always, deny, question answered/cancelled, vanished | Exact server/session/request references; dispositions only from native events; vanished is `gone/unknown` | test | a permission resolved `allowed-once` by the native UI's own button; a stopped permission became `gone/unknown` |
+| Character consumer failing or stalling | Execution and reports unaffected; terminal and report revisions let stale narration be discarded | test | |
+| Renderer closure, extension reload, endpoint change | Neither resubmits nor replays control operations | test | reload |
+
+The native-UI decision in the live run used the native session view's own "Allow once" control, pressed with
+synthesized Chromium input through the debugging port, not a physical mouse click; it is not counted as a human click.
+No permission or question was answered through an API.
+
+The live run found that opening a KURISU session in the native session view adds a `browser` allow rule to the
+session's permissions before any decision. KURISU reported it as `divergent-configuration` and refused further
+submissions to that run, as specified (see [`compatibility.md`](compatibility.md)). A first live profile also found two
+report defects, fixed and covered by tests before the final run: a report listed a vanished permission that only that
+process knew, so it rebuilt as a new version after reload; and a stream outage after an end produced intermediate
+versions. Review of the earlier Milestone 6 draft found that `complete` was never true, that a stale build could record
+and announce an outdated version, and that late output of a settled submission marked the run external; each now has a
+test that fails without the correction. Fifteen Milestone 6 guards (attribution, child safety, interruption, reports)
+were each broken once to confirm a test fails.
+
+Verification: GUI-extension package suite **265 pass, 0 fail**; package `bun typecheck`, changed-file lint (0
+problems) and `git diff --check` pass; repository `bun run check` passes (35 tasks, 0 lint errors; the
+repository-wide warnings predate this work). No public Protocol, Server or generated client changed.
+
+Not verified: a physical human click in the native UI, A's finished interface, B's character runtime, a real model,
+a remote server, and a lost interrupt acknowledgement or process death during a stop against the live service.

@@ -1,0 +1,446 @@
+{
+  "milestone": 6,
+  "classification": "Live bridge acceptance through the production renderer -> main Ipc path, driven by a development-only test harness. Not product-interface acceptance: KURISU's view is still a placeholder and A's finished interface is not part of this run.",
+  "testedRevision": "76873b9271 (live-observation) plus the uncommitted Milestone 5 and Milestone 6 working tree on branch durable-submission, after every fix listed in docs/kurisu/acceptance.md",
+  "date": "2026-10-19",
+  "environment": "Windows 11; fresh isolated profile <home>\\kurisu-m6-final started only through `bun run kurisu:dev --mock` (service 127.0.0.1:3084, scripted model kurisu-mock/scripted, remote debugging 127.0.0.1:9333); a first profile (kurisu-m6-smoke) found the two report defects fixed before this run",
+  "method": [
+    "Every KURISU operation was called from the app window's renderer through window.kurisuHarness (packages/gui-extensions/src/kurisu/harness.ts), which only development builds include, reached over the dev build's remote debugging port. The harness forwards to the production Ipc client, so each call crossed the real renderer -> main transport and the declared schemas.",
+    "The native permission decision was made on the native session view's own 'Allow once' button. The click was synthesized as Chromium input events at that button through the debugging port: the native UI's own handler sent the decision. It was scripted, not a physical mouse click, and is not counted as a human native-UI click. Desktop control of the window was not used because the isolated window and the real OpenCode app share the title 'OpenCode'.",
+    "Native history and the stored reference row were read afterwards, read-only, to verify prompt identities."
+  ],
+  "actions": [
+    {
+      "step": "setMode(agent), submit new-run m6-k1 (MOCK:WRITE, edit=ask), then the same request again",
+      "observed": {
+        "first": {
+          "result": "recorded",
+          "task": "ktk_02627ed3-2e9b-4bcb-9540-d0d216b08a27",
+          "run": "krn_d2e25a6b-6008-4b9f-85b0-736d63497a27",
+          "submission": "ksb_e9cc7617-d21a-46b4-9c9f-4ca4c368961e",
+          "prompt": "msg_152118291001JLxPgSk0kPOlWb",
+          "admission": {
+            "state": "prepared",
+            "at": 1792378241680
+          },
+          "duplicate": false
+        },
+        "repeat": {
+          "result": "recorded",
+          "task": "ktk_02627ed3-2e9b-4bcb-9540-d0d216b08a27",
+          "run": "krn_d2e25a6b-6008-4b9f-85b0-736d63497a27",
+          "submission": "ksb_e9cc7617-d21a-46b4-9c9f-4ca4c368961e",
+          "prompt": "msg_152118291001JLxPgSk0kPOlWb",
+          "admission": {
+            "state": "prepared",
+            "at": 1792378241680
+          },
+          "duplicate": true
+        }
+      }
+    },
+    {
+      "step": "Open the run's session in the native UI (Home, session row) and press 'Allow once' on the native permission prompt",
+      "observed": {
+        "interactions": [
+          [
+            "per_152118df5001kv7nV2bliGdt13",
+            {
+              "state": "resolved",
+              "at": 1792378291035,
+              "source": "event",
+              "disposition": "allowed-once"
+            }
+          ]
+        ],
+        "submissionEnd": {
+          "kind": "completed"
+        },
+        "released": true,
+        "preparation": {
+          "state": "blocked",
+          "at": 1792378269596,
+          "reason": "divergent-configuration",
+          "divergent": [
+            "permissions"
+          ]
+        },
+        "observedPermissions": [
+          {
+            "action": "edit",
+            "resource": "*",
+            "effect": "ask"
+          },
+          {
+            "action": "browser",
+            "resource": "*",
+            "effect": "allow"
+          }
+        ]
+      }
+    },
+    {
+      "step": "getReport for run 1",
+      "observed": {
+        "id": "krp_24a0ced8-6f95-4f02-a86b-840869c6aff7",
+        "version": 1,
+        "complete": true,
+        "end": {
+          "kind": "completed"
+        },
+        "responses": 1,
+        "tools": [
+          [
+            "write",
+            "succeeded"
+          ]
+        ],
+        "outstanding": [],
+        "residual": {
+          "state": "none-known",
+          "items": []
+        },
+        "gaps": [],
+        "verification": [],
+        "assessment": {
+          "state": "unassessed"
+        }
+      }
+    },
+    {
+      "step": "submit new-run m6-k3 (MOCK:WRITE, edit=ask); when its permission was pending, interrupt with operation key m6-stop-1, then the same key again",
+      "observed": {
+        "stop": {
+          "result": "recorded",
+          "duplicate": false
+        },
+        "repeat": {
+          "result": "recorded",
+          "duplicate": true
+        },
+        "interruption": {
+          "operationKey": "m6-stop-1",
+          "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+          "requestedAt": 1792378307201,
+          "acknowledgement": {
+            "state": "acknowledged",
+            "at": 1792378307234,
+            "interrupted": true
+          },
+          "ending": {
+            "state": "observed",
+            "at": 1792378307238,
+            "end": {
+              "kind": "interrupted",
+              "by": "user"
+            }
+          },
+          "residual": "none-known"
+        },
+        "interactions": [
+          [
+            "per_15212815f001AbTwMoRoRbOTLB",
+            {
+              "state": "gone",
+              "at": 1792378307265,
+              "disposition": "unknown"
+            }
+          ]
+        ],
+        "submissionEnd": {
+          "kind": "interrupted",
+          "by": "user"
+        },
+        "eventsAfterStop": [
+          {
+            "name": "executionChanged",
+            "revision": 13,
+            "execution": "running",
+            "interruption": [
+              "pending",
+              "not-observed"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 14,
+            "execution": "running",
+            "interruption": [
+              "pending",
+              "not-observed"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 15,
+            "execution": "running",
+            "interruption": [
+              "acknowledged",
+              "not-observed"
+            ]
+          },
+          {
+            "name": "observation",
+            "kind": "tool",
+            "revision": 16,
+            "origin": "kurisu",
+            "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+            "detail": [
+              "write",
+              "failed"
+            ]
+          },
+          {
+            "name": "observation",
+            "kind": "execution",
+            "revision": 17,
+            "origin": "kurisu",
+            "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+            "detail": [
+              "ended",
+              {
+                "kind": "interrupted",
+                "by": "user"
+              }
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 18,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 19,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          },
+          {
+            "name": "observation",
+            "kind": "recovery",
+            "revision": 20,
+            "origin": "kurisu",
+            "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7"
+          },
+          {
+            "name": "executionChanged",
+            "revision": 21,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 22,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 23,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          },
+          {
+            "name": "observation",
+            "kind": "report",
+            "revision": 24,
+            "origin": "kurisu",
+            "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+            "detail": [
+              1,
+              "ready"
+            ]
+          },
+          {
+            "name": "executionChanged",
+            "revision": 25,
+            "execution": "ended",
+            "interruption": [
+              "acknowledged",
+              "observed"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "step": "getReport for run 2",
+      "observed": {
+        "id": "krp_a71c5c03-a6aa-4bd9-9521-20f5f21b7630",
+        "version": 1,
+        "complete": true,
+        "end": {
+          "kind": "interrupted",
+          "by": "user"
+        },
+        "responses": 0,
+        "tools": [
+          [
+            "write",
+            "failed"
+          ]
+        ],
+        "outstanding": [
+          "failure",
+          "failure"
+        ],
+        "residual": {
+          "state": "none-known",
+          "items": []
+        },
+        "gaps": [],
+        "verification": [],
+        "assessment": {
+          "state": "unassessed"
+        }
+      }
+    },
+    {
+      "step": "Stop only the launcher's process tree, relaunch the same profile, read both runs, both reports and version 1 again, repeat the stop key, and submit to the blocked run",
+      "observed": {
+        "runs": [
+          [
+            "krn_d2e25a6b-6008-4b9f-85b0-736d63497a27",
+            "blocked"
+          ],
+          [
+            "krn_95a10ba4-67a5-42ca-8ac5-c02a841c1fc3",
+            "ready"
+          ]
+        ],
+        "firstReportIdenticalAfterReload": true,
+        "stoppedReportIdenticalAfterReload": true,
+        "olderVersionRequest": "available",
+        "repeatStop": {
+          "result": "recorded",
+          "duplicate": true
+        },
+        "submitToBlockedRun": {
+          "result": "rejected",
+          "reason": "run-diverged"
+        }
+      }
+    }
+  ],
+  "nativeVerification": {
+    "envelope": 4,
+    "runs": [
+      {
+        "run": "krn_d2e25a6b-6008-4b9f-85b0-736d63497a27",
+        "session": "ses_eadee7d6dffeZRVyckXxCuZI9Y",
+        "preparation": "blocked/divergent-configuration",
+        "reserved": 512,
+        "submissions": [
+          {
+            "key": "m6-k1",
+            "id": "ksb_e9cc7617-d21a-46b4-9c9f-4ca4c368961e",
+            "prompt": "msg_152118291001JLxPgSk0kPOlWb",
+            "admission": "accepted/reply",
+            "delivery": "delivered",
+            "end": {
+              "kind": "completed"
+            },
+            "released": true,
+            "reports": [
+              {
+                "id": "krp_24a0ced8-6f95-4f02-a86b-840869c6aff7",
+                "version": 1,
+                "state": "ready"
+              }
+            ]
+          }
+        ],
+        "interruptions": [],
+        "nativeUserPrompts": [
+          "msg_152118291001JLxPgSk0kPOlWb"
+        ],
+        "nativeMessageTypes": [
+          "user",
+          "assistant",
+          "system",
+          "assistant",
+          "idle"
+        ],
+        "inbox": 0,
+        "storedTextAbsent": true
+      },
+      {
+        "run": "krn_95a10ba4-67a5-42ca-8ac5-c02a841c1fc3",
+        "session": "ses_eaded7f87ffdUhdbbI1nIn34pM",
+        "preparation": "ready",
+        "reserved": 512,
+        "submissions": [
+          {
+            "key": "m6-k3",
+            "id": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+            "prompt": "msg_152128078001fVjiZHoxwvU7MG",
+            "admission": "accepted/reply",
+            "delivery": "delivered",
+            "end": {
+              "kind": "interrupted",
+              "by": "user"
+            },
+            "released": true,
+            "reports": [
+              {
+                "id": "krp_a71c5c03-a6aa-4bd9-9521-20f5f21b7630",
+                "version": 1,
+                "state": "ready"
+              }
+            ]
+          }
+        ],
+        "interruptions": [
+          {
+            "operationKey": "m6-stop-1",
+            "submission": "ksb_58d6199f-6a0d-4565-beac-b438bbd3fdf7",
+            "acknowledgement": {
+              "state": "acknowledged",
+              "at": 1792378307234,
+              "interrupted": true
+            },
+            "ending": "observed",
+            "residual": "none-known"
+          }
+        ],
+        "nativeUserPrompts": [
+          "msg_152128078001fVjiZHoxwvU7MG"
+        ],
+        "nativeMessageTypes": [
+          "user",
+          "assistant",
+          "idle"
+        ],
+        "inbox": 0,
+        "storedTextAbsent": true
+      }
+    ]
+  },
+  "findings": [
+    "Opening a KURISU session in the native desktop session view, before any decision, added the rule {action: browser, resource: *, effect: allow} to the session's permissions. KURISU reported it as divergent-configuration and blocked the run: no further submission to that run, as specified. The writer of the rule was not identified in this milestone. Every native-UI handoff therefore ends a run's continuations until that is addressed (see docs/kurisu/compatibility.md).",
+    "The native interrupt removed the pending permission without a reply event; it is gone with an unknown disposition, never approved.",
+    "Fixed before this run (found by the first profile): a report of an interrupted submission listed the vanished permission, which only that process knew, so it rebuilt as a new version after reload; and a stream outage after an end produced intermediate versions. Reports now hold only natively reproducible facts."
+  ],
+  "notVerified": [
+    "A physical human click in the native UI (the decision was synthesized input on the real control).",
+    "A's finished interface and B's character runtime (neither exists yet; the harness and the fixture tests stand in).",
+    "A real model, a remote server, a lost interrupt acknowledgement, process death during a stop, staged reverts and question forms in the live service (fixture tests cover them)."
+  ],
+  "isolation": "The real OpenCode desktop and service were running during the smoke (7 processes); they kept the same PIDs and start times and were never stopped. Its config files, service registration and opencode:// handler were unchanged. Its database's size and modification time changed during the run; because that service was in use, the change cannot be attributed to the smoke, while the isolated service wrote its own database under the profile. Only processes started by the launcher were stopped."
+}

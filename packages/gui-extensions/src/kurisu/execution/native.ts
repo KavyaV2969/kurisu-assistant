@@ -7,6 +7,7 @@ import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
 import { SessionID } from "@opencode/schema/session-id"
+import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { ServerEndpoints } from "../../sdk/main"
 import type { ConfigurationField, InspectFailure, RunConfiguration, ServerId } from "../contract"
@@ -38,7 +39,13 @@ export const NativeInbox = Schema.Array(Schema.Struct({ id: SessionMessage.ID })
 
 export const NativeMessages = Schema.Struct({ data: Schema.Array(PublicSessionMessage), cursor: Cursor })
 
+/** One message, as `session.message.get` returns it. */
+export const NativeMessage = PublicSessionMessage
+
 export type NativeMessage = typeof PublicSessionMessage.Type
+
+/** The prompt reply: the admitted inbox item. */
+export const NativeInboxUser = SessionInbox.User
 
 export const NativePermissions = Schema.Array(Permission.Request)
 
@@ -112,9 +119,16 @@ function classify(error: Error): Call<never> {
   if (error.name === "UnauthorizedError")
     return { ok: false, failure: "authentication-failed", missing: false, rejected: false }
 
-  if (error.name === "SessionNotFoundError")
+  if (error.name === "SessionNotFoundError" || error.name === "MessageNotFoundError")
     return { ok: false, failure: "unsupported-response", missing: true, rejected: false }
-  const refused = ["InvalidRequestError", "LocationNotFoundError", "AgentNotFoundError", "ProviderNotFoundError"]
+
+  const refused = [
+    "InvalidRequestError",
+    "ConflictError",
+    "LocationNotFoundError",
+    "AgentNotFoundError",
+    "ProviderNotFoundError",
+  ]
 
   return { ok: false, failure: "unsupported-response", missing: false, rejected: refused.includes(error.name) }
 }

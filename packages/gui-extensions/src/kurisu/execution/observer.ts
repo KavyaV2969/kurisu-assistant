@@ -28,11 +28,15 @@ import {
   type ReconcileReply,
   type RunId,
   type ServerId,
+  type SubmissionId,
+  type ReportStatus,
+  type WithheldReason,
 } from "../contract"
 import {
   NativeActive,
   NativeForms,
   NativeInbox,
+  NativeMessage,
   NativeMessages,
   NativePermissions,
   NativeSession,
@@ -41,15 +45,19 @@ import {
   call,
   connect,
   decoded,
+  type Call,
   type NativeConnection,
-  type NativeMessage,
 } from "./native"
-import type { RunRecord } from "./references"
+import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
+import { cancelled, delivered, ended, finished, pending } from "./submission"
+import { messageOwners, readHistory, type Owner } from "./history"
 
 // Observes the native sessions of verified runs: one stream per server (stream.ts), events projected into per-run
-// state, and snapshot reconciliation after every (re)connection. Read-only toward OpenCode. Live observations go to A
-// as Ipc events and to B through `observe`; recovered history is only ever returned by `activity`.
+// state, and snapshot reconciliation after every (re)connection. Read-only toward OpenCode, except the one guarded
+// dispatch the owner starts through `dispatch`. Live observations go to A as Ipc events and to B through `observe`;
+// recovered history is only ever returned by `activity`. Activity is the run's own (`kurisu`) only where native
+// delivery ties it to a submission the owner recorded; anything else stays `external` or `unknown`.
 
 /** Presentation flush for streamed text and tool progress. Lifecycle and interaction changes are published at once. */
 const FLUSH = 250
@@ -94,6 +102,7 @@ const Handled = Schema.Union([
   SessionEvent.Execution.Succeeded,
   SessionEvent.Execution.Failed,
   SessionEvent.Execution.Interrupted,
+  SessionEvent.Step.Started,
   SessionEvent.Text.Started,
   SessionEvent.Text.Delta,
   SessionEvent.Text.Ended,
@@ -107,6 +116,7 @@ const Handled = Schema.Union([
   SessionEvent.InboxCancelled,
   SessionEvent.Synthetic,
   SessionEvent.Created,
+  SessionEvent.Shell.Started,
   SessionEvent.AgentSelected,
   SessionEvent.ModelSelected,
   SessionEvent.Permissions,
@@ -126,6 +136,7 @@ const handledTypes: ReadonlyArray<string> = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
+  "session.step.started",
   "session.text.started",
   "session.text.delta",
   "session.text.ended",
@@ -139,6 +150,7 @@ const handledTypes: ReadonlyArray<string> = [
   "session.inbox.cancelled",
   "session.synthetic",
   "session.created",
+  "session.shell.started",
   "session.agent.selected",
   "session.model.selected",
   "session.permissions",
@@ -154,6 +166,7 @@ const handledTypes: ReadonlyArray<string> = [
 type Source = { readonly event?: Event.ID; readonly seq?: number }
 
 type TextEntry = {
+  owner: Owner
   session: SessionID
   message: SessionMessage.ID
   ordinal: number
@@ -165,6 +178,7 @@ type TextEntry = {
 }
 
 type ToolEntry = {
+  owner: Owner
   session: SessionID
   message: SessionMessage.ID
   call: string
@@ -186,8 +200,11 @@ type RunState = {
   reserved: number
   execution: Execution
   observed?: ObservedConfiguration
-  /** Live changes to execution and interactions; a reconciliation that started before one does not overwrite it. */
-  epoch: { execution: number; interactions: number }
+  /**
+   * Live changes to execution, interactions and the association (agent, model, permission, location changes and
+   * deletion). A reconciliation that started before one does not overwrite it or certify the run as current.
+   */
+  epoch: { execution: number; interactions: number; association: number }
   interactions: Map<string, Interaction>
   text: Map<string, TextEntry>
   tools: Map<string, ToolEntry>
@@ -195,8 +212,24 @@ type RunState = {
   gaps: ObservationGap[]
   reconciliation: ObservationStatus["reconciliation"]
   reconciledGeneration: number
+  /** When the reads of the last current reconciliation began: its facts are no older than this. */
+  reconciledFrom: number
   origin: ObservationStatus["origin"]
   pendingInput: number
+  /** A tracked child was active at the last reconciliation. */
+  childActive: boolean
+  activeChildren: Set<SessionID>
+  /** Whose user turn the run session is in now: set by native delivery, cleared when external input is queued. */
+  boundary: Owner
+  /** Owners of assistant messages by session and message, fixed when their step started. Bounded. */
+  owners: Map<string, Owner>
+  /** Owners of child sessions: the run's turn when the child was created. Unknown for children found by a read. */
+  childOwners: Map<SessionID, Owner>
+  reports: Map<SubmissionId, ReportStatus>
+  /** A native revert was staged at the last reconciliation; admitting a prompt would commit it. */
+  revert: boolean
+  /** Children beyond the tracking limit exist and were not inspected. */
+  incomplete: boolean
   failure?: NonNullable<ObservationStatus["failure"]>
   flush?: ReturnType<typeof setTimeout>
 }
@@ -205,9 +238,22 @@ type Facts = {
   session?: typeof NativeSession.Type
   sessions: Map<SessionID, Tracked>
   active: boolean
-  pendingInput: number
+  childActive: boolean
+  activeChildren: Set<SessionID>
+  incomplete: boolean
+  inbox: readonly SessionMessage.ID[]
   messages: readonly NativeMessage[]
+  /** Prompts of unresolved submissions found by exact ID in the session's history. */
+  found: Map<SessionMessage.ID, NativeMessage>
   interactions: Map<string, Interaction>
+}
+
+/** What `eligibility` captured; `dispatch` refuses when any of it changed. Holds no endpoint or credential. */
+export type DispatchGuard = {
+  readonly run: RunId
+  readonly submission: SubmissionId
+  readonly generation: number
+  readonly association: number
 }
 
 /** What the observer needs from the owner's persisted references. */
@@ -240,6 +286,7 @@ export function createObserver(input: {
   const retries = new Map<RunId, { attempt: number; timer: ReturnType<typeof setTimeout> }>()
   const listeners = new Set<ObservationListener>()
   const waiters = new Set<() => void>()
+  const resolving = new Set<string>()
   let listenerFailed = false
 
   const key = (server: ServerId, session: string) => `${server}\n${session}`
@@ -302,7 +349,7 @@ export function createObserver(input: {
         lastObserved: last?.state,
         lastObservedAt: last?.at,
       },
-      epoch: { execution: 0, interactions: 0 },
+      epoch: { execution: 0, interactions: 0, association: 0 },
       interactions: new Map(),
       text: new Map(),
       tools: new Map(),
@@ -310,9 +357,87 @@ export function createObserver(input: {
       gaps: [...record.gaps],
       reconciliation: { state: "never" },
       reconciledGeneration: 0,
+      reconciledFrom: 0,
       origin: "none",
       pendingInput: 0,
+      childActive: false,
+      activeChildren: new Set(),
+      boundary: undefined,
+      owners: new Map(),
+      childOwners: new Map(),
+      reports: new Map(),
+      revert: false,
+      incomplete: false,
     }
+  }
+
+  /** The run's unsettled submission that reached the dispatch attempt: the only one native activity may belong to. */
+  const dispatched = (state: RunState) =>
+    state.record.submissions.findLast((item) => item.released === undefined && item.attempted !== undefined)
+
+  // Who the activity observed now belongs to. Only delivery ties activity to a submission; before it, it is unknown.
+  const ownership = (state: RunState) => {
+    const current = dispatched(state)
+
+    if (!current) return { origin: "external" } as const
+
+    if (current.delivery.state === "delivered" && state.origin !== "external")
+      return { origin: "kurisu", submission: current.id } as const
+
+    return { origin: "unknown" } as const
+  }
+
+  // The run-level origin; external activity is never relabelled.
+  // The run-level origin from one piece of activity: by default the run's current ownership, for message activity the
+  // owner of that exact message, so late output of a settled submission is not taken for external work.
+  const mark = (state: RunState, origin: "kurisu" | "unknown" | "external" = ownership(state).origin) => {
+    if (state.origin === "external") return
+    state.origin = origins[origin]
+  }
+
+  /** Applies one merge to a stored submission. A merge that changes nothing writes nothing. */
+  const amend = (state: RunState, id: SubmissionId, change: (record: SubmissionRecord) => SubmissionRecord) => {
+    const before = state.record.submissions.find((item) => item.id === id)
+
+    if (!before || change(before) === before) return
+
+    const written = input.references.update(state.record.run, (record) => ({
+      ...record,
+      submissions: record.submissions.map((item) => (item.id === id ? change(item) : item)),
+    }))
+
+    if (!written) {
+      fail(state, "recording-failed")
+
+      return
+    }
+
+    state.record = input.references.runs()?.find((record) => record.run === state.record.run) ?? state.record
+  }
+
+  // Whether a submission may be dispatched now. `except` is the submission being dispatched, which is not yet settled.
+  const withheld = (state: RunState, except?: SubmissionId): WithheldReason | undefined => {
+    if (state.failure !== undefined) return "recording-failed"
+
+    if (!ready(state)) return "not-ready"
+
+    if (state.record.preparation.state !== "ready") return "preparation"
+
+    if (state.incomplete) return "inspection-incomplete"
+
+    if (state.revert) return "staged-revert"
+
+    if (state.record.submissions.some((item) => item.released === undefined && item.id !== except))
+      return "submission-unresolved"
+
+    if ((state.execution.state !== "ended" && state.execution.state !== "not-started") || state.childActive)
+      return "native-busy"
+
+    if (state.pendingInput > 0) return "pending-input"
+
+    if ([...state.interactions.values()].some((item) => item.status.state === "pending")) return "interaction-pending"
+
+    return undefined
   }
 
   // Revisions are reserved 256 at a time before use, so they keep increasing across reloads without a write per event.
@@ -357,6 +482,10 @@ export function createObserver(input: {
     const pending = all.filter((item) => item.status.state === "pending")
     const settled = all.filter((item) => item.status.state !== "pending").slice(-SETTLED)
 
+    const latest = state.record.submissions.at(-1)
+    const manifest = latest?.reports?.at(-1)
+    const reason = withheld(state)
+
     const value: ExecutionSnapshot = {
       revision,
       at: Date.now(),
@@ -366,6 +495,16 @@ export function createObserver(input: {
       requested: state.record.configuration,
       observed: state.observed,
       preparation: state.record.preparation,
+      submission: latest && {
+        id: latest.id,
+        key: latest.key,
+        prompt: latest.prompt,
+        admission: latest.admission,
+        delivery: latest.delivery,
+        end: latest.end,
+        released: latest.released,
+      },
+      interruption: state.record.interruptions.findLast((item) => item.submission === latest?.id),
       execution: state.execution,
       connection: streams.status(state.record.configuration.target.server),
       observation: {
@@ -374,10 +513,13 @@ export function createObserver(input: {
         origin: state.origin,
         pendingInput: state.pendingInput,
         failure: state.failure,
+        eligibility: reason ? { state: "withheld", reason } : { state: "eligible" },
       },
       interactions: [...settled, ...pending].slice(-ExecutionLimits.list),
       interactionTotal: all.length,
-      report: { state: "none" },
+      report:
+        (latest && state.reports.get(latest.id)) ??
+        (manifest ? { state: manifest.state, report: manifest.id, version: manifest.version } : { state: "none" }),
       gaps: state.gaps.slice(-GAPS),
       assessment: { state: "unassessed" },
     }
@@ -446,23 +588,95 @@ export function createObserver(input: {
     }
   }
 
-  // Fields shared by every live observation of a run.
-  const base = (state: RunState, session: SessionID, revision: number, source: Source = {}) => ({
-    id: ObservationId.make(`kob_${crypto.randomUUID()}`),
-    revision,
-    at: Date.now(),
-    association: { task: state.record.task, run: state.record.run, certainty: "exact" as const },
-    source: {
-      server: state.record.configuration.target.server,
-      session,
-      event: source.event,
-      seq: source.seq,
-    },
-    attribution: attribution(state, session),
-    activity: continuation(state.execution),
-    delivery: "live" as const,
-    origin: "external" as const,
-  })
+  // An established owner as an origin. Nothing is unknown in a run that never dispatched a submission: it is external.
+  const originOf = (state: RunState, owner: Owner) => {
+    if (owner === "external") return { origin: "external" } as const
+
+    if (owner !== undefined) return { origin: "kurisu", submission: owner } as const
+
+    if (!state.record.submissions.some((item) => item.attempted !== undefined)) return { origin: "external" } as const
+
+    return { origin: "unknown" } as const
+  }
+
+  // Fields shared by every live observation of a run. Message activity passes the owner of its exact message; other
+  // observations take the run's current ownership.
+  const base = (
+    state: RunState,
+    session: SessionID,
+    revision: number,
+    source: Source = {},
+    message?: { readonly owner: Owner },
+  ) => {
+    const owner = message ? originOf(state, message.owner) : ownership(state)
+
+    return {
+      id: ObservationId.make(`kob_${crypto.randomUUID()}`),
+      revision,
+      at: Date.now(),
+      association: {
+        task: state.record.task,
+        run: state.record.run,
+        submission: owner.origin === "kurisu" ? owner.submission : undefined,
+        certainty: owner.origin === "unknown" ? ("ambiguous" as const) : ("exact" as const),
+      },
+      source: {
+        server: state.record.configuration.target.server,
+        session,
+        event: source.event,
+        seq: source.seq,
+      },
+      attribution: attribution(state, session),
+      activity: continuation(state.execution),
+      delivery: "live" as const,
+      origin: owner.origin,
+    }
+  }
+
+  // Remembers a message's owner, keeping the most recent SEEN.
+  const own = (state: RunState, key: string, owner: Owner) => {
+    state.owners.delete(key)
+    state.owners.set(key, owner)
+
+    while (state.owners.size > SEEN) state.owners.delete(state.owners.keys().next().value ?? "")
+  }
+
+  // A message whose step was not seen (late output, a reload) gets its owner from native history order, never from
+  // whichever submission is current. Until then it is published as unknown; afterwards it is published again.
+  const recoverOwner = (state: RunState, session: SessionID, message: SessionMessage.ID) => {
+    const id = `${state.record.run}/${session}/${message}`
+    const server = state.record.configuration.target.server
+    const connection = streams.connection(server)
+
+    if (session !== state.record.session || !connection || resolving.has(id)) return
+    resolving.add(id)
+    const generation = streams.generation(server)
+
+    void readHistory({ connection, session, signal: input.signal, through: message })
+      .then((read) => {
+        if (input.signal.aborted || streams.generation(server) !== generation || !read.ok || !read.value.complete)
+          return
+        const owners = messageOwners(state.record, read.value.messages)
+
+        owners.forEach((owner, each) => {
+          if (state.owners.get(`${session}/${each}`) === undefined) own(state, `${session}/${each}`, owner)
+        })
+
+        const adopt = (entry: { session: SessionID; message: SessionMessage.ID; owner: Owner; dirty: boolean }) => {
+          const owner = owners.get(entry.message)
+
+          if (entry.session !== session || entry.owner !== undefined || owner === undefined) return
+          entry.owner = owner
+          entry.dirty = true
+        }
+
+        state.text.forEach(adopt)
+        state.tools.forEach(adopt)
+        schedule(state)
+      })
+      .catch(() => undefined)
+      .finally(() => resolving.delete(id))
+  }
 
   /** Allocates a revision and publishes one live observation built from it. */
   const observe = (state: RunState, build: (revision: number) => Observation) => {
@@ -515,7 +729,7 @@ export function createObserver(input: {
       entry.dirty = false
 
       observe(state, (revision) => ({
-        ...base(state, entry.session, revision, entry.source),
+        ...base(state, entry.session, revision, entry.source, { owner: entry.owner }),
         kind: "commentary",
         message: entry.message,
         ordinal: entry.ordinal,
@@ -530,7 +744,7 @@ export function createObserver(input: {
       entry.dirty = false
 
       observe(state, (revision) => ({
-        ...base(state, entry.session, revision, entry.source),
+        ...base(state, entry.session, revision, entry.source, { owner: entry.owner }),
         kind: "tool",
         tool: { server, session: entry.session, message: entry.message, call: entry.call },
         name: entry.name,
@@ -588,7 +802,20 @@ export function createObserver(input: {
       const run = parent ? index.get(key(server, parent)) : undefined
       const state = run ? states.get(run) : undefined
 
-      if (state && parent) adopt(state, event.data.sessionID, parent)
+      if (state && parent) {
+        adopt(state, event.data.sessionID, parent)
+
+        // A child started now belongs to the turn that started it.
+        if (state.sessions.has(event.data.sessionID))
+          state.childOwners.set(
+            event.data.sessionID,
+            parent === state.record.session ? state.boundary : state.childOwners.get(parent),
+          )
+        state.epoch.execution += 1
+        state.reconciliation = { state: "stale", since: Date.now() }
+        publishSnapshot(state)
+        void reconcile(state.record.run)
+      }
 
       return
     }
@@ -601,7 +828,15 @@ export function createObserver(input: {
   }
 
   const adopt = (state: RunState, session: SessionID, parent: SessionID) => {
-    if (!state.sessions.has(parent) || state.sessions.has(session) || state.sessions.size >= SESSIONS) return
+    if (!state.sessions.has(parent) || state.sessions.has(session)) return
+
+    // A child that cannot be tracked leaves the run's activity uninspectable: submission stays withheld.
+    if (state.sessions.size >= SESSIONS) {
+      state.incomplete = true
+
+      return
+    }
+
     state.sessions.set(session, { role: "child", parent })
     index.set(key(state.record.configuration.target.server, session), state.record.run)
   }
@@ -615,6 +850,18 @@ export function createObserver(input: {
     const server = state.record.configuration.target.server
 
     switch (event.type) {
+      case "session.step.started": {
+        // A step's message belongs to the turn it started in; a child's to the turn that created the child.
+        const session = event.data.sessionID
+        own(
+          state,
+          `${session}/${event.data.assistantMessageID}`,
+          session === state.record.session ? state.boundary : state.childOwners.get(session),
+        )
+
+        return
+      }
+
       case "session.execution.started":
       case "session.execution.succeeded":
       case "session.execution.failed":
@@ -627,6 +874,7 @@ export function createObserver(input: {
         const id = `${event.data.sessionID}/${event.data.assistantMessageID}/${event.data.ordinal}`
 
         const entry = state.text.get(id) ?? {
+          owner: state.owners.get(`${event.data.sessionID}/${event.data.assistantMessageID}`),
           session: event.data.sessionID,
           message: event.data.assistantMessageID,
           ordinal: event.data.ordinal,
@@ -655,7 +903,9 @@ export function createObserver(input: {
         state.text.delete(id)
         state.text.set(id, entry)
         evict(state, state.text, "commentary")
-        state.origin = "external"
+
+        if (entry.owner === undefined) recoverOwner(state, entry.session, entry.message)
+        mark(state, originOf(state, entry.owner).origin)
         schedule(state)
 
         return
@@ -669,6 +919,7 @@ export function createObserver(input: {
         const id = `${event.data.sessionID}/${event.data.assistantMessageID}/${event.data.id}`
 
         const entry: ToolEntry = state.tools.get(id) ?? {
+          owner: state.owners.get(`${event.data.sessionID}/${event.data.assistantMessageID}`),
           session: event.data.sessionID,
           message: event.data.assistantMessageID,
           call: bounded(event.data.id, 256, "unknown"),
@@ -704,7 +955,9 @@ export function createObserver(input: {
         state.tools.delete(id)
         state.tools.set(id, entry)
         evict(state, state.tools, "tool-output")
-        state.origin = "external"
+
+        if (entry.owner === undefined) recoverOwner(state, entry.session, entry.message)
+        mark(state, originOf(state, entry.owner).origin)
         schedule(state)
 
         return
@@ -715,12 +968,41 @@ export function createObserver(input: {
       case "session.inbox.cancelled": {
         if (event.data.sessionID !== state.record.session) return
         state.pendingInput = Math.max(0, state.pendingInput + (event.type === "session.inbox.enqueued" ? 1 : -1))
+        state.epoch.execution += 1
+        const own = state.record.submissions.find((item) => item.prompt === event.data.inboxID)
+        const now = Date.now()
+
+        // An external enqueue makes a new step ambiguous until native delivery establishes its user boundary.
+        if (!own && event.type === "session.inbox.enqueued") state.boundary = undefined
+
+        if (event.type === "session.inbox.delivered") state.boundary = own?.id ?? "external"
+
+        if (own) {
+          // The bridge's own prompt, matched by its exact native ID: admission, delivery or cancellation evidence.
+          const merge = inboxFacts[event.type]
+          amend(state, own.id, (record) => merge(record, now, "event"))
+
+          if (event.type === "session.inbox.cancelled") void reconcile(state.record.run)
+        }
+
+        if (!own) {
+          state.origin = "external"
+
+          // Input KURISU did not admit is external work; the association stops accepting managed submissions.
+          if (event.type === "session.inbox.enqueued") block(state, "external-activity")
+        }
+
+        publishSnapshot(state)
+
+        return
+      }
+
+      case "session.shell.started": {
+        // A shell command run from the native interface is work KURISU did not submit.
+        if (event.data.sessionID !== state.record.session) return
         state.origin = "external"
         state.epoch.execution += 1
-
-        // Input KURISU did not admit is external work; the association stops accepting managed submissions.
-        if (event.type === "session.inbox.enqueued") block(state, "external-activity")
-
+        block(state, "external-activity")
         publishSnapshot(state)
 
         return
@@ -744,8 +1026,13 @@ export function createObserver(input: {
       case "session.permissions":
       case "session.moved":
       case "session.deleted": {
-        // Configuration and placement are checked against the request by a read, never trusted from the event.
-        if (event.data.sessionID === state.record.session) void reconcile(state.record.run)
+        if (event.data.sessionID !== state.record.session) return
+        // Configuration and placement are checked against the request by a read, never trusted from the event. Until
+        // that read, nothing may be dispatched; a refresh already in flight is overtaken and reads again.
+        state.epoch.association += 1
+        state.reconciliation = { state: "stale", since: Date.now() }
+        publishSnapshot(state)
+        void reconcile(state.record.run)
 
         return
       }
@@ -753,15 +1040,16 @@ export function createObserver(input: {
       case "permission.asked": {
         const data = event.data
 
-        const message = data.source
-          ? Schema.decodeUnknownOption(SessionMessage.ID)(data.source.messageID)
-          : Option.none()
+        const message = Option.getOrUndefined(
+          data.source ? Schema.decodeUnknownOption(SessionMessage.ID)(data.source.messageID) : Option.none(),
+        )
 
         interact(
           state,
           `permission/${data.id}`,
-          permission(state, server, data, { state: "pending", since: Date.now() }, Option.getOrUndefined(message)),
+          permission(state, server, data, { state: "pending", since: Date.now() }, message),
           source,
+          message && { owner: state.owners.get(`${data.sessionID}/${message}`) },
         )
 
         return
@@ -814,8 +1102,18 @@ export function createObserver(input: {
     const session = event.data.sessionID
     const end = terminal(event)
     const change = event.type === "session.execution.started" ? "started" : end ? "ended" : "suspended"
+    const current = dispatched(state)
     flush(state)
-    state.origin = "external"
+    mark(state, session === state.record.session ? undefined : originOf(state, state.childOwners.get(session)).origin)
+    state.epoch.execution += 1
+
+    if (session !== state.record.session) {
+      if (event.type === "session.execution.started") state.activeChildren.add(session)
+      else state.activeChildren.delete(session)
+      state.childActive = state.activeChildren.size > 0
+      state.reconciliation = { state: "stale", since: Date.now() }
+      void reconcile(state.record.run)
+    }
 
     if (session === state.record.session) {
       const now = Date.now()
@@ -833,11 +1131,29 @@ export function createObserver(input: {
                 ref: source.event ? { server, session, event: source.event, seq: source.seq } : undefined,
               }
             : { state: "suspended", since: now, lastObservedAt: now, cause: "native-shutdown" }
-      state.epoch.execution += 1
       remember(state)
 
-      if (event.type === "session.execution.started") block(state, "external-activity")
+      // A busy period with no dispatched submission was started elsewhere.
+      if (event.type === "session.execution.started" && !current) block(state, "external-activity")
+
+      // An end observed after delivery ends the submission's period; one before delivery belongs to older work.
+      if (end && current)
+        amend(state, current.id, (record) =>
+          ended(
+            record,
+            now,
+            end,
+            "event",
+            source.event ? { server, session, event: source.event, seq: source.seq } : undefined,
+          ),
+        )
+
+      if (end && current) finishInterruptions(state, current.id, now, end)
     }
+
+    // A finished submission is released by a reconciliation that finds nothing else pending.
+    if (end && state.record.submissions.some((item) => item.released === undefined && finished(item)))
+      void reconcile(state.record.run)
 
     observe(state, (revision) => ({
       ...base(state, session, revision, source),
@@ -848,13 +1164,49 @@ export function createObserver(input: {
     publishSnapshot(state)
   }
 
-  const interact = (state: RunState, id: string, interaction: Interaction, source: Source) => {
+  const interact = (
+    state: RunState,
+    id: string,
+    interaction: Interaction,
+    source: Source,
+    message?: { readonly owner: Owner },
+  ) => {
     state.interactions.delete(id)
     state.interactions.set(id, interaction)
     state.epoch.interactions += 1
-    announce(state, interaction, source)
+    announce(state, interaction, source, message)
     publishSnapshot(state)
   }
+
+  // Applies `change` to the run's stored interruptions when `which` selects any.
+  const amendInterruptions = (
+    state: RunState,
+    which: (item: RunRecord["interruptions"][number]) => boolean,
+    change: (item: RunRecord["interruptions"][number]) => RunRecord["interruptions"][number],
+  ) => {
+    if (!state.record.interruptions.some(which)) return
+
+    const written = input.references.update(state.record.run, (record) => ({
+      ...record,
+      interruptions: record.interruptions.map((item) => (which(item) ? change(item) : item)),
+    }))
+
+    if (!written) return fail(state, "recording-failed")
+    state.record = input.references.runs()?.find((record) => record.run === state.record.run) ?? state.record
+  }
+
+  // A stopped submission's ending is observed, never assumed from the acknowledgement. Work still known to continue
+  // (an active child, pending input) is residual; otherwise the next quiet reconciliation decides.
+  const finishInterruptions = (state: RunState, submission: SubmissionId, at: number, end: EndReason) =>
+    amendInterruptions(
+      state,
+      (item) => item.submission === submission && item.ending.state === "not-observed",
+      (item) => ({
+        ...item,
+        ending: { state: "observed", at, end },
+        residual: state.childActive || state.pendingInput > 0 ? "known" : "not-inspectable",
+      }),
+    )
 
   const resolve = (state: RunState, id: string, status: InteractionStatus, source: Source) => {
     const existing = state.interactions.get(id)
@@ -865,16 +1217,19 @@ export function createObserver(input: {
     state.epoch.interactions += 1
     announce(state, interaction, source)
     publishSnapshot(state)
+
+    if (state.record.submissions.some((item) => item.released === undefined && finished(item)))
+      void reconcile(state.record.run)
   }
 
-  const announce = (state: RunState, interaction: Interaction, source: Source) => {
+  const announce = (state: RunState, interaction: Interaction, source: Source, message?: { readonly owner: Owner }) => {
     const summary =
       interaction.kind === "permission"
         ? `${interaction.action} ${interaction.resources.join(", ")}`
         : interaction.title
 
     observe(state, (revision) => ({
-      ...base(state, interaction.session, revision, source),
+      ...base(state, interaction.session, revision, source, message),
       kind: "interaction",
       interaction:
         interaction.kind === "permission"
@@ -1067,7 +1422,8 @@ export function createObserver(input: {
 
     if (!connection) return failed(state, "endpoint-unavailable")
     const start = { ...state.epoch }
-    state.reconciliation = { state: "running", since: Date.now() }
+    const began = Date.now()
+    state.reconciliation = { state: "running", since: began }
     const facts = await read(state, connection)
 
     if (input.signal.aborted) return { result: "unavailable", reason: "unreachable" }
@@ -1083,7 +1439,11 @@ export function createObserver(input: {
     }
 
     apply(state, facts.value, start)
-    const stale = state.epoch.execution !== start.execution || state.epoch.interactions !== start.interactions
+
+    const stale =
+      state.epoch.execution !== start.execution ||
+      state.epoch.interactions !== start.interactions ||
+      state.epoch.association !== start.association
 
     if (stale) {
       // Newer live facts survived the merge; read again so the skipped parts catch up.
@@ -1094,6 +1454,7 @@ export function createObserver(input: {
     if (!stale) {
       state.reconciliation = { state: "current", at: Date.now() }
       state.reconciledGeneration = generation
+      state.reconciledFrom = began
       const pending = retries.get(run)
 
       if (pending) clearTimeout(pending.timer)
@@ -1114,7 +1475,9 @@ export function createObserver(input: {
         kind: "recovery",
         change: closed ? "gap" : "reconciled",
         gap: closed,
+        origin: dispatched(state) ? ownership(state).origin : "unknown",
       }))
+      release(state, facts.value, now)
     }
 
     remember(state)
@@ -1144,6 +1507,32 @@ export function createObserver(input: {
     retries.set(run, { attempt: attempt + 1, timer })
   }
 
+  // A finished submission stops holding the slot once a current reconciliation finds the run's sessions idle with no
+  // input or interaction waiting. Never because a reply returned, a window closed or Chat mode was selected.
+  const release = (state: RunState, facts: Facts, now: number) => {
+    const quiet =
+      facts.session !== undefined &&
+      !facts.incomplete &&
+      !facts.active &&
+      !facts.childActive &&
+      facts.inbox.length === 0 &&
+      ![...state.interactions.values()].some((item) => item.status.state === "pending")
+
+    if (!quiet) return
+
+    state.record.submissions
+      .filter((item) => item.released === undefined && finished(item))
+      .forEach((item) => amend(state, item.id, (record) => ({ ...record, released: record.released ?? now })))
+
+    // A stopped submission whose run is now quiet has no residual work KURISU knows of (which is not proof that every
+    // process stopped).
+    amendInterruptions(
+      state,
+      (item) => item.ending.state === "observed" && item.residual === "not-inspectable",
+      (item) => ({ ...item, residual: "none-known" }),
+    )
+  }
+
   const open = (state: RunState) =>
     state.gaps.some((item) => item.source === "event-stream" && item.until === undefined)
 
@@ -1163,30 +1552,54 @@ export function createObserver(input: {
 
     if (!got.ok && !got.missing) return got
     const sessions = new Map<SessionID, Tracked>([[sessionID, { role: "run" }]])
-    const facts: Facts = { sessions, active: false, pendingInput: 0, messages: [], interactions: new Map() }
+
+    const facts: Facts = {
+      sessions,
+      active: false,
+      childActive: false,
+      activeChildren: new Set(),
+      incomplete: false,
+      inbox: [],
+      messages: [],
+      found: new Map(),
+      interactions: new Map(),
+    }
 
     if (!got.ok) return { ok: true, value: facts } as const
     facts.session = got.value
-    // Children are verified by the parent the service reports, breadth first and bounded.
+    // Children are verified by the parent the service reports, breadth first, every page, bounded.
     const queue = [sessionID]
 
-    while (queue.length > 0 && sessions.size < SESSIONS) {
-      const parent = queue.shift()
-
-      if (!parent) break
-
-      const children = decoded(
-        await call((s) => client.session.list({ parentID: parent, limit: 50 }, { signal: s }), signal),
+    // One parent's children, page by page. False when the tracking limit left some of them uninspected.
+    const children = async (parent: SessionID, cursor?: string): Promise<Call<boolean>> => {
+      const page = decoded(
+        await call((s) => client.session.list({ parentID: parent, limit: 50, cursor }, { signal: s }), signal),
         NativeSessions,
       )
 
-      if (!children.ok) return children
+      if (!page.ok) return page
+      const found = page.value.data.filter((child) => child.parentID === parent && !sessions.has(child.id))
+      const room = Math.max(0, SESSIONS - sessions.size)
 
-      for (const child of children.value.data) {
-        if (child.parentID !== parent || sessions.has(child.id) || sessions.size >= SESSIONS) continue
+      found.slice(0, room).forEach((child) => {
         sessions.set(child.id, { role: "child", parent })
         queue.push(child.id)
-      }
+      })
+
+      if (found.length > room) return { ok: true, value: false }
+      const next = page.value.cursor.next ?? undefined
+
+      return next ? children(parent, next) : { ok: true, value: true }
+    }
+
+    while (queue.length > 0 && !facts.incomplete) {
+      const parent = queue.shift()
+
+      if (!parent) break
+      const listed = await children(parent)
+
+      if (!listed.ok) return listed
+      facts.incomplete = !listed.value
     }
 
     const active = decoded(await call((s) => client.session.active({ signal: s }), signal), NativeActive)
@@ -1207,8 +1620,33 @@ export function createObserver(input: {
 
     if (!messages.ok) return messages
     facts.active = Object.hasOwn(active.value, sessionID)
-    facts.pendingInput = inbox.value.length
+    facts.childActive = [...sessions.keys()].some((id) => id !== sessionID && Object.hasOwn(active.value, id))
+    facts.activeChildren = new Set(
+      [...sessions.keys()].filter((id) => id !== sessionID && Object.hasOwn(active.value, id)),
+    )
+    facts.inbox = inbox.value.map((item) => item.id)
     facts.messages = messages.value.data
+
+    // A dispatched prompt not yet known to be delivered is looked up by its exact ID: the newest messages alone are no
+    // evidence of absence.
+    const unresolved = state.record.submissions.filter(
+      (item) =>
+        item.attempted !== undefined &&
+        item.released === undefined &&
+        item.delivery.state !== "delivered" &&
+        item.delivery.state !== "cancelled",
+    )
+
+    for (const item of unresolved) {
+      const message = decoded(
+        await call((s) => client.session.message.get({ sessionID, messageID: item.prompt }, { signal: s }), signal),
+        NativeMessage,
+      )
+
+      if (message.ok) facts.found.set(item.prompt, message.value)
+
+      if (!message.ok && !message.missing) return message
+    }
 
     for (const session of sessions.keys()) {
       const permissions = decoded(
@@ -1252,6 +1690,32 @@ export function createObserver(input: {
     for (const [session, tracked] of facts.sessions)
       if (tracked.role === "child" && tracked.parent) adopt(state, session, tracked.parent)
 
+    state.incomplete = facts.incomplete
+
+    if (state.epoch.execution === start.execution) {
+      state.childActive = facts.childActive
+      state.activeChildren = facts.activeChildren
+      const owners = messageOwners(state.record, facts.messages)
+      owners.forEach((owner, message) => state.owners.set(`${state.record.session}/${message}`, owner))
+
+      while (state.owners.size > SEEN) state.owners.delete(state.owners.keys().next().value ?? "")
+      state.boundary = facts.messages[0] ? owners.get(facts.messages[0].id) : undefined
+    }
+
+    const limited = state.gaps.some((item) => item.source === "background-activity" && item.until === undefined)
+
+    if (facts.incomplete && !limited)
+      gap(state, {
+        source: "background-activity",
+        description: `More than ${SESSIONS} sessions in the run; the rest were not inspected`,
+        from: now,
+      })
+
+    if (!facts.incomplete && limited)
+      state.gaps = state.gaps.map((item) =>
+        item.source === "background-activity" && item.until === undefined ? { ...item, until: now } : item,
+      )
+
     // A confirmed session that is gone stays missing: blocked, never recreated, its present unknown.
     if (!facts.session) {
       block(state, "missing-session")
@@ -1277,14 +1741,50 @@ export function createObserver(input: {
       divergent: verdict.kind === "divergent" ? verdict.fields : [],
     }
 
-    state.pendingInput = facts.pendingInput
+    state.revert = facts.session.revert !== undefined
+    state.pendingInput = facts.inbox.length
 
-    if (facts.active || facts.pendingInput > 0 || facts.messages.some(isActivity)) state.origin = "external"
+    // The bridge's own prompts, found by exact ID in the inbox or the history, merge as snapshot evidence.
+    state.record.submissions
+      .filter((item) => item.attempted !== undefined && item.released === undefined)
+      .forEach((item) => {
+        const message = facts.found.get(item.prompt) ?? facts.messages.find((entry) => entry.id === item.prompt)
 
-    if (facts.active || facts.pendingInput > 0) block(state, "external-activity")
+        if (message) amend(state, item.id, (record) => delivered(record, millis(message.time.created), "snapshot"))
+
+        if (!message && facts.inbox.includes(item.prompt))
+          amend(state, item.id, (record) => pending(record, now, "snapshot"))
+      })
+
+    // Anything the bridge did not submit is external: unmatched input or user turns, or a busy period with no
+    // dispatched submission. Restart notices and other synthetic messages are not submissions.
+    const own = new Set(state.record.submissions.map((item) => item.prompt))
+    const current = dispatched(state)
+
+    const external =
+      facts.inbox.some((item) => !own.has(item)) ||
+      facts.messages.some((item) => (item.type === "user" || item.type === "shell") && !own.has(item.id)) ||
+      (facts.active && !current)
+
+    if (external) {
+      state.origin = "external"
+      block(state, "external-activity")
+    }
+
+    // Completed managed history is not new external activity while the next submission is still being prepared.
+    if (!external && facts.messages.some(isActivity) && (current || state.record.submissions.length === 0)) mark(state)
 
     // Live events that arrived during the reads win; this reconciliation does not overwrite them.
-    if (state.epoch.execution === start.execution) state.execution = derive(facts, state.execution, now)
+    if (state.epoch.execution === start.execution) {
+      const execution = lifecycleOf(facts, state, current, now)
+      state.execution = execution
+
+      // An idle marker newer than the delivered prompt ends its period.
+      if (current && execution.state === "ended")
+        amend(state, current.id, (record) => ended(record, execution.at, execution.end, "snapshot", execution.ref))
+
+      if (current && execution.state === "ended") finishInterruptions(state, current.id, execution.at, execution.end)
+    }
 
     if (state.epoch.interactions !== start.interactions) return
 
@@ -1294,8 +1794,10 @@ export function createObserver(input: {
       state.interactions.set(id, { ...interaction, status: { state: "gone", at: now, disposition: "unknown" } })
     }
 
-    for (const [id, interaction] of facts.interactions) {
+    for (const [id, listed] of facts.interactions) {
       const existing = state.interactions.get(id)
+      // Children found by this refresh were adopted above; attribution is taken from the tracked set now.
+      const interaction = { ...listed, attribution: attribution(state, listed.session) }
 
       state.interactions.set(
         id,
@@ -1331,7 +1833,22 @@ export function createObserver(input: {
     )
 
     if (!answer.ok) return { result: "failed", error: answer.failure }
-    const items = [...answer.value.data].reverse().flatMap((message) => history(state, target, message))
+    const owners = messageOwners(state.record, answer.value.data)
+    const unknown = answer.value.data.findLast((item) => item.type === "assistant" && owners.get(item.id) === undefined)
+
+    if (target === state.record.session && unknown) {
+      const recovered = await readHistory({ connection, session: target, signal: input.signal, through: unknown.id })
+
+      if (recovered.ok && recovered.value.complete)
+        messageOwners(state.record, recovered.value.messages).forEach((owner, message) => owners.set(message, owner))
+    }
+
+    const items = answer.value.data
+      .toReversed()
+      .flatMap((message) =>
+        history(state, target, message, target === state.record.session ? owners.get(message.id) : undefined),
+      )
+
     const omitted = Math.max(0, items.length - ExecutionLimits.activityPage)
     const kept = items.slice(omitted)
     const next = answer.value.cursor.next ?? undefined
@@ -1357,18 +1874,24 @@ export function createObserver(input: {
     return { result: "failed", error: "unsupported-response" }
   }
 
-  const history = (state: RunState, session: SessionID, message: NativeMessage): Observation[] => {
+  const history = (state: RunState, session: SessionID, message: NativeMessage, owner: Owner): Observation[] => {
     if (message.type !== "assistant") return []
 
     const common = {
       revision: state.revision,
       at: millis(message.time.created),
-      association: { task: state.record.task, run: state.record.run, certainty: "exact" as const },
+      association: {
+        task: state.record.task,
+        run: state.record.run,
+        submission: owner === undefined || owner === "external" ? undefined : owner,
+        certainty: owner === undefined ? ("ambiguous" as const) : ("exact" as const),
+      },
       source: { server: state.record.configuration.target.server, session },
       attribution: attribution(state, session),
       activity: "unknown" as const,
       delivery: "recovered" as const,
-      origin: "external" as const,
+      origin:
+        owner === undefined ? ("unknown" as const) : owner === "external" ? ("external" as const) : ("kurisu" as const),
     }
 
     let ordinal = 0
@@ -1447,6 +1970,182 @@ export function createObserver(input: {
     return { result: "available", snapshot: snapshot(state, state.revision) }
   }
 
+  /**
+   * Whether `submission` may be dispatched to the run now. The guard records the stream generation and association
+   * revision it was decided under.
+   */
+  const eligibility = (
+    run: RunId,
+    submission: SubmissionId,
+  ): { readonly ok: true; readonly guard: DispatchGuard } | { readonly ok: false; readonly reason: WithheldReason } => {
+    const state = states.get(run)
+
+    if (!state) return { ok: false, reason: "not-ready" }
+    const reason = withheld(state, submission)
+
+    if (reason) return { ok: false, reason }
+    const server = state.record.configuration.target.server
+
+    return {
+      ok: true,
+      guard: { run, submission, generation: streams.generation(server), association: state.epoch.association },
+    }
+  }
+
+  /**
+   * Starts the dispatch only if the guard still holds: same stream generation and association revision, and a freshly
+   * resolved endpoint identical to the stream's. `start` runs synchronously with the stream's client, so no other work
+   * runs between this check, the durable marker and the request; it returns undefined when the marker could not be
+   * written, and then nothing is sent.
+   */
+  const dispatch = <A>(
+    guard: DispatchGuard,
+    start: (client: NativeConnection["client"]) => A | undefined,
+    operation: "prompt" | "interrupt" = "prompt",
+  ):
+    | { readonly result: "changed" }
+    | { readonly result: "unrecorded" }
+    | { readonly result: "started"; readonly value: A } => {
+    const state = states.get(guard.run)
+
+    if (!state) return { result: "changed" }
+    const server = state.record.configuration.target.server
+    const connection = streams.connection(server)
+
+    if (
+      !connection ||
+      connect(input.endpoints, server)?.fingerprint !== connection.fingerprint ||
+      streams.generation(server) !== guard.generation ||
+      state.epoch.association !== guard.association
+    )
+      return { result: "changed" }
+    const value = start(connection.client)
+
+    if (value === undefined) return { result: "unrecorded" }
+    const now = Date.now()
+    state.record = input.references.runs()?.find((record) => record.run === guard.run) ?? state.record
+    // Dispatched but not yet observed. A refresh already in flight read the session before this and must not end it.
+
+    if (operation === "prompt") {
+      state.execution = { state: "starting", since: now, lastObservedAt: state.execution.lastObservedAt ?? now }
+      state.epoch.execution += 1
+    }
+
+    publishSnapshot(state)
+
+    return { result: "started", value }
+  }
+
+  /** The owner could not record control state for the run: readiness and submission stay off until reconciled. */
+  const unrecorded = (run: RunId) => {
+    const state = states.get(run)
+
+    if (!state) return
+    fail(state, "recording-failed")
+    publishSnapshot(state)
+  }
+
+  /** The owner changed the run's stored record: take it up and publish. */
+  const changed = (run: RunId) => {
+    track()
+    const state = states.get(run)
+
+    if (state) publishSnapshot(state)
+  }
+
+  /**
+   * Whether `submission` can be stopped now: it is the run's dispatched, delivered submission and the run session is
+   * observed running, on a connected and reconciled run whose activity is KURISU's. The guard records the stream
+   * generation and association revision for `dispatch`.
+   */
+  const control = (
+    run: RunId,
+    submission: SubmissionId,
+  ):
+    | { readonly ok: true; readonly guard: DispatchGuard }
+    | { readonly ok: false; readonly reason: "not-active" | "unavailable" } => {
+    track()
+    const state = states.get(run)
+
+    if (!state || !ready(state) || state.incomplete) return { ok: false, reason: "unavailable" }
+    const current = dispatched(state)
+
+    if (
+      current?.id !== submission ||
+      current.end !== undefined ||
+      current.delivery.state !== "delivered" ||
+      state.execution.state !== "running"
+    )
+      return { ok: false, reason: "not-active" }
+
+    if (state.origin === "external" || state.record.preparation.state !== "ready")
+      return { ok: false, reason: "unavailable" }
+    const server = state.record.configuration.target.server
+
+    return {
+      ok: true,
+      guard: { run, submission, generation: streams.generation(server), association: state.epoch.association },
+    }
+  }
+
+  const report = (run: RunId, submission: SubmissionId, status: ReportStatus, announce = false) => {
+    track()
+    const state = states.get(run)
+
+    if (!state) return
+    state.reports.set(submission, status)
+
+    if (announce && status.report && status.version) {
+      const id = status.report
+      const version = status.version
+      flush(state)
+      observe(state, (revision) => ({
+        ...base(state, state.record.session, revision, {}, { owner: submission }),
+        kind: "report",
+        report: id,
+        version,
+        status,
+      }))
+    }
+
+    publishSnapshot(state)
+  }
+
+  /**
+   * A run whose activity KURISU did not start, reconciled now and found idle with nothing waiting, no longer holds
+   * the active slot.
+   */
+  const quiet = (run: RunId) => {
+    const state = states.get(run)
+
+    // Only a reconciliation after the block was recorded counts: the block itself saw work the cached facts may predate.
+    return (
+      state !== undefined &&
+      ready(state) &&
+      state.reconciliation.state === "current" &&
+      state.reconciledFrom > state.record.preparation.at &&
+      !state.incomplete &&
+      (state.execution.state === "ended" || state.execution.state === "not-started") &&
+      !state.childActive &&
+      state.pendingInput === 0 &&
+      ![...state.interactions.values()].some((item) => item.status.state === "pending")
+    )
+  }
+
+  /** Cached facts that refuse a continuation at once; a later check decides everything else. */
+  const refusal = (run: RunId) => {
+    const state = states.get(run)
+
+    if (!state) return undefined
+
+    if (state.revert) return "staged-revert" as const
+
+    if ([...state.interactions.values()].some((item) => item.status.state === "pending"))
+      return "interaction-pending" as const
+
+    return undefined
+  }
+
   input.signal.addEventListener(
     "abort",
     () => {
@@ -1464,6 +2163,14 @@ export function createObserver(input: {
     reconcile,
     activity,
     whenReady,
+    eligibility,
+    dispatch,
+    control,
+    report,
+    changed,
+    unrecorded,
+    quiet,
+    refusal,
     /** Registers B's consumer of live observations. It runs after ingestion and is never awaited. */
     observe(listener: ObservationListener) {
       listeners.add(listener)
@@ -1473,6 +2180,23 @@ export function createObserver(input: {
       }
     },
   }
+}
+
+// The run session's lifecycle from a snapshot, under the dispatched submission: an idle marker before its delivery is
+// older work, so a dispatched prompt not yet delivered is `starting`, or `unknown` when its admission is uncertain and no
+// evidence of it was found. An end after delivery is recorded on the submission.
+function lifecycleOf(facts: Facts, state: RunState, current: SubmissionRecord | undefined, now: number): Execution {
+  const derived = derive(facts, state.execution, now)
+
+  if (!current || current.delivery.state === "cancelled") return derived
+  const idle = derived.state === "ended" || derived.state === "not-started"
+
+  if (current.delivery.state === "delivered" || !idle) return derived
+
+  if (current.admission.state === "uncertain" && !facts.inbox.includes(current.prompt))
+    return { state: "unknown", since: now, reason: "uncertain-submission", ...lastOf(state.execution) }
+
+  return { state: "starting", since: now, lastObservedAt: now }
 }
 
 function continuation(execution: Execution) {
@@ -1537,6 +2261,16 @@ function shorten(observation: Observation, limit: number): Observation {
     content: { text: content.text.slice(0, limit), complete: false, total: content.total ?? content.text.length },
   }
 }
+
+/** The run-level origin each kind of observed activity sets. */
+const origins = { kurisu: "managed", unknown: "uncertain", external: "external" } as const
+
+/** What each inbox event of the bridge's own prompt establishes. */
+const inboxFacts = {
+  "session.inbox.enqueued": pending,
+  "session.inbox.delivered": delivered,
+  "session.inbox.cancelled": cancelled,
+} as const
 
 /** Native permission replies and the disposition each records. A rejection's feedback is not on the event. */
 const replies = { once: "allowed-once", always: "allowed-always", reject: "denied" } as const

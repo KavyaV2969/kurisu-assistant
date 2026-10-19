@@ -108,7 +108,13 @@ const snapshot = {
   },
   execution: { state: "running", since: 940, lastObservedAt: 1_000 },
   connection: { state: "connected", since: 100 },
-  observation: { readiness: "ready", reconciliation: { state: "current", at: 990 }, origin: "none", pendingInput: 0 },
+  observation: {
+    readiness: "ready",
+    reconciliation: { state: "current", at: 990 },
+    origin: "managed",
+    pendingInput: 0,
+    eligibility: { state: "withheld", reason: "submission-unresolved" },
+  },
   interactions: [pendingPermission],
   interactionTotal: 1,
   report: { state: "none" },
@@ -502,6 +508,9 @@ test("the lifecycle example in execution-contract.md is representable", () => {
 
 test("the live Kurisu Ipc exposes only its working operations", () => {
   expect(Object.keys(Kurisu.spec.methods)).toEqual([
+    "submit",
+    "interrupt",
+    "getReport",
     "mode",
     "setMode",
     "inspectServer",

@@ -11,8 +11,8 @@ import { Ipc } from "../sdk"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
-// docs/kurisu/execution-trace.md. Read operations and live events are callable; submission, interruption and reports
-// stay payload schemas until the milestone that supplies their handlers adds them to `Kurisu`.
+// docs/kurisu/execution-trace.md. Submission, interruption, reports, read operations and live events are callable.
+// Permission and question decisions stay in the native OpenCode UI: nothing here answers them.
 
 /**
  * Size bounds, in UTF-16 code units for text and entries for lists. Field bounds alone do not keep a payload small (32
@@ -69,6 +69,13 @@ export const SubmissionKey = Schema.NonEmptyString.check(Schema.isMaxLength(128)
 )
 
 export type SubmissionKey = typeof SubmissionKey.Type
+
+/** A stable desktop-wide identity for one control action, retained across retries. */
+export const OperationKey = Schema.NonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("Kurisu.OperationKey"),
+)
+
+export type OperationKey = typeof OperationKey.Type
 
 /** The user's objective; may span several runs. */
 export const TaskId = Prefixed("ktk_").pipe(Schema.brand("Kurisu.TaskId"))
@@ -368,12 +375,31 @@ export const Connection = Schema.Struct({
 
 export type Connection = typeof Connection.Type
 
-/** One interruption request: what KURISU recorded, what the service acknowledged and what was later observed. */
+/**
+ * One stop action for one submission: what KURISU recorded, what the service acknowledged and what was later observed.
+ * The three are independent facts.
+ * - `acknowledgement.pending`: recorded; the native request is in flight or about to start.
+ * - `acknowledgement.acknowledged`: the service answered. `interrupted: false` is an idle no-op, not proof that work
+ *   stopped; `true` is not proof that it ended either: the ending is observed separately.
+ * - `acknowledgement.not-sent`: the target changed (another generation, configuration or submission) or the endpoint
+ *   disappeared before the request started; nothing native was asked.
+ * - `acknowledgement.unknown`: `connection-lost` means the request may have reached the service; `rejected` is a
+ *   declared refusal.
+ * - `residual`: work KURISU knows may continue (`known`), none it knows of (`none-known`, which never means every
+ *   process stopped), or not inspectable.
+ */
 export const Interruption = Schema.Struct({
+  operationKey: OperationKey,
+  submission: SubmissionId,
   requestedAt: Timestamp,
   acknowledgement: Schema.Union([
     Schema.Struct({ state: Schema.Literal("pending") }),
     Schema.Struct({ state: Schema.Literal("acknowledged"), at: Timestamp, interrupted: Schema.Boolean }),
+    Schema.Struct({
+      state: Schema.Literal("not-sent"),
+      at: Timestamp,
+      reason: Schema.Literals(["target-changed", "endpoint-unavailable"]),
+    }),
     Schema.Struct({ state: Schema.Literal("unknown"), reason: Schema.Literals(["connection-lost", "rejected"]) }),
   ]).pipe(Schema.toTaggedUnion("state")),
   ending: Schema.Union([
@@ -521,13 +547,20 @@ export const ReportStatus = Schema.Struct({
 
 export type ReportStatus = typeof ReportStatus.Type
 
-/** The latest submission of a run and its native prompt identity. */
+/**
+ * The latest submission of a run and its native prompt identity. `end` is the native busy period's end observed after
+ * delivery (never objective success); `released` is when the submission stopped holding the active slot.
+ */
 export const SubmissionState = Schema.Struct({
   id: SubmissionId,
   key: SubmissionKey,
   prompt: SessionMessage.ID,
   admission: Admission,
   delivery: Delivery,
+  end: Schema.optional(
+    Schema.Struct({ at: Timestamp, end: EndReason, source: FactSource, ref: Schema.optional(NativeEventRef) }),
+  ),
+  released: Schema.optional(Timestamp),
 })
 
 export type SubmissionState = typeof SubmissionState.Type
@@ -561,13 +594,41 @@ export const ReadFailure = Schema.Literals([
 export type ReadFailure = typeof ReadFailure.Type
 
 /**
+ * Why a submission may not be dispatched to the run now, although the run may be observed.
+ * - `not-ready`: the stream is not connected or the run was not reconciled on the current connection.
+ * - `preparation`: the association is not `ready`.
+ * - `submission-unresolved`: another submission of the run has not settled.
+ * - `native-busy`: the session or a tracked child is active, or the session is not known to be idle.
+ * - `pending-input`: the native inbox holds input.
+ * - `interaction-pending`: a permission, question or form waits.
+ * - `recording-failed`: KURISU could not record or represent control state.
+ * - `staged-revert`: a native revert is staged; admitting a prompt would commit it.
+ * - `inspection-incomplete`: tracked children exceeded the inspection limit.
+ */
+export const WithheldReason = Schema.Literals([
+  "not-ready",
+  "preparation",
+  "submission-unresolved",
+  "native-busy",
+  "pending-input",
+  "interaction-pending",
+  "recording-failed",
+  "staged-revert",
+  "inspection-incomplete",
+])
+
+export type WithheldReason = typeof WithheldReason.Type
+
+/**
  * How far KURISU's view of the run can be trusted now.
  * - `readiness`: `ready` only while the run's server stream is connected and the run was reconciled on that
- *   connection; the later submission milestone waits for it.
- * - `reconciliation`: the last snapshot refresh. `stale` means live events arrived during it and another is due.
- * - `origin`: who started the activity observed in the run's sessions. No KURISU submission exists yet, so any activity
- *   is `external`; it is never given a submission identity.
- * - `pendingInput`: native inbox items KURISU did not admit.
+ *   connection. It is about observation; `eligibility` says whether a submission may be dispatched.
+ * - `reconciliation`: the last snapshot refresh. `stale` means live events or a configuration change arrived during it
+ *   and another is due.
+ * - `origin`: who started the activity observed in the run's sessions. `managed`: activity of a delivered KURISU
+ *   submission. `uncertain`: activity while a dispatched submission was not yet known to be delivered. `external`:
+ *   anything else; it is never relabelled.
+ * - `pendingInput`: native inbox items of the run's session.
  * - `failure`: KURISU could not record or represent control state; readiness stays off until a later reconciliation.
  */
 export const ObservationStatus = Schema.Struct({
@@ -579,9 +640,13 @@ export const ObservationStatus = Schema.Struct({
     Schema.Struct({ state: Schema.Literal("stale"), since: Timestamp }),
     Schema.Struct({ state: Schema.Literal("failed"), at: Timestamp, error: ReadFailure }),
   ]).pipe(Schema.toTaggedUnion("state")),
-  origin: Schema.Literals(["none", "external"]),
+  origin: Schema.Literals(["none", "managed", "uncertain", "external"]),
   pendingInput: NonNegativeInt,
   failure: Schema.optional(Schema.Literals(["recording-failed", "unrepresentable"])),
+  eligibility: Schema.Union([
+    Schema.Struct({ state: Schema.Literal("eligible") }),
+    Schema.Struct({ state: Schema.Literal("withheld"), reason: WithheldReason }),
+  ]).pipe(Schema.toTaggedUnion("state")),
 })
 
 export type ObservationStatus = typeof ObservationStatus.Type
@@ -623,16 +688,39 @@ export const ToolOutcome = Schema.Struct({
   error: Schema.optional(NativeError),
   excerpt: Schema.optional(Excerpt),
   attribution: Attribution,
+  /**
+   * Native shell metadata this client understands, and nothing parsed from output. A zero exit status is a command
+   * outcome, not objective verification. `background`: the command was moved to the background; its later state is
+   * only known from a native completion notice.
+   */
+  shell: Schema.optional(
+    Schema.Struct({
+      exit: Schema.optional(Schema.Number),
+      signal: Schema.optional(Text(ExecutionLimits.label)),
+      truncated: Schema.optional(Schema.Boolean),
+      timeout: Schema.optional(Schema.Boolean),
+      background: Schema.optional(Schema.Boolean),
+    }),
+  ),
 })
 
 export type ToolOutcome = typeof ToolOutcome.Type
 
-/** A native change record. `unattributed` changes may include user or external edits. */
+/**
+ * A native change record: an assistant step's snapshot references and the files it reports. `unattributed` changes may
+ * include user or external edits.
+ */
 export const ChangeRef = Schema.Struct({
   step: NativeMessageRef,
   files: List(RelativePath),
   complete: Schema.Boolean,
   attribution: Schema.Literals(["agent-step", "unattributed"]),
+  snapshot: Schema.optional(
+    Schema.Struct({
+      start: Schema.optional(Text(ExecutionLimits.label)),
+      end: Schema.optional(Text(ExecutionLimits.label)),
+    }),
+  ),
 })
 
 export type ChangeRef = typeof ChangeRef.Type
@@ -657,6 +745,23 @@ export const Report = Schema.Struct({
       kind: Schema.Literals(["failure", "permission", "question", "form"]),
       summary: Text(ExecutionLimits.label),
       ref: Schema.optional(NativeToolRef),
+      /** The exact native request, for A's handoff to the native UI. */
+      interaction: Schema.optional(
+        Schema.Union([
+          Schema.Struct({
+            kind: Schema.Literal("permission"),
+            server: ServerId,
+            session: SessionID,
+            request: Permission.ID,
+          }),
+          Schema.Struct({
+            kind: Schema.Literals(["question", "form"]),
+            server: ServerId,
+            session: SessionID,
+            form: Form.ID,
+          }),
+        ]),
+      ),
     }),
   ),
   residual: Schema.Struct({
@@ -670,9 +775,14 @@ export const Report = Schema.Struct({
 
 export type Report = typeof Report.Type
 
-// Operation payloads (handlers arrive in a later milestone) ------------------------------------------------------------
+// Operation payloads -------------------------------------------------------------------------------------------------
 
-/** Reasons a submission is refused before anything is sent. */
+/**
+ * Reasons a submission is refused before anything is recorded or sent. `store-invalid`: the reference store cannot be
+ * read. `observation-unavailable`: the run's facts cannot be established. `missing-session`: the run's confirmed session
+ * is gone. `staged-revert`: a native revert is staged. `interaction-pending`: the run waits for a permission, question or
+ * form. `external-activity`: work KURISU did not submit was observed in the run.
+ */
 export const SubmitRejection = Schema.Literals([
   "not-agent-mode",
   "slot-busy",
@@ -682,7 +792,15 @@ export const SubmitRejection = Schema.Literals([
   "run-diverged",
   "server-unavailable",
   "recording-failed",
+  "store-invalid",
+  "observation-unavailable",
+  "missing-session",
+  "staged-revert",
+  "interaction-pending",
+  "external-activity",
 ])
+
+export type SubmitRejection = typeof SubmitRejection.Type
 
 /**
  * `recorded` returns KURISU's identity and what is known about admission now; `duplicate` is true when the key
@@ -705,14 +823,43 @@ export const SubmitReply = Schema.Union([
 
 export type SubmitReply = typeof SubmitReply.Type
 
-export const InterruptRequest = Schema.Struct({ run: RunId }).check(WithinPayload)
+/**
+ * Stop the run's current submission. `submission` is the submission the stop action was shown for, so a stale action
+ * cannot reach a later continuation; `operationKey` identifies the action across retries.
+ */
+export const InterruptRequest = Schema.Struct({
+  run: RunId,
+  submission: SubmissionId,
+  operationKey: OperationKey,
+}).check(WithinPayload)
 
 export type InterruptRequest = typeof InterruptRequest.Type
 
-/** `recorded` carries the interruption as known when the reply was sent; later ending arrives by snapshot. */
+/**
+ * Why a stop action is refused before anything is recorded. `stale-target`: the submission is not the run's latest.
+ * `not-active`: the submission has no observed native busy period to stop (not yet delivered, ended or settled).
+ * `unavailable`: the run is not connected and reconciled, or its activity is not exclusively KURISU's.
+ * `key-conflict`: the operation key was used for another target.
+ */
+export const InterruptRejection = Schema.Literals([
+  "run-not-found",
+  "not-active",
+  "stale-target",
+  "unavailable",
+  "recording-failed",
+  "store-invalid",
+  "key-conflict",
+])
+
+export type InterruptRejection = typeof InterruptRejection.Type
+
+/**
+ * `recorded` carries the interruption as known when the reply was sent; acknowledgement and ending arrive by snapshot.
+ * `duplicate` is true when the operation key resolved to the original record; nothing is sent again.
+ */
 export const InterruptReply = Schema.Union([
-  Schema.Struct({ result: Schema.Literal("recorded"), interruption: Interruption }),
-  Schema.Struct({ result: Schema.Literal("rejected"), reason: Schema.Literals(["run-not-found", "not-active"]) }),
+  Schema.Struct({ result: Schema.Literal("recorded"), interruption: Interruption, duplicate: Schema.Boolean }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: InterruptRejection }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
   .check(WithinPayload)
@@ -736,6 +883,7 @@ export const ReconcileReply = Schema.Union([
 
 export type ReconcileReply = typeof ReconcileReply.Type
 
+/** A submission's report (the run's latest by default); `version` asks for an exact earlier version. */
 export const GetReportRequest = Schema.Struct({
   run: RunId,
   submission: Schema.optional(SubmissionId),
@@ -744,12 +892,27 @@ export const GetReportRequest = Schema.Struct({
 
 export type GetReportRequest = typeof GetReportRequest.Type
 
+/**
+ * Never waits for execution. `pending` carries construction status. `not-ended`: no ending or suspension was observed
+ * yet. `version-missing`: that exact version cannot be reproduced (bodies are rebuilt from native history after a
+ * reload, and a different body is never returned under an old version). `unavailable`: native history could not be
+ * read now.
+ */
 export const GetReportReply = Schema.Union([
   Schema.Struct({ result: Schema.Literal("available"), report: Report }),
   Schema.Struct({ result: Schema.Literal("pending"), status: ReportStatus }),
   Schema.Struct({
     result: Schema.Literal("unavailable"),
-    reason: Schema.Literals(["run-not-found", "no-submission", "not-ended", "construction-failed", "version-missing"]),
+    reason: Schema.Literals([
+      "run-not-found",
+      "no-submission",
+      "not-ended",
+      "construction-failed",
+      "version-missing",
+      "store-invalid",
+      "unavailable",
+      "recording-failed",
+    ]),
   }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
@@ -785,7 +948,10 @@ const ObservationBase = {
    * back from native history (activity pages), never narrated as new.
    */
   delivery: Schema.Literals(["live", "recovered"]),
-  /** Who started the activity: no KURISU submission exists yet, so observed work is `external`. */
+  /**
+   * Who started the activity: `kurisu` when native delivery or history order ties it to a KURISU submission
+   * (`association.submission` then names it), `unknown` when that cannot be established, `external` otherwise.
+   */
   origin: Schema.Literals(["kurisu", "external", "unknown"]),
 }
 
@@ -986,6 +1152,15 @@ export type InspectServerReply = typeof InspectServerReply.Type
 export const Kurisu = Ipc.define({
   id: "kurisu",
   methods: {
+    /**
+     * Records an Agent-mode submission and returns once it is durable; preparation, dispatch, delivery and execution
+     * continue in main and arrive by snapshot. A repeated key returns the original record and never sends again.
+     */
+    submit: { input: SubmitRequest, output: SubmitReply },
+    /** Records a stop action for the expected submission; never cancels inbox input or replays after reload. */
+    interrupt: { input: InterruptRequest, output: InterruptReply },
+    /** Returns a bounded factual report or construction status; never waits for execution to finish. */
+    getReport: { input: GetReportRequest, output: GetReportReply },
     /** The coordinator's current operating mode. */
     mode: { output: Schema.Literals(["chat", "agent"]) },
     /** Selects Conversation or Agent mode for future input. */

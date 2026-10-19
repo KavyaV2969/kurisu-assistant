@@ -1,4 +1,4 @@
-# Execution contract (Milestone 2)
+# Execution contract (through Milestone 6)
 
 The typed boundary between the KURISU interface (**A**), the character runtime (**B**) and the OpenCode bridge
 (**C**). The schemas live in
@@ -8,9 +8,11 @@ these rules rest on is in [`execution-trace.md`](execution-trace.md).
 
 **Status.** Milestone 3 added `inspectServer` and the main-owned session preparation (section 12). Milestone 4 added
 live observation, the read operations `listRuns`, `getExecution`, `reconcile` and `getActivity`, and the
-`executionChanged` and `observation` events (section 13). Submission, interruption and reports are still payload
-schemas only; each is added to the
-`Kurisu` Ipc in the milestone that supplies a real handler. Nothing sends a prompt yet. The ownership split is a
+`executionChanged` and `observation` events (section 13). Milestone 5 activates the single main-owned `submit`
+method (section 14). Milestone 6 activates `interrupt` and `getReport` and corrects attribution (section 15).
+Permission and question decisions stay in the native UI: there is no reply operation. Sections 12–14 retain the earlier
+milestones' boundaries; section 15 describes what changed on top of them.
+The ownership split is a
 **proposal by C** for A and B to review; it has not been agreed.
 
 ## 1. Ownership (proposed)
@@ -19,7 +21,7 @@ schemas only; each is added to the
 |---|---|
 | A | Presentation of snapshots and reports, the submit action and its `submissionKey`, navigation to native details and native request UI |
 | B | Character generation and narration scheduling, consuming `Observation` and `Report` through the coordinator |
-| C | Execution schemas, factual observations, run/session references, interaction tracking, factual reports, and the future bridge |
+| C | Submission persistence and native admission, execution schemas, factual attribution and observations, run/session references, interaction tracking; factual reports later |
 
 | Shared file | Rule |
 |---|---|
@@ -63,16 +65,16 @@ workspace, environment or permission profile needs a new run.
 Context is information: character statements and retrieved content are never permission or execution
 instructions, and they keep their source.
 
-## 4. Operations (payloads now, handlers later)
+## 4. Operations
 
 | Operation | Request | Reply | Semantics |
 |---|---|---|---|
 | submit | `SubmitRequest` | `SubmitReply`: `recorded { task, run, submission, prompt, admission, duplicate }` or `rejected { reason }` | Returns identity and the admission known now. Never implies execution or completion |
-| interrupt | `InterruptRequest { run }` | `InterruptReply`: `recorded { interruption }` or `rejected` | Targets the recorded run/session. `interruption` separates the recorded request, the native acknowledgement (`{ interrupted }`, may be `false` for an idle session) and the later observed ending, which arrives by snapshot |
+| interrupt | `InterruptRequest { run, submission, operationKey }` | `InterruptReply`: `recorded { interruption, duplicate }` or `rejected { reason }` | Stops the run's current submission only if it is the one named. `interruption` separates the recorded request, the native acknowledgement (`{ interrupted }`, `false` for an idle no-op) and the later observed ending, which arrives by snapshot (section 15) |
 | reconcile | `ReconcileRequest { run }` | `ReconcileReply`: `reconciled { snapshot }` or `unavailable` | Refreshes facts from native snapshots. Never sends a prompt or asks the service to resume |
 | getReport | `GetReportRequest { run, submission?, version? }` | `GetReportReply`: `available { report }`, `pending { status }` or `unavailable { reason }` | Never blocks waiting for a report |
 
-Rules for the handlers (to be implemented and tested with them):
+Submission rules (Milestone 5; interruption and report rules are in section 15):
 
 - Main validates Agent mode; `not-agent-mode` otherwise.
 - One managed run may be active. Ordinary submissions in it are serial; a new one while it executes is `slot-busy`.
@@ -80,10 +82,10 @@ Rules for the handlers (to be implemented and tested with them):
   abandoned. Abandoning tracking is recorded and never called cancellation.
 - A repeated `submissionKey` with the same input returns the original record with `duplicate: true`. The same key
   with changed input is `key-conflict`.
-- A lost acknowledgement is recorded as `uncertain` and is reconciled (does the prompt ID exist in the inbox or
-  history?) before any retry, which may only reuse the same native prompt ID. A retry can still start an empty native
-  busy period (observed in Milestone 1); that is not new work.
-- An explicitly cancelled submission is never re-admitted automatically. Native inbox cancellation frees the ID for
+- After a durable dispatch attempt, **no retry resends the prompt**, even with the same ID. Lost acknowledgements
+  reconcile read-only using exact inbox and message identity; absence is inconclusive and keeps the slot reserved.
+  A same-ID native retry can start an empty busy period (Milestone 1), and absence cannot exclude admission then cancellation.
+- An explicitly cancelled submission is never re-admitted, including by a duplicate submit. Native inbox cancellation frees the ID for
   reuse, so the guard is C's record, not the service.
 - Renderer cancellation stops the renderer's wait, not backend execution.
 - Switching to Chat mode does not interrupt existing work.
@@ -108,7 +110,8 @@ Rules for the handlers (to be implemented and tested with them):
 | Assessment | `assessment` | `unassessed` or a stronger state with criteria and evidence |
 
 There is no single waiting reason: one tool may keep running while another waits for permission. Delivery can be
-observed before the submit reply (admission still `dispatching`, delivery `delivered` from an event).
+observed before the prompt HTTP acknowledgement; delivery itself establishes acceptance, and a late acknowledgement
+cannot regress it.
 
 Native facts map as follows:
 
@@ -202,8 +205,8 @@ Abbreviated `ExecutionSnapshot` revisions for one submission (the full fixtures 
 [`contract.test.ts`](../../packages/gui-extensions/src/kurisu/contract.test.ts)):
 
 ```jsonc
-// r3: dispatch reply not yet received, but the delivery event arrived; a write waits for permission
-{ "revision": 3, "submission": { "admission": { "state": "dispatching", "at": 900 },
+// r3: dispatch reply not yet received, but delivery establishes acceptance; a write waits for permission
+{ "revision": 3, "submission": { "admission": { "state": "accepted", "at": 950, "source": "event" },
     "delivery": { "state": "delivered", "at": 950, "source": "event" } },
   "execution": { "state": "running", "since": 940, "lastObservedAt": 1000 },
   "connection": { "state": "connected", "since": 100 },
@@ -416,3 +419,185 @@ No transcript or event journal is stored.
   that fact, and a later missing answer blocks it as `missing-session`.
 - Blocked runs can be refreshed read-only: their execution facts update, and the block stays.
 - Each operation resolves one endpoint and inspects and acts through that same client.
+
+## 14. One durable, safe submission route (Milestone 5)
+
+`Kurisu.submit` is registered by the existing coordinator in `kurisu/main.ts`, backed by `createExecution` in
+`execution/execution.ts`. There is no temporary composer, second provider or alternate submit IPC. A keeps its
+`submissionKey` across retries; B consumes observations independently and cannot hold up admission or factual activity.
+
+### Recording and deduplication
+
+- The decoded `SubmitRequest` is fingerprinted by `execution/submission.ts`: SHA-256 over encoding version `1`, a
+  newline, and canonical JSON. Object keys are sorted and absent optional fields omitted; text and array order are
+  unchanged. The lookup key is excluded from the fingerprint. Instructions/context are never logged or persisted here.
+- Lookup is desktop-wide across runs and servers, before the mode gate. An identical key returns the original
+  task/run/submission/prompt identities and latest admission with `duplicate: true`, including in Chat mode. A changed
+  request is `key-conflict`. Earlier keys are retained, not evicted after continuation or cancellation.
+- A new Agent-mode request reserves the one active slot and synchronously writes its submission/prompt identities,
+  fingerprint and `prepared` admission. A new run's task/run/session identities and immutable configuration are in the
+  same atomic reference-envelope write, before any native mutation. Concurrent calls cannot both reserve that slot.
+- `recorded` means **KURISU durably recorded the request**, not that OpenCode accepted it. Preparation and dispatch
+  continue asynchronously in main, using the body held in memory for that operation. Closing a renderer or selecting
+  Chat does not cancel that work. Preparation uses the recorded run; it allocates no replacement run/session.
+- Added typed refusals include `store-invalid`, `observation-unavailable`, `missing-session`, `staged-revert`,
+  `interaction-pending` and `external-activity`, alongside the original slot/configuration/recording failures.
+
+### Readiness, guard and dispatch
+
+Observation readiness remains separate from `observation.eligibility`: a connected/current observation may still be
+withheld for preparation, incomplete inspection, staged revert, unresolved submission, native activity, pending input,
+interaction or a recording failure. `WithheldReason` is the exact schema in `contract.ts`.
+
+- Agent/model/permission/location changes and deletion invalidate readiness immediately and advance an association
+  revision. A change during reconciliation schedules another read; an older read cannot certify current readiness.
+  Duplicate ordinary read requests still coalesce.
+- Child discovery follows every native page breadth first, up to 64 total tracked sessions. A truncated inspection
+  records a `background-activity` gap and withholds submission/slot release; verified children's activity and pending
+  interactions also prevent release.
+- After preparation, observation is established and the owner waits for `server.connected` and current reconciliation
+  (up to 30 s). Internal `eligibility` captures a guard containing run/submission identity, stream generation and
+  association revision, **no credentials**. `dispatch` re-resolves the endpoint and checks it against the stream and
+  guard immediately before dispatch.
+- The final guard check, synchronous durable `dispatching`/`attempted` write and start of `session.prompt` have no
+  asynchronous gap. Failed recording means no prompt call. The persisted prompt ID is used once, with explicit
+  `delivery: "queue"` and `resume: true`, after checking idle. This is a race precaution, not a user-facing queue.
+- Native OpenCode has **no atomic “submit only if still idle with this configuration” precondition**. External input
+  can race after validation: queue delivery avoids steering it, and competing activity remains exposed as divergence.
+  No model/agent switch, session move, configuration repair, revert clear or revert commit is sent. A staged revert
+  withholds submission because native prompt admission can otherwise commit it.
+
+Prompt format `kurisu-prompt/1` keeps the instruction verbatim. If context exists, it appends a labelled
+`kurisu-context/1` reference-material block with structured JSON: source/message/server identity, speaker, file range,
+text and completeness. `<` in reference JSON is escaped so it cannot close the block. References are not fetched;
+dialogue/retrieved content grants no permissions and is not promoted to system instructions. Compact task/run/submission
+provenance goes in native `metadata.kurisu`; exact native prompt identity remains the primary correlation.
+
+### Facts, attribution and conservative recovery
+
+Admission, delivery and execution merge independently and never regress: a matching enqueued event or validated
+`SessionInbox.User` reply establishes acceptance; delivery or the exact native user message also establishes acceptance.
+Late replies/timeouts cannot overwrite delivery, cancellation or an observed end. Cancellation is a durable fact,
+never converted back to pending by an older acknowledgement.
+
+The observer matches server/session/persisted prompt identity, including the owner's admission before SSE arrives.
+`ExecutionSnapshot.submission` carries the latest established record. Run observation origins are `none`, `managed`,
+`uncertain`, `external`; live/history observations use `kurisu`, `unknown`, `external`. Before delivery, execution is
+uncertain; after delivery its busy period can be associated with that submission. History attribution follows native
+user-message ordering; unknown page boundaries remain unknown, and restart/synthetic notices are not submission
+boundaries. Historical external work is never relabelled managed. Reconciliation notices without a dispatched
+submission have `origin: "unknown"`: a refresh is not external activity.
+
+After a dispatch attempt, repeat submit returns the record and never re-admits. Reconciliation searches the exact inbox
+ID and calls `session.message.get` for the exact delivered prompt; the newest 50 messages do not prove absence. Neither
+source resolving acceptance leaves it `uncertain`, with the slot held. A request proven not attempted may resume only
+after an explicit identical Agent-mode submit, with its original identities; startup alone never resumes it.
+
+Envelope **version 3** preserves version-1/version-2 run/session associations and revision reservations. Each run keeps
+all minimal submission records: key/identity, fingerprint/version, native prompt association, admission/delivery,
+attempt/cancellation, observed end and release facts. No request body, transcript or speech replay is stored. Restore
+loads the registry before observation, turns an unfinished dispatch into uncertain, then reconnects read-only.
+Post-dispatch write failure preserves the earlier durable dispatch marker, exposes `recording-failed` and withholds work
+until reconciliation. Minimal deduplication records grow with use; there is deliberately no unsafe key eviction policy.
+
+The slot covers preparation, pending delivery, execution, interaction, suspension and uncertainty. Release requires an
+observed end after delivery (or definitely no admission/cancellation) and current, complete inspection with no pending
+input, interaction or active tracked child. An API response, old success outcome, renderer closure or Chat mode is not
+release evidence. A clean continuation keeps the session/configuration but allocates new submission/prompt identities.
+This does **not** promise exactly-once tools: native restart recovery may repeat work, and an execution end remains
+unassessed, not objective success. Interruption and report construction are in section 15; interaction responses stay in
+the native UI, and objective verification remains later work.
+
+## 15. Interruption, factual reports and attribution (Milestone 6)
+
+The coordinator in `kurisu/main.ts` registers `interrupt` and `getReport` beside `submit`, backed by
+`execution/interrupt.ts` and `execution/reports.ts` under the same owner. There is no reply operation for permissions
+or questions, no duplicate approval control and no generic form renderer: A hands the exact native request (server,
+session, request or form ID) to the native UI. Code map: `execution/README.md`.
+
+### Attribution and slot safety (review corrections)
+
+- Message activity is owned by its exact native message, not by whichever submission is current. A step's assistant
+  message belongs to the user turn its session is in when the step starts: native delivery of the bridge's prompt sets
+  that turn, delivery of other input sets it external, and queued external input makes the next step unknown until
+  delivery decides. Owners are kept per message (bounded to 1,024) and recovered from paged native history for a
+  message whose step was not seen (late output, a reload). Until then activity is `unknown`/`ambiguous`, never the
+  current submission.
+- A child session belongs to the turn that created it (live `session.created`); children found only by a read are
+  unknown. In a run that never dispatched a submission, everything is external.
+- The run-level origin is marked by each message's own owner, so late output of a settled submission does not make the
+  run external, and a blocked run's external activity is never relabelled managed.
+- Lifecycle events of tracked children change the reconciliation epoch, update child activity and schedule another
+  read. A refresh that read the active set before a child started cannot release the slot or make the run eligible.
+  Incomplete inspection (more than 64 sessions) still withholds both.
+
+### Interruption
+
+- `InterruptRequest` names the expected `submission` and an `operationKey`. Refusals: `stale-target` (not the run's
+  latest submission), `not-active` (not delivered, ended, settled, or the session not observed running),
+  `unavailable` (not connected and reconciled, incomplete inspection, external activity or a non-ready association),
+  `recording-failed`, `store-invalid`, `key-conflict` (the key was used for another target), `run-not-found`.
+- The intent is persisted (`acknowledgement: pending`) before anything native. A repeated operation key returns the
+  record with `duplicate: true` and sends nothing. Every operation key is kept.
+- Main then reads the session back, checks identity and configuration, and checks the guard (stream generation,
+  association revision, freshly resolved endpoint) in the same tick as starting `session.interrupt({ sessionID,
+  resume: false })`. A changed target records `not-sent { target-changed }`; a missing endpoint
+  `not-sent { endpoint-unavailable }`.
+- `acknowledged { interrupted }` is the native answer only: `false` is an idle no-op, and neither value says the work
+  ended. A lost answer is `unknown { connection-lost }` and a declared refusal `unknown { rejected }`; both reconcile
+  read-only. Reload turns a pending acknowledgement into `unknown { connection-lost }` and never sends it again.
+- The ending is observed separately (`ending.observed` with the native end reason). Late tool results and child
+  activity keep arriving and are attributed as before. Residual work is `known` while a child is active or input is
+  pending, `none-known` after a quiet reconciliation (which never means every process stopped), else
+  `not-inspectable`.
+- Pending inbox input is preserved and reported: interruption is never inbox cancellation. A native denial or question
+  cancellation still suspends (`interrupted(shutdown)`) as documented in Milestone 1; it is not turned into an
+  interruption or a permanent end.
+- Native limitation: interruption targets a session. The service offers no "only if this busy period is still running"
+  precondition, so a stop checked against the current submission can still reach work that started in between; the
+  outcome is observed, never assumed.
+
+### Reports
+
+- Construction runs in main outside the event reader, which only schedules it; neither waits for B. A report is due once
+  the submission's ending was observed and the reconciliation after it finished (one clean end yields one version), or,
+  explicitly incomplete, when a delivered submission is suspended. No end reason is ever invented.
+- The evidence range is read from native history page by page (up to 2,048 messages) from the newest message back to
+  the submission's prompt: from that prompt to the next user or shell turn. Restart notices and other synthetics do not
+  end it. A range the reads could not reach, or other native input that arrived before the busy period ended, is a gap
+  and makes the report incomplete; other prompts' work is never adopted.
+- Content: the end and its reference; assistant response references; the final assistant text as a labelled
+  `agentAssessment` excerpt; tool outcomes with bounded excerpts; native shell metadata the client understands (`exit`,
+  `signal`, `truncated`, `timeout`, background status) and nothing parsed from output; change references from assistant
+  step snapshots (`agent-step`, with the snapshot IDs and files; no session diff is used); outstanding failures and
+  still-pending native interactions with their exact references; residual activity; gaps limited to the submission's own
+  time span. Lists are bounded to 64 and halved until the reply fits the Ipc budget, with a gap saying so.
+- `assessment` is always `unassessed` and `verification` empty: neither a native success, an exit code of zero nor the
+  agent's own claim establishes that the objective was met. Residual activity is `known` for unfinished calls and for
+  backgrounded shells without a native completion notice, `none-known` only for a complete, settled submission, else
+  `unknown`. No process inventory exists natively.
+- Only facts native history and durable records reproduce go into a report (a request that vanished is in the snapshot
+  as `gone`, not in the report), so a reload rebuilds the same content. The stored manifest per version holds its
+  identity, version, the run revision it reflects, the source message references, state and a content fingerprint
+  (SHA-256 over format version `1`); 16 versions are kept per submission. A version advances only when the fingerprint
+  changes. Bodies are cached in memory (32) and rebuilt after a reload; an older version is served only from cache or
+  when a rebuild reproduces its fingerprint, else `version-missing`. Different content is never served under an old
+  version.
+- A build whose inputs changed while it read history is discarded and repeated, so no version is recorded or announced
+  for outdated facts. A late result for a reported submission rebuilds it.
+- `getReport` never waits: `available`, `pending { status }`, or `unavailable` (`not-ended`, `version-missing`,
+  `no-submission`, `unavailable`, `construction-failed`, `recording-failed`, `store-invalid`, `run-not-found`).
+  `ExecutionSnapshot.report` carries the status; a `report` observation (submission, version, monotonic revision) is
+  published after pending activity is flushed and after the execution-ending observation.
+
+### Persistence (envelope version 4)
+
+Version 4 adds `interruptions` per run and optional report manifests per submission. Version 1–3 envelopes migrate
+explicitly at startup, keeping every association, submission key, cancellation fact and revision reservation; an
+unreadable envelope is left unchanged and blocks new work. No report body, transcript or request text is stored.
+
+### Development harness
+
+Development builds of the KURISU renderer publish `window.kurisuHarness` (`kurisu/harness.ts`): the production Ipc
+client's methods and a bounded log of received events, for driving bridge acceptance from a test driver. Production
+bundles do not include it, it renders nothing, and it is not the product composer.
