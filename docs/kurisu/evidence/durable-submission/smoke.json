@@ -1,0 +1,134 @@
+{
+  "baseCommit": "76873b9271ceb86739b2948dadf642293ce4b96c",
+  "branch": "durable-submission",
+  "date": "2026-10-19",
+  "rawTimestamps": "2026-10-18 UTC; the desktop log uses local UTC+08:00 on 2026-10-19",
+  "environment": "Windows; fresh isolated <profile> launched only through bun run kurisu:dev --mock; source service 2.0.0-local; scripted kurisu-mock model",
+  "scope": "Historical smoke from the preceding agent, independently checked against its JSONL artifacts and read-only SQLite queries during continuation. Follow-up fixes below were tested but not rerun in this live smoke.",
+  "method": [
+    "A script decoded SubmitRequest and called the production createExecution owner, using the isolated app's real executionReferences row in drafts.sqlite.",
+    "A recording proxy forwarded native requests and events but held the first three prompt acknowledgements for 4000 ms. The same submission key was repeated while the first acknowledgement was outstanding.",
+    "The script observed the permission under the first submission, then acted as the native user via the public permission.reply API with decision once. This was not a click through the native UI and was not a KURISU interaction-response operation.",
+    "The first run ended and was continued twice. The script exited with acknowledgements still outstanding; delivery and ends had already arrived by events.",
+    "A fourth continuation froze the observer's stream after dispatch and exited after forwarding the prompt but before returning the native acknowledgement. The isolated desktop was reloaded; its own main entry reconciled the exact recorded prompt read-only."
+  ],
+  "identity": {
+    "server": "sidecar",
+    "task": "ktk_ffd7ff67-a8db-48a6-a0a6-7f5d727f8c86",
+    "run": "krn_3cad3773-429c-461a-8a08-d0914ee1b247",
+    "session": "ses_eaf2f6992ffdeFMLAh7cHVGt8Y"
+  },
+  "duplicate": {
+    "firstRecordedAt": "2026-10-18T21:00:09.713Z",
+    "duplicateRecordedAt": "2026-10-18T21:00:10.218Z",
+    "key": "smoke-k1",
+    "submission": "ksb_29760ec5-bbfd-4d20-a13e-a201ff6da009",
+    "prompt": "msg_150d0966d001PP5BdHV0Zpu1jS",
+    "firstAdmission": "prepared",
+    "duplicateAdmission": "dispatching",
+    "duplicate": true,
+    "sameIdentities": true,
+    "nativePromptCallsForKey": 1
+  },
+  "firstPermission": {
+    "observedAt": "2026-10-18T21:00:10.826Z",
+    "session": "ses_eaf2f6992ffdeFMLAh7cHVGt8Y",
+    "submission": "ksb_29760ec5-bbfd-4d20-a13e-a201ff6da009",
+    "request": "per_150d09ac5001awf2ASoyF6Q0P9",
+    "origin": "kurisu",
+    "runOrigin": "managed",
+    "nativeUserReplyAt": "2026-10-18T21:00:10.830Z",
+    "nativeUserDecision": "once",
+    "endObservedAt": "2026-10-18T21:00:10.969Z",
+    "releasedAt": "2026-10-18T21:00:10.991Z",
+    "endPrecededHeldAcknowledgement": true
+  },
+  "bridgeRequests": {
+    "firstOwner": { "GET": 56, "POST": 4, "sessionCreates": 1, "promptCalls": 3 },
+    "dispatchExitOwner": { "GET": 16, "POST": 1, "sessionCreates": 0, "promptCalls": 1 },
+    "onlyMutations": ["POST /api/session", "POST /api/session/<recorded-session>/prompt"],
+    "note": "Counts cover the recording proxies, not all desktop traffic. The simulated native user's permission reply bypassed them."
+  },
+  "persistedAfterDesktopReload": {
+    "envelopeVersion": 3,
+    "runs": 1,
+    "revisionReservedThrough": 768,
+    "preparation": "ready",
+    "observedExecution": "ended",
+    "observedEnd": "completed",
+    "submissions": [
+      {
+        "key": "smoke-k1",
+        "submission": "ksb_29760ec5-bbfd-4d20-a13e-a201ff6da009",
+        "prompt": "msg_150d0966d001PP5BdHV0Zpu1jS",
+        "admission": "accepted",
+        "delivery": "delivered",
+        "evidence": "event",
+        "end": "completed",
+        "released": true
+      },
+      {
+        "key": "smoke-k2",
+        "submission": "ksb_942522ca-63cf-456e-8b87-fd9a46bda398",
+        "prompt": "msg_150d09ba2001g5MVo2Bz0ipbJ5",
+        "admission": "accepted",
+        "delivery": "delivered",
+        "evidence": "event",
+        "end": "completed",
+        "released": true
+      },
+      {
+        "key": "smoke-k3",
+        "submission": "ksb_da108cc9-d346-427a-b82b-10e89d4db01b",
+        "prompt": "msg_150d09c6e0016oJLA71uvdQJyI",
+        "admission": "accepted",
+        "delivery": "delivered",
+        "evidence": "event",
+        "end": "completed",
+        "released": true
+      },
+      {
+        "key": "smoke-k4",
+        "submission": "ksb_d4853865-0e1a-4a14-af1b-37a8c201b5f7",
+        "prompt": "msg_150d17227001O6be2XSCg0rxSL",
+        "admission": "accepted",
+        "delivery": "delivered",
+        "evidence": "snapshot",
+        "end": "completed",
+        "released": true
+      }
+    ]
+  },
+  "nativeHistory": {
+    "userMessageCount": 4,
+    "recordedPromptCount": 4,
+    "exactIdentityMatch": true,
+    "promptIdsInNativeSequenceOrder": [
+      "msg_150d0966d001PP5BdHV0Zpu1jS",
+      "msg_150d09ba2001g5MVo2Bz0ipbJ5",
+      "msg_150d09c6e0016oJLA71uvdQJyI",
+      "msg_150d17227001O6be2XSCg0rxSL"
+    ],
+    "pendingInboxItems": 0,
+    "verification": "Read-only queries of isolated drafts.sqlite and opencode.db; no transcript or request body exported."
+  },
+  "mainStartup": {
+    "restoreAtLocal": "2026-10-19T05:01:48.141+08:00",
+    "restoreResult": "unavailable",
+    "serviceReadyAtLocal": "2026-10-19T05:01:55.716+08:00",
+    "subsequentReconciliation": "The app-owned observer persisted fourth-prompt snapshot acceptance, delivery, end and release. Initial unavailable did not mean failed admission or trigger replay.",
+    "note": "Same startup ordering as Milestone 3: main can start before the service endpoint is ready."
+  },
+  "followUpCorrections": [
+    "Reconciliation notices without a dispatched submission now have unknown origin, not external.",
+    "Historical smoke snapshots mislabelled the run external between clean managed continuations. A regression reproduced it; snapshot reconciliation now preserves managed history while actual external work still diverges.",
+    "The draft's 256-record eviction could forget a settled/cancelled key. Deduplication records are now retained, with a regression beyond 256 records and reload.",
+    "Incomplete child inspection could release a finished submission. Missing/incomplete inspection now prevents release, with a regression that keeps another key blocked."
+  ],
+  "isolation": "The preceding agent reported all smoke processes stopped and everyday OpenCode files unchanged. This continuation started no desktop/service, read the isolated databases read-only and did not independently reconstruct the predecessor's after-cleanup comparison.",
+  "notExercised": [
+    "Submission from an actual renderer IPC client and permission approval by native UI clicks. Main registration/IPC codecs are exercised by production-entry tests, not claimed as live UI coverage.",
+    "A fresh live smoke after the follow-up corrections.",
+    "Exactly-once tool execution, interaction-response/interruption operations, report construction and objective verification."
+  ]
+}

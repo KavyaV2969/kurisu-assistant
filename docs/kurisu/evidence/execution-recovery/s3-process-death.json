@@ -1,0 +1,339 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "S3: edit:ask, MOCK:WRITE, while the permission request is pending force-stop only the verified isolated service process (PID matched to 3084 listener and `serve --service` command line); the launcher-started desktop respawned the service; observe without prompting",
+  "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+  "promptID": "msg_m1_kqh8nmm0",
+  "permissionRequestID": "per_14e256b950011R9ETF97c55Q1R",
+  "beforeKill": {
+    "at": "2026-10-18T08:33:57.669Z",
+    "outcome": null,
+    "timeIdle": null,
+    "activeInThisProcess": true,
+    "pendingPermissions": [
+      {
+        "id": "per_14e256b950011R9ETF97c55Q1R",
+        "action": "edit",
+        "resources": [
+          "s3-death.txt"
+        ]
+      }
+    ],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s3-death.txt",
+      "exists": false
+    },
+    "messages": [
+      {
+        "id": "msg_m1_kqh8nmm0",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s3-death.txt"
+      },
+      {
+        "id": "msg_14e256b400013A9FY8lEGNWLy2",
+        "type": "assistant",
+        "tools": [
+          {
+            "id": "call_1792312437601",
+            "name": "write",
+            "status": "running"
+          }
+        ]
+      }
+    ]
+  },
+  "killedServicePid": 9348,
+  "killedAt": "2026-10-18T08:34:07.260Z",
+  "respawn": {
+    "pid": 34748,
+    "parent": "electron.exe started by the isolated launcher",
+    "processCreated": "2026-10-18T08:34:12.322Z",
+    "desktopLog": [
+      "08:34:07.288 starting v2 background service",
+      "08:34:12.314 v2 CLI background service starting { reason: 'missing' }",
+      "08:34:13.888 v2 CLI background service ready"
+    ]
+  },
+  "claim": {
+    "prerestart": null,
+    "stopped": null,
+    "restart1": null,
+    "prekill": {
+      "id": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "title": "M1 S3 process death",
+      "time_suspended": 1792312437525,
+      "resume_attempts": 0,
+      "idle_outcome": null,
+      "time_idle": null
+    },
+    "postdeath": {
+      "id": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "title": "M1 S3 process death",
+      "time_suspended": null,
+      "resume_attempts": 0,
+      "idle_outcome": "succeeded",
+      "time_idle": 1792312454890
+    }
+  },
+  "watcherTimeline": [
+    {
+      "at": "2026-10-18T08:33:42.012Z",
+      "servicePid": 9348,
+      "id": "evt_14e252e78001ECd1rTXbmJt2ZG",
+      "type": "server.connected"
+    },
+    {
+      "at": "2026-10-18T08:33:57.519Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b06001umRdnuUNMYC8af",
+      "type": "session.created",
+      "seq": 0,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi"
+    },
+    {
+      "at": "2026-10-18T08:33:57.602Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b10001We63Sx6dno2w0h",
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "item": {
+        "type": "user",
+        "delivery": "steer"
+      },
+      "inboxID": "msg_m1_kqh8nmm0"
+    },
+    {
+      "at": "2026-10-18T08:33:57.603Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b14001oMTSRxMUR72Pv3",
+      "type": "session.execution.started",
+      "seq": 2,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi"
+    },
+    {
+      "at": "2026-10-18T08:33:57.604Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b27001TAzDrIjeF1Fv15",
+      "type": "session.instructions.updated",
+      "seq": 3,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi"
+    },
+    {
+      "at": "2026-10-18T08:33:57.604Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b2e001quznhtbC5iMs9M",
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "inboxID": "msg_m1_kqh8nmm0"
+    },
+    {
+      "at": "2026-10-18T08:33:57.653Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b72001yFtXb2pYLTKAOt",
+      "type": "session.step.started",
+      "seq": 5,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:33:57.653Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b79001kTTjCvjx13oEws",
+      "type": "session.tool.input.started",
+      "seq": 6,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "name": "write",
+      "toolCallID": "call_1792312437601",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:33:57.654Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b82001eRxjz9ZBHsnVw6",
+      "type": "session.tool.input.ended",
+      "seq": 7,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "toolCallID": "call_1792312437601",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:33:57.655Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b880012CokZOmDRF3yFx",
+      "type": "session.tool.called",
+      "seq": 8,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "toolCallID": "call_1792312437601",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:33:57.656Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b8c001v5Us6hJd02dP9o",
+      "type": "session.step.streamed",
+      "seq": 9,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:33:57.656Z",
+      "servicePid": 9348,
+      "id": "evt_14e256b95002H53UG0gSFncZWz",
+      "type": "permission.asked",
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "requestID": "per_14e256b950011R9ETF97c55Q1R"
+    },
+    {
+      "at": "2026-10-18T08:34:07.279Z",
+      "type": "watch.stream-error",
+      "servicePid": 9348,
+      "error": "Transport: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+    },
+    {
+      "at": "2026-10-18T08:34:13.918Z",
+      "servicePid": 34748,
+      "id": "evt_14e25ab1d001Np4scip8y56hmp",
+      "type": "server.connected"
+    },
+    {
+      "at": "2026-10-18T08:34:14.866Z",
+      "servicePid": 34748,
+      "id": "evt_14e25ae90001DXSujkOMet6DoX",
+      "type": "session.tool.failed",
+      "seq": 12,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "error": {
+        "type": "aborted",
+        "message": "Tool execution interrupted: write"
+      },
+      "toolCallID": "call_1792312437601",
+      "assistantMessageID": "msg_14e256b400013A9FY8lEGNWLy2"
+    },
+    {
+      "at": "2026-10-18T08:34:14.903Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aeda001low3Nj0FzxqbvT",
+      "type": "session.step.started",
+      "seq": 13,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e25aeb80016gvfDI3eyQuS2l"
+    },
+    {
+      "at": "2026-10-18T08:34:14.903Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aede001gz54FL4oxTYvRv",
+      "type": "session.text.started",
+      "seq": 14,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e25aeb80016gvfDI3eyQuS2l"
+    },
+    {
+      "at": "2026-10-18T08:34:14.903Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aee2002XE5ngcNpuHEFwm",
+      "type": "session.text.ended",
+      "seq": 15,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e25aeb80016gvfDI3eyQuS2l"
+    },
+    {
+      "at": "2026-10-18T08:34:14.904Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aee5001Ixfs6NYnUuIqqk",
+      "type": "session.step.streamed",
+      "seq": 16,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e25aeb80016gvfDI3eyQuS2l"
+    },
+    {
+      "at": "2026-10-18T08:34:14.904Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aee7001bXj3tzaL6x1SO4",
+      "type": "session.step.ended",
+      "seq": 17,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+      "assistantMessageID": "msg_14e25aeb80016gvfDI3eyQuS2l"
+    },
+    {
+      "at": "2026-10-18T08:34:14.905Z",
+      "servicePid": 34748,
+      "id": "evt_14e25aeea001F8uKBJsNqXK0MV",
+      "type": "session.execution.succeeded",
+      "seq": 18,
+      "sessionID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi"
+    },
+    {
+      "at": "2026-10-18T08:35:41.384Z",
+      "type": "watch.stream-error",
+      "servicePid": 34748,
+      "error": "Transport: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+    }
+  ],
+  "afterRestart": {
+    "durableLogAfterWatermark": [
+      {
+        "type": "log.synced",
+        "aggregateID": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+        "seq": 18
+      }
+    ],
+    "at": "2026-10-18T08:35:00.054Z",
+    "outcome": "succeeded",
+    "timeIdle": 1792312454890,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "file": {
+      "path": "<profile>\\workspace\\s3-death.txt",
+      "exists": false
+    },
+    "messages": [
+      {
+        "id": "msg_m1_kqh8nmm0",
+        "type": "user",
+        "text": "MOCK:WRITE <profile>\\workspace\\s3-death.txt"
+      },
+      {
+        "id": "msg_14e256b400013A9FY8lEGNWLy2",
+        "type": "assistant",
+        "tools": [
+          {
+            "id": "call_1792312437601",
+            "name": "write",
+            "status": "error",
+            "error": {
+              "type": "aborted",
+              "message": "Tool execution interrupted: write"
+            }
+          }
+        ]
+      },
+      {
+        "id": "msg_14e25aafa0010kgJgd8yoktnxQ",
+        "type": "synthetic",
+        "text": "The server restarted while you were working. Continue from where you left off without repeating comp",
+        "description": "Continuing after restart",
+        "metadata": {
+          "notice": "restart"
+        }
+      },
+      {
+        "id": "msg_14e25aeb80016gvfDI3eyQuS2l",
+        "type": "assistant",
+        "text": "Mock reply. Offered tools: edit, glob, grep, question, read,"
+      },
+      {
+        "id": "msg_14e25aeea001F8uKBJsNqXK0MV",
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ]
+  }
+}

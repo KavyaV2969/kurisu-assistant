@@ -1,0 +1,751 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "S1: edit:ask, MOCK:WRITE, reject the exact permission request (no feedback message), wait for native settlement, restart with the same profile (launcher process-tree stop, then relaunch), observe without prompting",
+  "primary": {
+    "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+    "promptID": "msg_m1_9ffs4ya8",
+    "admitted": {
+      "id": "msg_m1_9ffs4ya8",
+      "type": "user",
+      "delivery": "steer",
+      "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW"
+    },
+    "permissionRequestID": "per_14e222fcf001EHH1cUd8sGaLDh",
+    "permissionGet": {
+      "id": "per_14e222fcf001EHH1cUd8sGaLDh",
+      "action": "edit",
+      "source": {
+        "type": "tool",
+        "messageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "id": "call_1792312225701"
+      }
+    },
+    "pendingBeforeReply": [
+      {
+        "id": "per_14e222fcf001EHH1cUd8sGaLDh",
+        "action": "edit",
+        "resources": [
+          "s1-denied.txt"
+        ]
+      }
+    ],
+    "replyResponse": "204 No Content",
+    "terminalEvent": {
+      "id": "evt_14e22301c001UlQYJnfRrTlF95",
+      "type": "session.execution.interrupted",
+      "seq": 12,
+      "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+      "reason": "shutdown"
+    },
+    "publicEventsBeforeRestart": [
+      {
+        "id": "evt_14e222f610017OKRb3fZlaqEQq",
+        "type": "server.connected"
+      },
+      {
+        "id": "evt_14e222f68001CiC89tPROKmtAK",
+        "type": "session.created",
+        "seq": 0,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "created": {
+          "permissions": [
+            {
+              "action": "edit",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ],
+          "location": "<profile>\\workspace"
+        }
+      },
+      {
+        "id": "evt_14e222f6c001XtZn0AOqyPVCvk",
+        "type": "session.inbox.enqueued",
+        "seq": 1,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "inboxID": "msg_m1_9ffs4ya8",
+        "item": {
+          "type": "user",
+          "delivery": "steer",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1-denied.txt"
+        }
+      },
+      {
+        "id": "evt_14e222f6e001hyDpXml9gXSak9",
+        "type": "session.execution.started",
+        "seq": 2,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW"
+      },
+      {
+        "id": "evt_14e222f78001o8om4vCAk303iD",
+        "type": "session.inbox.delivered",
+        "seq": 4,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "inboxID": "msg_m1_9ffs4ya8"
+      },
+      {
+        "id": "evt_14e222fa9001N3lqQgkAJZnrpn",
+        "type": "session.step.started",
+        "seq": 5,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "agent": "build"
+      },
+      {
+        "id": "evt_14e222faf001a5wnk68H6uR5uA",
+        "type": "session.tool.input.started",
+        "seq": 6,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "toolCallID": "call_1792312225701",
+        "name": "write"
+      },
+      {
+        "id": "evt_14e222fb70010KNECA2aDVJ6ml",
+        "type": "session.tool.input.ended",
+        "seq": 7,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "toolCallID": "call_1792312225701"
+      },
+      {
+        "id": "evt_14e222fbc001nfTEoJg9smFdQC",
+        "type": "session.tool.called",
+        "seq": 8,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "toolCallID": "call_1792312225701",
+        "input": {
+          "path": "<profile>\\workspace\\s1-denied.txt",
+          "content": "kurisu mock write\n"
+        }
+      },
+      {
+        "id": "evt_14e222fc2001Ed1A79qAtOoO9W",
+        "type": "session.step.streamed",
+        "seq": 9,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh"
+      },
+      {
+        "id": "evt_14e222fcf00290p1JkY4J4nc6J",
+        "type": "permission.asked",
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "action": "edit",
+        "resources": [
+          "s1-denied.txt"
+        ],
+        "requestID": "per_14e222fcf001EHH1cUd8sGaLDh"
+      },
+      {
+        "id": "evt_14e22300c0012aCmj5ICvRzwlX",
+        "type": "permission.replied",
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "requestID": "per_14e222fcf001EHH1cUd8sGaLDh",
+        "reply": "reject"
+      },
+      {
+        "id": "evt_14e22300e001oSX0QenHGYBb2Z",
+        "type": "session.tool.failed",
+        "seq": 10,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "toolCallID": "call_1792312225701",
+        "error": {
+          "type": "aborted",
+          "message": "The user declined this tool call"
+        }
+      },
+      {
+        "id": "evt_14e223012001vyJ32docWABSj0",
+        "type": "session.step.failed",
+        "seq": 11,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "assistantMessageID": "msg_14e222f82001ffbcuz4MEPUFrh",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        }
+      },
+      {
+        "id": "evt_14e22301c001UlQYJnfRrTlF95",
+        "type": "session.execution.interrupted",
+        "seq": 12,
+        "sessionID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "reason": "shutdown"
+      }
+    ],
+    "durableLogBeforeRestart": [
+      {
+        "type": "log.synced",
+        "aggregateID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "seq": 12
+      }
+    ],
+    "afterSettlement": {
+      "at": "2026-10-18T08:30:27.344Z",
+      "outcome": null,
+      "timeIdle": null,
+      "activeInThisProcess": false,
+      "pendingPermissions": [],
+      "pendingForms": [],
+      "inbox": [],
+      "file": {
+        "path": "<profile>\\workspace\\s1-denied.txt",
+        "exists": false
+      },
+      "messages": [
+        {
+          "id": "msg_m1_9ffs4ya8",
+          "type": "user",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1-denied.txt"
+        },
+        {
+          "id": "msg_14e222f82001ffbcuz4MEPUFrh",
+          "type": "assistant",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          },
+          "tools": [
+            {
+              "id": "call_1792312225701",
+              "name": "write",
+              "status": "error",
+              "error": {
+                "type": "aborted",
+                "message": "The user declined this tool call"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "claim": {
+      "prerestart": {
+        "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "title": "M1 S1 denied",
+        "time_suspended": 1792312225647,
+        "resume_attempts": 0,
+        "idle_outcome": null,
+        "time_idle": null
+      },
+      "stopped": {
+        "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "title": "M1 S1 denied",
+        "time_suspended": 1792312225647,
+        "resume_attempts": 0,
+        "idle_outcome": null,
+        "time_idle": null
+      },
+      "restart1": {
+        "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "title": "M1 S1 denied",
+        "time_suspended": null,
+        "resume_attempts": 0,
+        "idle_outcome": "succeeded",
+        "time_idle": 1792312319690
+      },
+      "prekill": {
+        "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "title": "M1 S1 denied",
+        "time_suspended": null,
+        "resume_attempts": 0,
+        "idle_outcome": "succeeded",
+        "time_idle": 1792312319690
+      },
+      "postdeath": {
+        "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+        "title": "M1 S1 denied",
+        "time_suspended": null,
+        "resume_attempts": 0,
+        "idle_outcome": "succeeded",
+        "time_idle": 1792312319690
+      }
+    },
+    "afterRestart": {
+      "durableLogAfterWatermark": [
+        {
+          "type": "log.synced",
+          "aggregateID": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "seq": 20
+        }
+      ],
+      "at": "2026-10-18T08:32:17.805Z",
+      "outcome": "succeeded",
+      "timeIdle": 1792312319690,
+      "activeInThisProcess": false,
+      "pendingPermissions": [],
+      "pendingForms": [],
+      "inbox": [],
+      "file": {
+        "path": "<profile>\\workspace\\s1-denied.txt",
+        "exists": false
+      },
+      "messages": [
+        {
+          "id": "msg_m1_9ffs4ya8",
+          "type": "user",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1-denied.txt"
+        },
+        {
+          "id": "msg_14e222f82001ffbcuz4MEPUFrh",
+          "type": "assistant",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          },
+          "tools": [
+            {
+              "id": "call_1792312225701",
+              "name": "write",
+              "status": "error",
+              "error": {
+                "type": "aborted",
+                "message": "The user declined this tool call"
+              }
+            }
+          ]
+        },
+        {
+          "id": "msg_14e239a230014tFpe6xkn1mVxh",
+          "type": "synthetic",
+          "text": "The server restarted while you were working. Continue from where you left off without repeating comp",
+          "description": "Continuing after restart",
+          "metadata": {
+            "notice": "restart"
+          }
+        },
+        {
+          "id": "msg_14e239e65001D6PbLpbVknN3rQ",
+          "type": "assistant",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read,"
+        },
+        {
+          "id": "msg_14e239eca001aLhBh15Vhh0bgH",
+          "type": "idle",
+          "outcome": "succeeded"
+        }
+      ]
+    },
+    "afterSecondRestart": {
+      "at": "2026-10-18T08:34:59.954Z",
+      "outcome": "succeeded",
+      "timeIdle": 1792312319690,
+      "activeInThisProcess": false,
+      "pendingPermissions": [],
+      "pendingForms": [],
+      "inbox": [],
+      "file": {
+        "path": "<profile>\\workspace\\s1-denied.txt",
+        "exists": false
+      },
+      "messages": [
+        {
+          "id": "msg_m1_9ffs4ya8",
+          "type": "user",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1-denied.txt"
+        },
+        {
+          "id": "msg_14e222f82001ffbcuz4MEPUFrh",
+          "type": "assistant",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          },
+          "tools": [
+            {
+              "id": "call_1792312225701",
+              "name": "write",
+              "status": "error",
+              "error": {
+                "type": "aborted",
+                "message": "The user declined this tool call"
+              }
+            }
+          ]
+        },
+        {
+          "id": "msg_14e239a230014tFpe6xkn1mVxh",
+          "type": "synthetic",
+          "text": "The server restarted while you were working. Continue from where you left off without repeating comp",
+          "description": "Continuing after restart",
+          "metadata": {
+            "notice": "restart"
+          }
+        },
+        {
+          "id": "msg_14e239e65001D6PbLpbVknN3rQ",
+          "type": "assistant",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read,"
+        },
+        {
+          "id": "msg_14e239eca001aLhBh15Vhh0bgH",
+          "type": "idle",
+          "outcome": "succeeded"
+        }
+      ]
+    }
+  },
+  "repeat": {
+    "note": "S1b repeats the denial; its resumption after the process-death restart was captured by a reconnecting public-event watcher",
+    "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+    "promptID": "msg_m1_qcofods1",
+    "permissionRequestID": "per_14e2564da001Kl5sCjyOGKcc3q",
+    "terminalEvent": {
+      "id": "evt_14e2564fc0014PWg2YhkIWEZNh",
+      "type": "session.execution.interrupted",
+      "seq": 12,
+      "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+      "reason": "shutdown"
+    },
+    "afterSettlement": {
+      "at": "2026-10-18T08:33:57.490Z",
+      "outcome": null,
+      "timeIdle": null,
+      "activeInThisProcess": false,
+      "pendingPermissions": [],
+      "pendingForms": [],
+      "inbox": [],
+      "file": {
+        "path": "<profile>\\workspace\\s1b-denied.txt",
+        "exists": false
+      },
+      "messages": [
+        {
+          "id": "msg_m1_qcofods1",
+          "type": "user",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1b-denied.txt"
+        },
+        {
+          "id": "msg_14e2564b1001DxguucpD0yl96J",
+          "type": "assistant",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          },
+          "tools": [
+            {
+              "id": "call_1792312435902",
+              "name": "write",
+              "status": "error",
+              "error": {
+                "type": "aborted",
+                "message": "The user declined this tool call"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "claim": {
+      "prerestart": null,
+      "stopped": null,
+      "restart1": null,
+      "prekill": {
+        "id": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "title": "M1 S1b denied repeat",
+        "time_suspended": 1792312435856,
+        "resume_attempts": 0,
+        "idle_outcome": null,
+        "time_idle": null
+      },
+      "postdeath": {
+        "id": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "title": "M1 S1b denied repeat",
+        "time_suspended": null,
+        "resume_attempts": 0,
+        "idle_outcome": "succeeded",
+        "time_idle": 1792312454901
+      }
+    },
+    "watcherTimeline": [
+      {
+        "at": "2026-10-18T08:33:42.012Z",
+        "servicePid": 9348,
+        "id": "evt_14e252e78001ECd1rTXbmJt2ZG",
+        "type": "server.connected"
+      },
+      {
+        "at": "2026-10-18T08:33:55.843Z",
+        "servicePid": 9348,
+        "id": "evt_14e25647c001m7EJqQ1S7OL0x4",
+        "type": "session.created",
+        "seq": 0,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ"
+      },
+      {
+        "at": "2026-10-18T08:33:55.902Z",
+        "servicePid": 9348,
+        "id": "evt_14e25648a001eGKsAaBMfSXdMJ",
+        "type": "session.inbox.enqueued",
+        "seq": 1,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "item": {
+          "type": "user",
+          "delivery": "steer"
+        },
+        "inboxID": "msg_m1_qcofods1"
+      },
+      {
+        "at": "2026-10-18T08:33:55.903Z",
+        "servicePid": 9348,
+        "id": "evt_14e25648f001VDjIF5FFUC5tM8",
+        "type": "session.execution.started",
+        "seq": 2,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ"
+      },
+      {
+        "at": "2026-10-18T08:33:55.903Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564a1001KJCTaoSxHwapRW",
+        "type": "session.instructions.updated",
+        "seq": 3,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ"
+      },
+      {
+        "at": "2026-10-18T08:33:55.903Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564a7001joUhMELm9FtB8t",
+        "type": "session.inbox.delivered",
+        "seq": 4,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "inboxID": "msg_m1_qcofods1"
+      },
+      {
+        "at": "2026-10-18T08:33:55.922Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564c20010HvJArVLCAPVCD",
+        "type": "session.step.started",
+        "seq": 5,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.923Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564c4001HabHsyCfygO1NW",
+        "type": "session.tool.input.started",
+        "seq": 6,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "name": "write",
+        "toolCallID": "call_1792312435902",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.923Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564c8001hQNG2cDwAtvfrz",
+        "type": "session.tool.input.ended",
+        "seq": 7,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "toolCallID": "call_1792312435902",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.924Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564ca001Jtu5R3cOxq6MFA",
+        "type": "session.tool.called",
+        "seq": 8,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "toolCallID": "call_1792312435902",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.924Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564cc001JXUFrcPQ1SmdgR",
+        "type": "session.step.streamed",
+        "seq": 9,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.932Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564da002Mr6toth1YOvlTW",
+        "type": "permission.asked",
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "requestID": "per_14e2564da001Kl5sCjyOGKcc3q"
+      },
+      {
+        "at": "2026-10-18T08:33:55.972Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564e2001uCTm52UJVDpqng",
+        "type": "permission.replied",
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "requestID": "per_14e2564da001Kl5sCjyOGKcc3q",
+        "reply": "reject"
+      },
+      {
+        "at": "2026-10-18T08:33:55.973Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564e60010IjLwHdQZypfRi",
+        "type": "session.tool.failed",
+        "seq": 10,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "error": {
+          "type": "aborted",
+          "message": "The user declined this tool call"
+        },
+        "toolCallID": "call_1792312435902",
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.974Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564f1001J4LMwajVHBKAXt",
+        "type": "session.step.failed",
+        "seq": 11,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "error": {
+          "type": "aborted",
+          "message": "Step interrupted"
+        },
+        "assistantMessageID": "msg_14e2564b1001DxguucpD0yl96J"
+      },
+      {
+        "at": "2026-10-18T08:33:55.975Z",
+        "servicePid": 9348,
+        "id": "evt_14e2564fc0014PWg2YhkIWEZNh",
+        "type": "session.execution.interrupted",
+        "seq": 12,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "reason": "shutdown"
+      },
+      {
+        "at": "2026-10-18T08:34:07.279Z",
+        "type": "watch.stream-error",
+        "servicePid": 9348,
+        "error": "Transport: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+      },
+      {
+        "at": "2026-10-18T08:34:13.918Z",
+        "servicePid": 34748,
+        "id": "evt_14e25ab1d001Np4scip8y56hmp",
+        "type": "server.connected"
+      },
+      {
+        "at": "2026-10-18T08:34:14.905Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aeed001XmHq3ESKAuz7wG",
+        "type": "session.step.started",
+        "seq": 15,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e25aea3001w7Ko7OLLfnkrCT"
+      },
+      {
+        "at": "2026-10-18T08:34:14.906Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aeee001Cd87gAZQ4yKei9",
+        "type": "session.text.started",
+        "seq": 16,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e25aea3001w7Ko7OLLfnkrCT"
+      },
+      {
+        "at": "2026-10-18T08:34:14.906Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aef0002vkn1JH4bvOf5g8",
+        "type": "session.text.ended",
+        "seq": 17,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e25aea3001w7Ko7OLLfnkrCT"
+      },
+      {
+        "at": "2026-10-18T08:34:14.906Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aef2001nzsY1nODYTe3n2",
+        "type": "session.step.streamed",
+        "seq": 18,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e25aea3001w7Ko7OLLfnkrCT"
+      },
+      {
+        "at": "2026-10-18T08:34:14.907Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aef3001Bm6AcWTzqbRGK1",
+        "type": "session.step.ended",
+        "seq": 19,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+        "assistantMessageID": "msg_14e25aea3001w7Ko7OLLfnkrCT"
+      },
+      {
+        "at": "2026-10-18T08:34:14.907Z",
+        "servicePid": 34748,
+        "id": "evt_14e25aef5001owA7uU7AxvgPHM",
+        "type": "session.execution.succeeded",
+        "seq": 20,
+        "sessionID": "ses_eb1da9b87ffeq3w987RHkgdXzJ"
+      },
+      {
+        "at": "2026-10-18T08:35:41.384Z",
+        "type": "watch.stream-error",
+        "servicePid": 34748,
+        "error": "Transport: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+      }
+    ],
+    "afterRestart": {
+      "at": "2026-10-18T08:34:59.993Z",
+      "outcome": "succeeded",
+      "timeIdle": 1792312454901,
+      "activeInThisProcess": false,
+      "pendingPermissions": [],
+      "pendingForms": [],
+      "inbox": [],
+      "file": {
+        "path": "<profile>\\workspace\\s1b-denied.txt",
+        "exists": false
+      },
+      "messages": [
+        {
+          "id": "msg_m1_qcofods1",
+          "type": "user",
+          "text": "MOCK:WRITE <profile>\\workspace\\s1b-denied.txt"
+        },
+        {
+          "id": "msg_14e2564b1001DxguucpD0yl96J",
+          "type": "assistant",
+          "error": {
+            "type": "aborted",
+            "message": "Step interrupted"
+          },
+          "tools": [
+            {
+              "id": "call_1792312435902",
+              "name": "write",
+              "status": "error",
+              "error": {
+                "type": "aborted",
+                "message": "The user declined this tool call"
+              }
+            }
+          ]
+        },
+        {
+          "id": "msg_14e25aaf2001xJbCi7fUMbU22A",
+          "type": "synthetic",
+          "text": "The server restarted while you were working. Continue from where you left off without repeating comp",
+          "description": "Continuing after restart",
+          "metadata": {
+            "notice": "restart"
+          }
+        },
+        {
+          "id": "msg_14e25aea3001w7Ko7OLLfnkrCT",
+          "type": "assistant",
+          "text": "Mock reply. Offered tools: edit, glob, grep, question, read,"
+        },
+        {
+          "id": "msg_14e25aef5001owA7uU7AxvgPHM",
+          "type": "idle",
+          "outcome": "succeeded"
+        }
+      ]
+    }
+  }
+}

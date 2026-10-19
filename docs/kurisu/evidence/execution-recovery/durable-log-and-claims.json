@@ -1,0 +1,387 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "durableLog": {
+    "rawResponse": "GET /api/experimental/session/<S1>/log after restart -> 200 text/event-stream, one frame: {\"type\":\"log.synced\",\"aggregateID\":\"<S1>\",\"seq\":20}",
+    "eventTableReadOnly": [
+      "[ \"event_sequence\", \"event\" ]",
+      "event_sequence {\"n\":7}",
+      "event {\"n\":0}",
+      "[{\"aggregate_id\":\"ses_eb1ddd099ffe4JLPR0RC7qOsJW\",\"seq\":20,\"owner_id\":null}]"
+    ],
+    "note": "event_sequence advances but the event table is empty: the managed CLI service does not enable Bus persist"
+  },
+  "publicStream": {
+    "eventTypesSeen": [
+      "permission.asked",
+      "permission.replied",
+      "server.connected",
+      "session.created",
+      "session.execution.interrupted",
+      "session.execution.started",
+      "session.execution.succeeded",
+      "session.inbox.delivered",
+      "session.inbox.enqueued",
+      "session.instructions.updated",
+      "session.step.ended",
+      "session.step.failed",
+      "session.step.started",
+      "session.step.streamed",
+      "session.text.delta",
+      "session.text.ended",
+      "session.text.started",
+      "session.tool.called",
+      "session.tool.failed",
+      "session.tool.input.ended",
+      "session.tool.input.started",
+      "session.tool.success",
+      "session.usage.updated"
+    ],
+    "sessionStatusOrIdleEventsSeen": 0
+  },
+  "claimsReadOnly": {
+    "prerestart": {
+      "at": "2026-10-18T08:31:17.292Z",
+      "rows": [
+        {
+          "id": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312219660
+        },
+        {
+          "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "title": "M1 S1 denied",
+          "time_suspended": 1792312225647,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        },
+        {
+          "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+          "title": "M1 S2 interrupt",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312227474
+        },
+        {
+          "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+          "title": "M1 S4 completed",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312229229
+        },
+        {
+          "id": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+          "title": "M1 S5 idle",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312230849
+        },
+        {
+          "id": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+          "title": "M1 ID a",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312236026
+        },
+        {
+          "id": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+          "title": "M1 ID b",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        }
+      ]
+    },
+    "stopped": {
+      "at": "2026-10-18T08:31:44.619Z",
+      "rows": [
+        {
+          "id": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312219660
+        },
+        {
+          "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "title": "M1 S1 denied",
+          "time_suspended": 1792312225647,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        },
+        {
+          "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+          "title": "M1 S2 interrupt",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312227474
+        },
+        {
+          "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+          "title": "M1 S4 completed",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312229229
+        },
+        {
+          "id": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+          "title": "M1 S5 idle",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312230849
+        },
+        {
+          "id": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+          "title": "M1 ID a",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312236026
+        },
+        {
+          "id": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+          "title": "M1 ID b",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        }
+      ]
+    },
+    "restart1": {
+      "at": "2026-10-18T08:32:18.180Z",
+      "rows": [
+        {
+          "id": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312219660
+        },
+        {
+          "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312319690
+        },
+        {
+          "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+          "title": "M1 S2 interrupt",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312227474
+        },
+        {
+          "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+          "title": "M1 S4 completed",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312229229
+        },
+        {
+          "id": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+          "title": "M1 S5 idle",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312230849
+        },
+        {
+          "id": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+          "title": "M1 ID a",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312236026
+        },
+        {
+          "id": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+          "title": "M1 ID b",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        }
+      ]
+    },
+    "prekill": {
+      "at": "2026-10-18T08:33:58.257Z",
+      "rows": [
+        {
+          "id": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312219660
+        },
+        {
+          "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312319690
+        },
+        {
+          "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+          "title": "M1 S2 interrupt",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312227474
+        },
+        {
+          "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+          "title": "M1 S4 completed",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312229229
+        },
+        {
+          "id": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+          "title": "M1 S5 idle",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312230849
+        },
+        {
+          "id": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+          "title": "M1 ID a",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312236026
+        },
+        {
+          "id": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+          "title": "M1 ID b",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        },
+        {
+          "id": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+          "title": "M1 S1b denied repeat",
+          "time_suspended": 1792312435856,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        },
+        {
+          "id": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+          "title": "M1 S3 process death",
+          "time_suspended": 1792312437525,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        }
+      ]
+    },
+    "postdeath": {
+      "at": "2026-10-18T08:35:00.511Z",
+      "rows": [
+        {
+          "id": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312219660
+        },
+        {
+          "id": "ses_eb1ddd099ffe4JLPR0RC7qOsJW",
+          "title": "M1 S1 denied",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312319690
+        },
+        {
+          "id": "ses_eb1ddc9d8ffeSlaoaE5QdMKSG6",
+          "title": "M1 S2 interrupt",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "interrupted",
+          "time_idle": 1792312227474
+        },
+        {
+          "id": "ses_eb1ddc371ffeEOfHIBd2JpCAet",
+          "title": "M1 S4 completed",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312229229
+        },
+        {
+          "id": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+          "title": "M1 S5 idle",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312230849
+        },
+        {
+          "id": "ses_eb1ddae5bffe6bfBiMa8AS7TrL",
+          "title": "M1 ID a",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312236026
+        },
+        {
+          "id": "ses_eb1ddae43ffelW4TNrFAe6rlrV",
+          "title": "M1 ID b",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": null,
+          "time_idle": null
+        },
+        {
+          "id": "ses_eb1da9b87ffeq3w987RHkgdXzJ",
+          "title": "M1 S1b denied repeat",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312454901
+        },
+        {
+          "id": "ses_eb1da9504ffe6IQJQ2xk1n4JKi",
+          "title": "M1 S3 process death",
+          "time_suspended": null,
+          "resume_attempts": 0,
+          "idle_outcome": "succeeded",
+          "time_idle": 1792312454890
+        }
+      ]
+    }
+  },
+  "excluded": {
+    "sessionID": "ses_eb1de6137ffeRhXThfQ1a9jpSY",
+    "reason": "first harness attempt aborted on a client-method typo while its permission request was pending; ended with session.interrupt (user) before phase 1 ran, so it holds no claim"
+  }
+}

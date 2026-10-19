@@ -1,0 +1,51 @@
+import type { Accessor } from "solid-js"
+import { createKeyed, type IpcClient, type Live } from "../sdk"
+import type { ExecutionSnapshot, Kurisu, Observation } from "./contract"
+
+// Bridge acceptance harness, loaded only in development builds (renderer.tsx imports it behind `import.meta.env.DEV`).
+// It is not a product interface: it exposes this window's production Ipc client to a test driver (the isolated smoke
+// reaches it through the dev build's remote debugging port), so submission, interruption and reports cross the same
+// renderer → main path A's interface will use. It decides nothing and renders nothing.
+
+/** Events kept for the driver to read, newest last. */
+const EVENTS = 512
+
+type Client = IpcClient<typeof Kurisu.spec>
+
+type Received =
+  | { readonly at: number; readonly name: "executionChanged"; readonly data: ExecutionSnapshot }
+  | { readonly at: number; readonly name: "observation"; readonly data: Observation }
+
+/** Publishes `window.kurisuHarness` while the Ipc is active, and withdraws it with the extension. */
+export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
+  const received: Received[] = []
+
+  const keep = (event: Received) => {
+    received.push(event)
+
+    if (received.length > EVENTS) received.splice(0, received.length - EVENTS)
+  }
+
+  createKeyed(kurisu, (client) => {
+    client.on("executionChanged", (data) => keep({ at: Date.now(), name: "executionChanged", data }))
+    client.on("observation", (data) => keep({ at: Date.now(), name: "observation", data }))
+
+    Object.assign(window, {
+      kurisuHarness: {
+        submit: client.submit,
+        interrupt: client.interrupt,
+        getReport: client.getReport,
+        getExecution: client.getExecution,
+        listRuns: client.listRuns,
+        reconcile: client.reconcile,
+        getActivity: client.getActivity,
+        mode: client.mode,
+        setMode: client.setMode,
+        /** Received events since `after` (epoch milliseconds). */
+        events: (after = 0) => received.filter((item) => item.at > after),
+      },
+    })
+  })
+
+  signal.addEventListener("abort", () => Object.assign(window, { kurisuHarness: undefined }), { once: true })
+}

@@ -1,5 +1,7 @@
+import type { IpcProvider } from "../sdk"
 import type { MainSetup } from "../sdk/main"
 import { Kurisu } from "./contract"
+import { createExecution } from "./execution/execution"
 import type definition from "./index"
 
 /**
@@ -8,11 +10,38 @@ import type definition from "./index"
  */
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
+  // Set once the Ipc is provided below; execution emits only after setup, from stream and refresh work.
+  let provider: IpcProvider<typeof Kurisu.spec> | undefined
 
-  ctx.provide(Kurisu, {
+  const execution = createExecution({
+    store: ctx.stores.executionReferences,
+    endpoints: ctx.serverEndpoints,
+    mode: () => mode.value,
+    signal: ctx.scope.signal,
+    log: ctx.log,
+    emit: {
+      snapshot: (snapshot) => provider?.emit("executionChanged", snapshot),
+      observation: (observation) => provider?.emit("observation", observation),
+    },
+  })
+
+  provider = ctx.provide(Kurisu, {
+    // Returns once the submission is durable; its preparation and dispatch continue here whatever the window does.
+    submit: (request) => execution.submit(request),
+    interrupt: (request) => execution.interrupt(request),
+    getReport: (request) => execution.getReport(request),
     mode: () => mode.value,
     setMode: (next) => mode.set(next),
+    // A closed window stops only its own wait; every operation below is read-only toward OpenCode.
+    inspectServer: (request, caller) => execution.inspect(request.server, caller.signal),
+    listRuns: (request) => execution.listRuns(request.cursor),
+    getExecution: (request) => execution.getExecution(request.run),
+    reconcile: (request) => execution.reconcile(request.run),
+    getActivity: (request) => execution.getActivity(request.run, request.session, request.cursor),
   })
+
+  // Read-only validation of saved associations, then observation of the verified ones.
+  void execution.restore().catch(() => ctx.log.write("error", "kurisu execution restore failed", {}))
 }
 
 export default setup

@@ -1,0 +1,226 @@
+{
+  "date": "2026-10-19",
+  "testedBaseCommit": "39cdec6a67",
+  "testedSourceSha256": "11499ea7b06d2858f1524bbf5192b8b0b5e9db7be42eef252418335df939baf6",
+  "sourceFilesInHashOrder": [
+    "native.ts",
+    "observer.ts",
+    "execution.ts",
+    "execution.test.ts"
+  ],
+  "classification": "Execution-module live smoke through the isolated desktop renderer and production IPC harness; not A/B product acceptance.",
+  "environment": "Fresh disposable <profile>, launched and fully restarted only through bun run kurisu:dev --mock; scripted kurisu-mock/scripted model; private service :3084, debugging :9333 and mock :4010.",
+  "policy": "Accept only extra browser/*/allow rules, preserving all requested rules and their order. This permits upstream browser access even after a requested browser deny/ask and accepts a grant left by a crash. The public rule has no writer provenance.",
+  "identity": {
+    "task": "ktk_b2d12502-8232-41c0-8854-959fed983e70",
+    "run": "krn_6ab678ab-5a79-49ad-a1e4-2cfb917a7c0f",
+    "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+    "server": "sidecar"
+  },
+  "nativeView": {
+    "method": "Opened the exact session from the native Recent sessions list. The repeat approval used Playwright dispatchEvent(click) on the visible native Allow once button, invoking its own handler; no permission reply API was called by the test driver.",
+    "preparationBeforeClick": "ready",
+    "requestedPermissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "ask"
+      }
+    ],
+    "observedPermissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "ask"
+      },
+      {
+        "action": "browser",
+        "resource": "*",
+        "effect": "allow"
+      }
+    ],
+    "divergence": [],
+    "permission": [
+      {
+        "request": "per_1522849ad00182gGEmiz2Cx6Qa",
+        "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+        "action": "edit",
+        "resources": [
+          "approved-again.txt"
+        ]
+      }
+    ],
+    "resolved": [
+      {
+        "request": "per_1522610a7001MvsSFesgSUM1BA",
+        "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+        "disposition": "allowed-once",
+        "source": "event"
+      },
+      {
+        "request": "per_1522849ad00182gGEmiz2Cx6Qa",
+        "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+        "disposition": "allowed-once",
+        "source": "event"
+      }
+    ]
+  },
+  "submissions": [
+    {
+      "submission": "ksb_bc20b268-2a8c-45b0-936d-14c771af49f2",
+      "prompt": "msg_152260d80001crtD9qWJu6EtdB",
+      "run": "krn_6ab678ab-5a79-49ad-a1e4-2cfb917a7c0f",
+      "nativeIdentityConfirmed": true,
+      "report": {
+        "id": "krp_311366ab-4dbd-49c5-b104-07b7d3295ca3",
+        "version": 1,
+        "end": {
+          "reason": {
+            "kind": "completed"
+          },
+          "ref": {
+            "server": "sidecar",
+            "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+            "event": "evt_15226df43001jG9yHBNnnXCd5W",
+            "seq": 21
+          }
+        },
+        "complete": true
+      }
+    },
+    {
+      "submission": "ksb_ef95d7e6-9aee-4771-82f2-12b700e80c61",
+      "prompt": "msg_15228474b001LMY5RaIniykU6O",
+      "run": "krn_6ab678ab-5a79-49ad-a1e4-2cfb917a7c0f",
+      "nativeIdentityConfirmed": true,
+      "report": {
+        "id": "krp_b90bf14d-858e-48bc-8d3f-d04ce926f1f2",
+        "version": 1,
+        "end": {
+          "reason": {
+            "kind": "completed"
+          },
+          "ref": {
+            "server": "sidecar",
+            "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+            "event": "evt_152284841001QZoJFZEbnY4eLO",
+            "seq": 31
+          }
+        },
+        "complete": true
+      }
+    },
+    {
+      "submission": "ksb_90c06ab8-f3e8-4f34-9f28-600fae2483ef",
+      "prompt": "msg_152284900001LUUu1zSijb1qgi",
+      "run": "krn_6ab678ab-5a79-49ad-a1e4-2cfb917a7c0f",
+      "nativeIdentityConfirmed": true,
+      "report": {
+        "id": "krp_46ba8d9c-b342-471f-8fb4-70b15def0ecf",
+        "version": 1,
+        "end": {
+          "reason": {
+            "kind": "completed"
+          },
+          "ref": {
+            "server": "sidecar",
+            "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+            "event": "evt_152284a51001DguHYspcw2OaVq",
+            "seq": 48
+          }
+        },
+        "complete": true
+      }
+    },
+    {
+      "submission": "ksb_9779cf45-711a-43c0-a9f6-ba3e5130ae63",
+      "prompt": "msg_152284b98001oUlBb42TERfLhe",
+      "run": "krn_6ab678ab-5a79-49ad-a1e4-2cfb917a7c0f",
+      "nativeIdentityConfirmed": true,
+      "report": {
+        "id": "krp_6338e6cc-8881-4cfc-8683-edc07cc202e9",
+        "version": 1,
+        "end": {
+          "reason": {
+            "kind": "interrupted",
+            "by": "user"
+          },
+          "ref": {
+            "server": "sidecar",
+            "session": "ses_eadd9f27effeuFjEXXUoMQEkqU",
+            "event": "evt_15228be20001A3y34me0w0b6Qt",
+            "seq": 60
+          }
+        },
+        "complete": true
+      }
+    }
+  ],
+  "stop": {
+    "requestedAfterNativeView": true,
+    "acknowledgement": {
+      "state": "acknowledged",
+      "at": 1792379764259,
+      "interrupted": true
+    },
+    "ending": {
+      "state": "observed",
+      "at": 1792379764262,
+      "end": {
+        "kind": "interrupted",
+        "by": "user"
+      }
+    },
+    "preparation": "ready",
+    "residual": "none-known"
+  },
+  "artifacts": {
+    "allowed": true,
+    "approvedAgain": true,
+    "interrupted": false
+  },
+  "restart": {
+    "fullLauncherRestart": true,
+    "preparation": "ready",
+    "requestedPermissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "ask"
+      }
+    ],
+    "observedPermissions": [
+      {
+        "action": "edit",
+        "resource": "*",
+        "effect": "ask"
+      },
+      {
+        "action": "browser",
+        "resource": "*",
+        "effect": "allow"
+      }
+    ],
+    "submitDuplicate": true,
+    "stopDuplicate": true,
+    "nativeUserCount": 4,
+    "exactPromptIdentityMatch": true,
+    "pendingInbox": 0,
+    "allFourReportsAvailableAtVersion1": true
+  },
+  "driverCorrections": [
+    "The first Playwright click reported a timeout although a native allowed-once event and successful write were observed; approval was explicitly repeated on a different file using the native control.",
+    "Async waitForFunction predicates returned before the desired IPC state. Replaced them with awaited IPC snapshot polling. A premature stop was rejected as not-active without recording an intent; the corrected stop waited for the exact delivered, running submission and was acknowledged."
+  ],
+  "notVerifiedLive": [
+    "Physical mouse input, A's finished interface or B's character runtime",
+    "A real model or remote server",
+    "Everyday service file fingerprints before launch; only isolated resources were targeted",
+    "Historical-block recovery, duplicate grants, unrelated configuration divergence, stale reconciliation and incomplete child inspection are fixture coverage"
+  ],
+  "cleanup": {
+    "isolatedServiceMockAndDebuggingPortsClosed": true,
+    "previouslySampledEverydayOpenCodeProcessesUnchanged": true,
+    "note": "Everyday process identities were sampled during the smoke, not before the initial launch. No pre-launch file fingerprint claim is made. The disposable profile is retained; all processes started by both launcher runs were stopped."
+  }
+}

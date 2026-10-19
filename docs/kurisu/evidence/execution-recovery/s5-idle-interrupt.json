@@ -1,0 +1,136 @@
+{
+  "commit": "dd6be3d4f3b2580256bd8affea46a724127c2cac",
+  "date": "2026-10-18",
+  "service": "isolated source service via `bun run kurisu:dev --mock` (CLI 2.0.0-local), mock model kurisu-mock/scripted",
+  "profile": "fresh disposable profile <profile> (KURISU_DEV_ROOT), outside the repository and real app data",
+  "scenario": "S5: complete a plain prompt, then call session.interrupt on the idle session; compare an unknown session ID",
+  "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+  "interruptResponse": {
+    "interrupted": false
+  },
+  "sessionEventsWithin2sAfterInterrupt": [],
+  "before": {
+    "outcome": "succeeded",
+    "idle": 1792312230849
+  },
+  "after": {
+    "outcome": "succeeded",
+    "idle": 1792312230849,
+    "active": false
+  },
+  "unknownSessionInterrupt": {
+    "error": "SessionNotFoundError",
+    "message": "Session not found: ses_m1_does_not_exist"
+  },
+  "publicEvents": [
+    {
+      "id": "evt_14e222f610017OKRb3fZlaqEQq",
+      "type": "server.connected"
+    },
+    {
+      "id": "evt_14e22436c001J4lQ0lYcXCKr3K",
+      "type": "session.created",
+      "seq": 0,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "created": {
+        "location": "<profile>\\workspace"
+      }
+    },
+    {
+      "id": "evt_14e224375001m7U4m1DAAxSgoG",
+      "type": "session.inbox.enqueued",
+      "seq": 1,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "inboxID": "msg_14e22437400116zKWKypLkaUPh",
+      "item": {
+        "type": "user",
+        "delivery": "steer",
+        "text": "hello idle"
+      }
+    },
+    {
+      "id": "evt_14e224382001AxQGY0nPsf4myK",
+      "type": "session.execution.started",
+      "seq": 2,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn"
+    },
+    {
+      "id": "evt_14e224395001cFFhPCOdgjW572",
+      "type": "session.inbox.delivered",
+      "seq": 4,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "inboxID": "msg_14e22437400116zKWKypLkaUPh"
+    },
+    {
+      "id": "evt_14e2243b1001Qt0Wtyk2YmLDAX",
+      "type": "session.step.started",
+      "seq": 5,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "assistantMessageID": "msg_14e22439d001j0rJLCQaKShIgZ",
+      "agent": "build"
+    },
+    {
+      "id": "evt_14e2243b4001gePhNmVp626hhV",
+      "type": "session.text.started",
+      "seq": 6,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "assistantMessageID": "msg_14e22439d001j0rJLCQaKShIgZ",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e2243b7002EpYug56wQFn2s4",
+      "type": "session.text.ended",
+      "seq": 7,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "assistantMessageID": "msg_14e22439d001j0rJLCQaKShIgZ",
+      "ordinal": 0
+    },
+    {
+      "id": "evt_14e2243ba001BhY55s7kh8F6RD",
+      "type": "session.step.streamed",
+      "seq": 8,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "assistantMessageID": "msg_14e22439d001j0rJLCQaKShIgZ"
+    },
+    {
+      "id": "evt_14e2243bc001dQdmMkuOTgrasp",
+      "type": "session.step.ended",
+      "seq": 9,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn",
+      "assistantMessageID": "msg_14e22439d001j0rJLCQaKShIgZ",
+      "finish": "stop"
+    },
+    {
+      "id": "evt_14e2243c1001Q6YBNv2st3zwyS",
+      "type": "session.execution.succeeded",
+      "seq": 10,
+      "sessionID": "ses_eb1ddbc98ffeYSML53a2NvsbSn"
+    }
+  ],
+  "afterRestart": {
+    "at": "2026-10-18T08:32:17.831Z",
+    "outcome": "succeeded",
+    "timeIdle": 1792312230849,
+    "activeInThisProcess": false,
+    "pendingPermissions": [],
+    "pendingForms": [],
+    "inbox": [],
+    "messages": [
+      {
+        "id": "msg_14e22437400116zKWKypLkaUPh",
+        "type": "user",
+        "text": "hello idle"
+      },
+      {
+        "id": "msg_14e22439d001j0rJLCQaKShIgZ",
+        "type": "assistant",
+        "text": "Mock reply. Offered tools: edit, glob, grep, question, read,"
+      },
+      {
+        "id": "msg_14e2243c1001Q6YBNv2st3zwyS",
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ]
+  }
+}

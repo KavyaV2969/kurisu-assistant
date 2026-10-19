@@ -9,6 +9,9 @@ export default Extension.define({
   stores: {
     // Operating mode chosen by the user. Runs keep the configuration they were created with.
     mode: Store.main(Schema.Literals(["chat", "agent"]), "chat"),
+    // Run/session associations as a versioned JSON envelope, decoded by execution/execution.ts. Raw JSON here keeps a
+    // record this build cannot read instead of letting the store's decode fallback turn it into an empty list.
+    executionReferences: Store.main(Schema.Unknown, null),
   },
   i18n: { en },
 })
