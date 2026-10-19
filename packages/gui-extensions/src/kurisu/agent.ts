@@ -415,6 +415,26 @@ export function card(snapshot: ExecutionSnapshot, previous?: RunCard): RunCard {
 }
 
 /**
+ * The portrait's expression while there is no dialogue to follow, read from the run's facts only: thinking while the
+ * agent works, worried when it failed, paused or its state is unknown. Undefined leaves the dialogue's expression.
+ * It is presentation, never a claim about the result: a turn that ended is not shown as happy.
+ *
+ * @param shown - The card shown, if any.
+ * @returns The expression, or undefined.
+ */
+export function mood(shown: RunCard | undefined): "thinking" | "worried" | undefined {
+  if (!shown) return undefined
+
+  if (shown.status === "queued" || shown.status === "starting" || shown.status === "running" || shown.status === "preparing")
+    return "thinking"
+
+  if (shown.status === "error" || shown.status === "unknown" || shown.status === "suspended" || shown.status === "blocked")
+    return "worried"
+
+  return undefined
+}
+
+/**
  * How many native requests wait for the user in a run, for a badge that stays visible while KURISU is closed.
  *
  * @param snapshot - The run's snapshot, if any.

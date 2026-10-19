@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, type Accessor } from "solid-js"
 import { createKeyed, type IpcClient, type Live } from "../sdk"
+import { merge, type ActivityLine } from "./activity"
 import { newest, update } from "./agent"
 import type { ExecutionSnapshot, Kurisu, RunId, RunSummary } from "./contract"
 
@@ -15,6 +16,8 @@ const PAGES = 64
 export interface RunTracker {
   /** The selected run's latest snapshot; undefined before any run exists or loads. */
   readonly run: Accessor<ExecutionSnapshot | undefined>
+  /** The selected run's id. */
+  readonly selected: Accessor<RunId | undefined>
   /**
    * Selects a run on purpose (a confirmed new submission, or the user's pick) and loads its snapshot if needed.
    *
@@ -97,5 +100,46 @@ export function trackRun(kurisu: Accessor<Live<Client>>): RunTracker {
     })().catch(() => undefined)
   })
 
-  return { run: current, select }
+  return { run: current, selected, select }
+}
+
+/**
+ * The selected run's activity: its most recent history page when it is selected, then its live observations. Another
+ * run's observations are ignored; selecting another run starts a new list. Call it in setup.
+ *
+ * @param kurisu - The coordinator's Ipc.
+ * @param selected - The selected run.
+ * @returns The lines, oldest first.
+ */
+export function trackActivity(
+  kurisu: Accessor<Live<Client>>,
+  selected: Accessor<RunId | undefined>,
+): Accessor<readonly ActivityLine[]> {
+  const [lines, setLines] = createSignal<readonly ActivityLine[]>([])
+
+  // Live observations for each coordinator generation; the listener ends with it.
+  createKeyed(kurisu, (client) => {
+    client.on("observation", (observation) => {
+      if (observation.association.run === selected()) setLines((current) => merge(current, [observation]))
+    })
+  })
+
+  // Each selection starts from that run's recent history; a later answer for another run is dropped.
+  createKeyed(selected, (run) => {
+    const controller = new AbortController()
+
+    onCleanup(() => controller.abort())
+    setLines([])
+    void (async () => {
+      const live = kurisu()
+
+      if (live.status !== "active") return
+      const reply = await live.value.getActivity({ run }, { signal: controller.signal })
+
+      if (!controller.signal.aborted && reply.result === "available")
+        setLines((current) => merge(current, reply.page.items, "start"))
+    })().catch(() => undefined)
+  })
+
+  return lines
 }

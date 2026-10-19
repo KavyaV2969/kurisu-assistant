@@ -6,6 +6,8 @@ import type { SessionRef } from "../sdk"
 import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { Report, RunConfiguration } from "./contract"
 import type definition from "./index"
+import type { ActivityLine } from "./activity"
+import { ActivityList } from "./activity-view"
 import { ReportView } from "./report"
 
 /**
@@ -129,6 +131,8 @@ export function TaskCard(props: {
   onReport: (() => void) | undefined
   /** Fetches the newest report version. */
   onRefreshReport(): void
+  /** The run's activity lines, oldest first. */
+  activity: readonly ActivityLine[]
 }) {
   const ctx = useExtension<typeof definition>()
   const locale = () => ctx.locale.locale()
@@ -179,6 +183,7 @@ export function TaskCard(props: {
           })}
         </span>
       </Show>
+      <ActivityList lines={props.activity} />
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
           <For each={props.run.interactions}>

@@ -3,6 +3,7 @@ import { Schema } from "effect"
 import {
   card,
   latestVersion,
+  mood,
   newest,
   openedFor,
   plan,
@@ -290,6 +291,25 @@ describe("run selection", () => {
 
     expect(newest([summary("krn_a", 300), summary("krn_b", 900), summary("krn_c", 600)])?.run).toBe(RunId.make("krn_b"))
     expect(newest([])).toBeUndefined()
+  })
+})
+
+describe("expression from facts", () => {
+  test.each([
+    ["running", { execution: { state: "running", since: 940, lastObservedAt: 1_000 } }, "thinking"],
+    [
+      "an error ending",
+      { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "error", error: { type: "E", message: "m" } } } },
+      "worried",
+    ],
+    ["an unknown state", { execution: { state: "unknown", since: 1_000, reason: "disconnected" } }, "worried"],
+    ["a turn that ended", { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "completed" } } }, undefined],
+  ] as const)("%s reads as %p", (_, fields, expected) => {
+    expect(mood(card(snapshot(fields)))).toBe(expected)
+  })
+
+  test("no run, no expression", () => {
+    expect(mood(undefined)).toBeUndefined()
   })
 })
 

@@ -1,4 +1,5 @@
 import { createSignal, type Accessor } from "solid-js"
+import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
 import type { ExecutionSnapshot, RunId } from "./contract"
 import type { Mode } from "./model"
@@ -13,6 +14,8 @@ export interface WindowState {
   readonly blips: Blips
   /** The run shown, from C's snapshots; undefined before any run exists. */
   readonly run: Accessor<ExecutionSnapshot | undefined>
+  /** The shown run's activity lines, oldest first. */
+  readonly activity: Accessor<readonly ActivityLine[]>
   /**
    * Shows a run on purpose: after a confirmed submission, or when the user picks one.
    *
@@ -44,11 +47,13 @@ export interface WindowState {
  *
  * @param blips - The window's blip player.
  * @param runs - The run tracker (see `trackRun`).
+ * @param activity - The shown run's activity (see `trackActivity`).
  * @returns The state.
  */
 export function createWindowState(
   blips: Blips,
   runs: { readonly run: Accessor<ExecutionSnapshot | undefined>; select(run: RunId): void },
+  activity: Accessor<readonly ActivityLine[]>,
 ): WindowState {
   const [chosen, setChosen] = createSignal<Mode>()
   const [draft, setDraft] = createSignal("")
@@ -56,6 +61,7 @@ export function createWindowState(
   return {
     blips,
     run: runs.run,
+    activity,
     select: (run) => runs.select(run),
     stop: { current: undefined },
     draft,

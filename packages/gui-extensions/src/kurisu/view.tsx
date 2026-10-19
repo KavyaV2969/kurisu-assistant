@@ -4,7 +4,8 @@ import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
 import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import { createKeyed, createLatest, useExtension, type SessionRef } from "../sdk"
-import { card, openedFor, plan, resolveConfiguration, type Draft, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
+import { card, mood, openedFor, plan, resolveConfiguration, type Draft, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
+import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
 import { available, parse, type Available } from "./commands"
 import { Dialogue } from "./dialogue"
@@ -70,6 +71,10 @@ export interface StageProps {
   readonly onReport: (() => void) | undefined
   /** Fetches the newest report version. */
   onRefreshReport(): void
+  /** The shown run's activity lines, oldest first. */
+  readonly activity: readonly ActivityLine[]
+  /** The expression the run's facts suggest while no dialogue is revealing (see `mood`). */
+  readonly mood: Expression | undefined
   /** The text of a submission whose reply was lost, if any. */
   readonly pending: string | undefined
   /**
@@ -148,6 +153,11 @@ export function Stage(props: StageProps) {
     const current = revealing()
 
     if (current) return current
+
+    // The moment a message is sent, and while the agent works, she is visibly thinking: no model call needed.
+    if (sending()) return "thinking"
+
+    if (props.mood) return props.mood
     const last = props.dialogue.findLast((entry) => entry.kind === "character")
 
     return last?.kind === "character" ? (last.segments.at(-1)?.expression ?? props.pack.fallback) : props.pack.fallback
@@ -301,6 +311,7 @@ export function Stage(props: StageProps) {
             session={props.runSession}
             onReport={props.onReport}
             onRefreshReport={() => props.onRefreshReport()}
+            activity={props.activity}
           />
         )}
       </Show>
@@ -743,6 +754,8 @@ export default function View(props: {
       runSession={runSession()}
       onReport={kurisu().status === "active" ? toggleReport : undefined}
       onRefreshReport={() => void fetchReport()}
+      activity={props.shared.activity()}
+      mood={mood(shown())}
       pending={pending()?.text}
       onRetryPending={retryPending}
       onDiscardPending={() => pendingStore.set({ submission: null })}

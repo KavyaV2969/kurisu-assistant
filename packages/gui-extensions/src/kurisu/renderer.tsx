@@ -15,7 +15,7 @@ import { createBlips } from "./audio/blips"
 import { install } from "./harness"
 import type definition from "./index"
 import { volume } from "./presentation"
-import { trackRun } from "./runs"
+import { trackActivity, trackRun } from "./runs"
 import { createWindowState } from "./window"
 
 const setup: Setup<typeof definition> = (ctx) => {
@@ -28,7 +28,8 @@ const setup: Setup<typeof definition> = (ctx) => {
   const prefs = ctx.stores.presentation
   const blips = createBlips(() => ({ muted: prefs.value.muted, volume: volume(prefs.value.volume) }))
 
-  const shared = createWindowState(blips, trackRun(ctx.uses.kurisu))
+  const runs = trackRun(ctx.uses.kurisu)
+  const shared = createWindowState(blips, runs, trackActivity(ctx.uses.kurisu, runs.selected))
 
   onCleanup(() => blips.dispose())
 
