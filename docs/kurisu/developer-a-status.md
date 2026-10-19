@@ -1,7 +1,8 @@
 # Developer A status
 
 Desktop interface, presentation and packaging, checked against `KURISU-Developer-A-Tasks.md` on 19 October 2026.
-All changes are uncommitted on top of `origin/main` at `b33f2c35c9` (durable submission merged).
+Branch `developer-a1-v1` on top of `origin/main` at `b33f2c35c9` (durable submission merged). Updated after the
+review of `056ebd4dce`; the review fixes below are not yet committed.
 
 Legend: **done** · **partial** (what is missing is listed) · **needs B** / **needs C** · **not started**.
 
@@ -10,13 +11,21 @@ Legend: **done** · **partial** (what is missing is listed) · **needs B** / **n
 | Check | Result |
 |---|---|
 | `bun run check` (lint and every package's typecheck) | 35/35 tasks pass |
-| `bun test src/kurisu` in `packages/gui-extensions` | 171 pass, 0 fail (C's suites plus A's) |
+| `bun test src/kurisu` in `packages/gui-extensions` | 177 pass, 0 fail (C's suites plus A's) |
 | `bun run lint:changed origin/main`, gui-extensions ast-grep rules | clean |
 | Isolated app, `bun run kurisu:dev --mock` | verified flows listed per task below |
 
 Windows notes: `lint:changed` needs `NODE_OPTIONS=--experimental-strip-types` on Node below 22.18, and `@opencode/app`
 typecheck needs the documented `custom-elements.d.ts` workaround from `dev-isolation.md` (applied locally with
 `--skip-worktree`, never committed).
+
+## Review fixes (after `056ebd4dce`)
+
+| Finding | Fix | Regression test (`agent.test.ts`) |
+|---|---|---|
+| An older task's fresh snapshot could replace the current task (`supersedes` compared `at` across runs) | `runs.ts` tracks one explicitly selected run; snapshots of other runs are cached, never shown on their own; the selection changes only after a confirmed submission (`select(reply.run)`) or a deliberate pick. The initial selection reads every `listRuns` page (`next`) and takes the most recently created run. | "a newer snapshot of another run never replaces the selected run"; "the initial selection is the most recently created run across every page" |
+| Retry identity was lost when the view closed and reopened | The unconfirmed submission (text and exact request: key and original target) is stored (`pending` store, survives remount and reload) before the call and cleared only when the coordinator answers. Sending the same text repeats that exact request even if the controls changed; different text waits until the user sends it again or discards it (banner). The stop key moved to window state. | "after a lost reply and a remount, the same text repeats the exact original request and target"; "different text while a submission is unconfirmed waits" |
+| A previous submission's report could stay under the next submission | The opened report and its late answers are bound to run and submission (`openedFor`); version comparison only within the same submission (`latestVersion`). | "an opened report is shown only for the same run and submission"; "versions compare only within the same submission's report" |
 
 ## Tasks
 
@@ -36,14 +45,28 @@ typecheck needs the documented `custom-elements.d.ts` workaround from `dev-isola
 
 ## Findings for C (execution)
 
-1. After a renderer reload, a run that was interrupted (card showed "Interrupted · The stop was observed") is
-   reported with `interruption` absent and `execution.end.kind: "completed"`; reconcile returns the same. Either the
-   interruption record is not restored or the end reason is re-derived on restore.
-2. `@opencode/schema` `AbsolutePath` is a brand only; it accepts `game`. A validates the workspace itself before
-   submitting; C may want the same check in `RunConfiguration`.
+1. Retracted: the earlier report that an interrupted run reads as completed after a reload. Retested with exact
+   identities (run `krn_35d2dd1c…`, submission `ksb_488b3705…`): before and after a reload the run keeps
+   `interruption` (acknowledged, ending observed) and `end: interrupted`, and the card shows it. The earlier
+   observation compared different runs, consistent with the run-selection defect fixed above.
+2. `@opencode/schema` `AbsolutePath` is a brand only; it accepts `game`. A validates the workspace before
+   submitting, but renderer-only validation does not cover every Ipc caller: the check belongs at C's request
+   boundary (`RunConfiguration`).
 3. `config.get` returns the location's config sources (documents, lowest to highest priority), not a merged object. A
    resolves the model and agent as core's `Config.latest` does and sends no run permissions, because config
    permissions already apply to every agent natively.
+
+## Remaining interface work (from the review)
+
+| Area | Remaining |
+|---|---|
+| Native approval navigation | A control that opens the exact server/session of a request (tasks started from Home, child-session questions); needs a generic SDK navigation call. |
+| Activity and task history | An activity browser (`getActivity`) and task/run selection (`listRuns`, `select`); `/tasks` and `/history` are placeholders. |
+| Execution selection | Explicit project and model choice for new tasks; `/project` and `/model` are placeholders. |
+| Compact desktop | Command bar, tray, global shortcut, hide on close, `kurisu` invocation. |
+| Packaging | Distinct identity, updater policy, verified Windows package. |
+| Lifecycle and accessibility | Cross-window audio ownership, sleep/lock, real contrast and DPI validation. |
+| Replaceable characters | Expression ids are fixed to Kurisu's seven and only `characters/kurisu` is bundled; agree the pack and dialogue contract with B (B's `dev2` manifest uses `schemaVersion` and `fallbackExpression`). |
 
 ## Needs a team decision
 

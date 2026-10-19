@@ -1,6 +1,6 @@
 import { createSignal, type Accessor } from "solid-js"
 import type { Blips } from "./audio/blips"
-import type { ExecutionSnapshot } from "./contract"
+import type { ExecutionSnapshot, RunId } from "./contract"
 import type { Mode } from "./model"
 
 /**
@@ -13,6 +13,14 @@ export interface WindowState {
   readonly blips: Blips
   /** The run shown, from C's snapshots; undefined before any run exists. */
   readonly run: Accessor<ExecutionSnapshot | undefined>
+  /**
+   * Shows a run on purpose: after a confirmed submission, or when the user picks one.
+   *
+   * @param run - The run to show.
+   */
+  select(run: RunId): void
+  /** The last stop action and the submission it targeted, kept across views so a retry reuses its key. */
+  readonly stop: { current: { readonly submission: string; readonly key: string } | undefined }
   /** The unsent input, kept while views open and close (Home dialog, panel) and never sent on its own. */
   readonly draft: Accessor<string>
   /**
@@ -35,12 +43,24 @@ export interface WindowState {
  * Creates the shared window state.
  *
  * @param blips - The window's blip player.
- * @param run - The tracked run (see `trackRun`).
+ * @param runs - The run tracker (see `trackRun`).
  * @returns The state.
  */
-export function createWindowState(blips: Blips, run: Accessor<ExecutionSnapshot | undefined>): WindowState {
+export function createWindowState(
+  blips: Blips,
+  runs: { readonly run: Accessor<ExecutionSnapshot | undefined>; select(run: RunId): void },
+): WindowState {
   const [chosen, setChosen] = createSignal<Mode>()
   const [draft, setDraft] = createSignal("")
 
-  return { blips, run, draft, setDraft: (text) => setDraft(text), chosen, choose: (mode) => setChosen(mode) }
+  return {
+    blips,
+    run: runs.run,
+    select: (run) => runs.select(run),
+    stop: { current: undefined },
+    draft,
+    setDraft: (text) => setDraft(text),
+    chosen,
+    choose: (mode) => setChosen(mode),
+  }
 }

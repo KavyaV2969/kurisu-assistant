@@ -3,12 +3,14 @@ import { Option, Schema } from "effect"
 import {
   RunConfiguration,
   SubmissionKey,
+  SubmitRequest,
   type ExecutionSnapshot,
   type Interaction,
+  type Report,
   type ReportStatus,
   type RunId,
+  type RunSummary,
   type SubmissionId,
-  type SubmitRequest,
   type WithheldReason,
 } from "./contract"
 
@@ -125,65 +127,75 @@ export type Draft =
   | { readonly kind: "new-run"; readonly instruction: string; readonly configuration: RunConfiguration }
   | { readonly kind: "continue-run"; readonly instruction: string; readonly run: RunId }
 
-/** A submit request with the attempt to remember until the coordinator confirms it. */
-export interface Submission {
-  /** The request to send. */
-  readonly request: SubmitRequest
-  /** The action it belongs to. */
-  readonly attempt: Attempt
-}
+/**
+ * A submission whose outcome is not confirmed: the reply was lost or never arrived. It keeps the exact request (its key,
+ * target run or new-run configuration), so a retry repeats that action and the coordinator answers with the original
+ * record instead of running it again. It outlives the view (it is stored), so closing, reopening or reloading the
+ * window keeps the same identity.
+ */
+export const Pending = Schema.Struct({
+  /** The text as the user typed it, to recognise a retry. */
+  text: Schema.String,
+  /** The exact request that was sent. */
+  request: SubmitRequest,
+})
 
-/** The last submit action, kept so a retry of the same action reuses its key. */
-export interface Attempt {
-  /** The action's submission key. */
-  readonly key: string
-  /** What was sent, compared to decide whether a new send is a retry. */
-  readonly fingerprint: string
-}
-
-const fingerprint = (draft: Draft) =>
-  JSON.stringify(
-    draft.kind === "new-run"
-      ? ["new-run", draft.instruction, draft.configuration]
-      : ["continue-run", draft.instruction, draft.run],
-  )
+/** One unconfirmed submission. */
+export type Pending = typeof Pending.Type
 
 /**
- * Attaches a submission key. Sending exactly what the last unconfirmed action sent is a retry of that action and keeps
- * its key, so the coordinator answers with the original record instead of submitting twice; anything else is a new
- * action with a new key.
- *
- * @param draft - What to send.
- * @param last - The last action that has not been confirmed, if any.
- * @param fresh - Makes a new key.
- * @returns The request and the attempt to remember until the coordinator confirms it.
+ * What a send does.
+ * - `send`: a new action; remember `pending` until the coordinator answers.
+ * - `retry`: the unconfirmed action again, byte for byte, whatever the controls say now.
+ * - `blocked`: another unconfirmed action exists; it must be retried or discarded first, so a lost submission is never
+ *   silently followed by different work.
+ * - `unready`: nothing to send it to yet.
  */
-export function request(
-  draft: Draft,
-  last: Attempt | undefined,
-  fresh: () => string,
-): Submission {
-  const print = fingerprint(draft)
-  const key = last && last.fingerprint === print ? last.key : fresh()
-  const attempt = { key, fingerprint: print }
+export type SendPlan =
+  | { readonly kind: "send"; readonly request: SubmitRequest; readonly pending: Pending }
+  | { readonly kind: "retry"; readonly request: SubmitRequest }
+  | { readonly kind: "blocked"; readonly pending: Pending }
+  | { readonly kind: "unready" }
+
+const build = (draft: Draft, key: string): SubmitRequest => {
   const submissionKey = SubmissionKey.make(key)
 
   if (draft.kind === "new-run")
     return {
-      attempt,
-      request: {
-        kind: "new-run",
-        submissionKey,
-        instruction: draft.instruction,
-        context: [],
-        configuration: draft.configuration,
-      },
+      kind: "new-run",
+      submissionKey,
+      instruction: draft.instruction,
+      context: [],
+      configuration: draft.configuration,
     }
 
-  return {
-    attempt,
-    request: { kind: "continue-run", submissionKey, run: draft.run, instruction: draft.instruction, context: [] },
-  }
+  return { kind: "continue-run", submissionKey, run: draft.run, instruction: draft.instruction, context: [] }
+}
+
+/**
+ * Decides what sending `text` does. With an unconfirmed submission, the same text repeats that exact request (its key
+ * and original target, even if the user has since switched between new task and continuation); different text waits
+ * until the unconfirmed one is resolved.
+ *
+ * @param pending - The unconfirmed submission, if any.
+ * @param text - What the user is sending.
+ * @param draft - Builds the target from the current controls; undefined when there is none.
+ * @param fresh - Makes a new key.
+ * @returns What to do.
+ */
+export function plan(
+  pending: Pending | undefined,
+  text: string,
+  draft: () => Draft | undefined,
+  fresh: () => string,
+): SendPlan {
+  if (pending) return pending.text === text ? { kind: "retry", request: pending.request } : { kind: "blocked", pending }
+  const target = draft()
+
+  if (!target) return { kind: "unready" }
+  const request = build(target, fresh())
+
+  return { kind: "send", request, pending: { text, request } }
 }
 
 // Snapshot --------------------------------------------------------------------------------------------------------
@@ -413,18 +425,69 @@ export function waiting(snapshot: ExecutionSnapshot | undefined): number {
 }
 
 /**
- * Whether an incoming snapshot replaces the one shown. Within a run the higher revision wins; the host already orders
- * events after older snapshots. Another run replaces it only when it is newer, so a late reply for an old run cannot
- * hide the current one.
+ * The snapshot to show after `next` arrives. Only the selected run is shown, and within it the higher revision wins.
+ * A snapshot of any other run never replaces it, however fresh: `at` is when a snapshot was produced, not when its task
+ * started, so an old task's update must not take over the card. The selection changes only on purpose (a confirmed new
+ * submission, or the user picking a run).
  *
  * @param current - The snapshot shown now.
+ * @param selected - The selected run.
  * @param next - The snapshot that arrived.
- * @returns Whether to show `next`.
+ * @returns The snapshot to show.
  */
-export function supersedes(current: ExecutionSnapshot | undefined, next: ExecutionSnapshot): boolean {
-  if (!current) return true
+export function update(
+  current: ExecutionSnapshot | undefined,
+  selected: RunId | undefined,
+  next: ExecutionSnapshot,
+): ExecutionSnapshot | undefined {
+  if (next.run !== selected) return current
 
-  if (current.run === next.run) return next.revision >= current.revision
+  if (!current || current.run !== next.run || next.revision >= current.revision) return next
 
-  return next.at >= current.at
+  return current
+}
+
+/**
+ * The run to select when nothing is selected yet: the most recently created one.
+ *
+ * @param runs - Saved runs from every page of `listRuns`.
+ * @returns The newest run, if any.
+ */
+export function newest(runs: readonly RunSummary[]): RunSummary | undefined {
+  return runs.reduce<RunSummary | undefined>((best, run) => (best && best.created >= run.created ? best : run), undefined)
+}
+
+/** A report the user opened, bound to the run and submission it belongs to. */
+export interface OpenedReport<T> {
+  /** The run. */
+  readonly run: RunId
+  /** The submission. */
+  readonly submission: SubmissionId | undefined
+  /** What the report area holds for it. */
+  readonly value: T
+}
+
+/**
+ * The opened report, if it still belongs to the card's run and latest submission. A continuation keeps the run but
+ * starts a new submission, so a report of the previous one is not shown under it.
+ *
+ * @param opened - The report the user opened, if any.
+ * @param shown - The card shown now.
+ * @returns The value when it matches, else undefined.
+ */
+export function openedFor<T>(opened: OpenedReport<T> | undefined, shown: RunCard | undefined): T | undefined {
+  if (!opened || !shown || opened.run !== shown.run || opened.submission !== shown.submission) return undefined
+
+  return opened.value
+}
+
+/**
+ * The newest version of this report, for an "outdated" notice: only versions of the same submission compare.
+ *
+ * @param report - The report shown.
+ * @param shown - The card shown now.
+ * @returns The newest known version of the same report, or undefined when it is another submission's.
+ */
+export function latestVersion(report: Report, shown: RunCard): number | undefined {
+  return report.run === shown.run && report.submission === shown.submission ? shown.reportVersion : undefined
 }

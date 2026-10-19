@@ -3,7 +3,7 @@ import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-c
 import { For, Show } from "solid-js"
 import { useExtension } from "../sdk"
 import type { SessionRef } from "../sdk"
-import { modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
+import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { Report, RunConfiguration } from "./contract"
 import type definition from "./index"
 import { ReportView } from "./report"
@@ -219,7 +219,7 @@ export function TaskCard(props: {
         {(report) => (
           <ReportView
             report={report()}
-            latest={props.run.reportVersion}
+            latest={latestVersion(report(), props.run)}
             session={props.session}
             onRefresh={() => props.onRefreshReport()}
           />

@@ -95,6 +95,9 @@ const frame = (props: () => Partial<StageProps>) => {
           runSession={undefined}
           onReport={() => undefined}
           onRefreshReport={() => undefined}
+          pending={undefined}
+          onRetryPending={() => Promise.resolve(undefined)}
+          onDiscardPending={() => undefined}
           generating={false}
           error={undefined}
           voice={false}

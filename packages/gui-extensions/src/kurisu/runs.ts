@@ -1,23 +1,70 @@
 import { createSignal, onCleanup, type Accessor } from "solid-js"
 import { createKeyed, type IpcClient, type Live } from "../sdk"
-import { supersedes } from "./agent"
-import type { ExecutionSnapshot, Kurisu } from "./contract"
+import { newest, update } from "./agent"
+import type { ExecutionSnapshot, Kurisu, RunId, RunSummary } from "./contract"
 
 type Client = IpcClient<typeof Kurisu.spec>
 
+// Snapshots kept for runs that are not selected, so selecting one shows its latest state at once.
+const CACHE = 32
+
+// `listRuns` pages to read when choosing the initial selection.
+const PAGES = 64
+
+/** The run this window shows, and how the selection changes. */
+export interface RunTracker {
+  /** The selected run's latest snapshot; undefined before any run exists or loads. */
+  readonly run: Accessor<ExecutionSnapshot | undefined>
+  /**
+   * Selects a run on purpose (a confirmed new submission, or the user's pick) and loads its snapshot if needed.
+   *
+   * @param run - The run to show.
+   */
+  select(run: RunId): void
+}
+
 /**
- * The run this window shows: the newest saved run when the coordinator becomes active, then every `executionChanged`
- * snapshot that supersedes it. The snapshot stays while the coordinator is away, so a reconnect shows the last known
- * state rather than nothing; the next activation reloads it. Call it in setup.
+ * Tracks one explicitly selected run. When the coordinator becomes active it selects the most recently created run,
+ * reading every page of `listRuns`, unless something is selected already; afterwards only `select` changes the
+ * selection. Snapshots of the selected run apply in revision order; others are cached, never shown on their own. The
+ * snapshot stays while the coordinator is away. Call it in setup.
  *
  * @param kurisu - The coordinator's Ipc.
- * @returns The snapshot shown, undefined before any run exists.
+ * @returns The tracker.
  */
-export function trackRun(kurisu: Accessor<Live<Client>>): Accessor<ExecutionSnapshot | undefined> {
+export function trackRun(kurisu: Accessor<Live<Client>>): RunTracker {
+  const [selected, setSelected] = createSignal<RunId>()
   const [current, setCurrent] = createSignal<ExecutionSnapshot>()
+  const cache = new Map<RunId, ExecutionSnapshot>()
 
-  const accept = (next: ExecutionSnapshot) => {
-    if (supersedes(current(), next)) setCurrent(next)
+  const remember = (snapshot: ExecutionSnapshot) => {
+    const known = cache.get(snapshot.run)
+
+    if (known && known.revision > snapshot.revision) return
+    cache.delete(snapshot.run)
+    cache.set(snapshot.run, snapshot)
+
+    if (cache.size > CACHE) cache.delete(cache.keys().next().value ?? snapshot.run)
+  }
+
+  const accept = (snapshot: ExecutionSnapshot) => {
+    remember(snapshot)
+    setCurrent((shown) => update(shown, selected(), snapshot))
+  }
+
+  const load = async (run: RunId, signal?: AbortSignal) => {
+    const live = kurisu()
+
+    if (live.status !== "active") return
+    const reply = await live.value.getExecution({ run }, { signal })
+
+    if (!signal?.aborted && reply.result === "available") accept(reply.snapshot)
+  }
+
+  const select = (run: RunId) => {
+    setSelected(run)
+    setCurrent(cache.get(run))
+    void load(run).catch(() => undefined)
   }
 
   // Synchronises with main for each coordinator generation; the listener and the load end with it.
@@ -27,21 +74,28 @@ export function trackRun(kurisu: Accessor<Live<Client>>): Accessor<ExecutionSnap
     onCleanup(() => controller.abort())
     client.on("executionChanged", accept)
     void (async () => {
-      const runs = await client.listRuns({}, { signal: controller.signal })
+      const shown = selected()
 
-      if (controller.signal.aborted || runs.result !== "available") return
+      if (shown) return load(shown, controller.signal)
+      const runs: RunSummary[] = []
+      let cursor: RunId | undefined
 
-      const newest = runs.runs.reduce<(typeof runs.runs)[number] | undefined>(
-        (best, run) => (best && best.created >= run.created ? best : run),
-        undefined,
-      )
+      for (let page = 0; page < PAGES; page++) {
+        const reply = await client.listRuns(cursor ? { cursor } : {}, { signal: controller.signal })
 
-      if (!newest) return
-      const reply = await client.getExecution({ run: newest.run }, { signal: controller.signal })
+        if (controller.signal.aborted || reply.result !== "available") return
+        runs.push(...reply.runs)
 
-      if (!controller.signal.aborted && reply.result === "available") accept(reply.snapshot)
+        if (!reply.next) break
+        cursor = reply.next
+      }
+
+      const latest = newest(runs)
+
+      // A run selected meanwhile (a submission confirmed while the list loaded) wins over the newest saved one.
+      if (latest && !selected()) select(latest.run)
     })().catch(() => undefined)
   })
 
-  return current
+  return { run: current, select }
 }

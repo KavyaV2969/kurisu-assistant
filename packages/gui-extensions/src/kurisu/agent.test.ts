@@ -1,7 +1,19 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { card, request, resolveConfiguration, supersedes, type ConfigurationSource, type ResolvedConfiguration, type RunStatus } from "./agent"
-import { ExecutionSnapshot, Interaction, RunConfiguration, RunId, SubmitRequest } from "./contract"
+import {
+  card,
+  latestVersion,
+  newest,
+  openedFor,
+  plan,
+  resolveConfiguration,
+  update,
+  type ConfigurationSource,
+  type Draft,
+  type ResolvedConfiguration,
+  type RunStatus,
+} from "./agent"
+import { ExecutionSnapshot, Interaction, Report, RunConfiguration, RunId, RunSummary, SubmitRequest } from "./contract"
 
 const server = "sidecar"
 
@@ -113,27 +125,48 @@ describe("configuration", () => {
   })
 })
 
-describe("submission keys", () => {
+describe("submission identity", () => {
   const fresh = (() => {
     let count = 0
 
     return () => `key-${++count}`
   })()
 
-  test("a retry of the same action keeps its key; a changed message gets a new one", () => {
-    const first = request({ kind: "new-run", instruction: "Fix the build", configuration }, undefined, fresh)
-    const retry = request({ kind: "new-run", instruction: "Fix the build", configuration }, first.attempt, fresh)
-    const changed = request({ kind: "new-run", instruction: "Fix the tests", configuration }, first.attempt, fresh)
+  const newRun = (instruction: string): Draft => ({ kind: "new-run", instruction, configuration })
 
-    expect(retry.request.submissionKey).toBe(first.request.submissionKey)
-    expect(changed.request.submissionKey).not.toBe(first.request.submissionKey)
+  test("a new send gets a new key and is remembered as pending", () => {
+    const first = plan(undefined, "Fix the build", () => newRun("Fix the build"), fresh)
+
+    if (first.kind !== "send") throw new Error(`expected send, got ${first.kind}`)
+    expect(first.pending.request).toEqual(first.request)
+    expect(Schema.decodeUnknownSync(SubmitRequest)(first.request)).toEqual(first.request)
   })
 
-  test("requests decode as the contract's submit requests, and a continuation carries no configuration", () => {
-    const run = RunId.make("krn_01")
-    const built = request({ kind: "continue-run", instruction: "Now run the tests", run }, undefined, fresh)
+  // Review finding 2: the reply was lost, the view closed and reopened (only the stored pending record survives), the
+  // controls now say "continue", and the user sends the same text. It must repeat the original request, not new work.
+  test("after a lost reply and a remount, the same text repeats the exact original request and target", () => {
+    const first = plan(undefined, "Fix the build", () => newRun("Fix the build"), fresh)
 
-    expect(Schema.decodeUnknownSync(SubmitRequest)(built.request)).toEqual(built.request)
+    if (first.kind !== "send") throw new Error(`expected send, got ${first.kind}`)
+    const stored = Schema.decodeUnknownSync(Schema.toType(SubmitRequest))(first.request)
+    const continuing = (): Draft => ({ kind: "continue-run", instruction: "Fix the build", run: RunId.make("krn_new") })
+    const retry = plan({ text: "Fix the build", request: stored }, "Fix the build", continuing, fresh)
+
+    expect(retry).toEqual({ kind: "retry", request: first.request })
+  })
+
+  test("different text while a submission is unconfirmed waits instead of starting other work", () => {
+    const first = plan(undefined, "Fix the build", () => newRun("Fix the build"), fresh)
+
+    if (first.kind !== "send") throw new Error(`expected send, got ${first.kind}`)
+    expect(plan(first.pending, "Something else", () => newRun("Something else"), fresh).kind).toBe("blocked")
+  })
+
+  test("nothing to send to is reported, and a continuation carries no configuration", () => {
+    expect(plan(undefined, "x", () => undefined, fresh)).toEqual({ kind: "unready" })
+    const built = plan(undefined, "Now run the tests", () => ({ kind: "continue-run", instruction: "Now run the tests", run: RunId.make("krn_01") }), fresh)
+
+    if (built.kind !== "send") throw new Error(`expected send, got ${built.kind}`)
     expect(Object.keys(built.request).sort()).toEqual(["context", "instruction", "kind", "run", "submissionKey"])
   })
 })
@@ -223,14 +256,82 @@ describe("task card", () => {
   })
 })
 
-describe("snapshot order", () => {
-  test("within a run the higher revision wins; a stale snapshot is ignored", () => {
-    expect(supersedes(snapshot({ revision: 3 }), snapshot({ revision: 4 }))).toBe(true)
-    expect(supersedes(snapshot({ revision: 4 }), snapshot({ revision: 3 }))).toBe(false)
+describe("run selection", () => {
+  const selected = RunId.make("krn_01")
+
+  test("within the selected run the higher revision wins; a stale snapshot is ignored", () => {
+    expect(update(snapshot({ revision: 3 }), selected, snapshot({ revision: 4 }))?.revision).toBe(4)
+    expect(update(snapshot({ revision: 4 }), selected, snapshot({ revision: 3 }))?.revision).toBe(4)
   })
 
-  test("another run replaces the shown one only when it is newer", () => {
-    expect(supersedes(snapshot({ at: 1_000 }), snapshot({ run: "krn_02", at: 2_000 }))).toBe(true)
-    expect(supersedes(snapshot({ at: 2_000 }), snapshot({ run: "krn_02", at: 1_000 }))).toBe(false)
+  // Review finding 1: a fresh snapshot of an older task must not replace the selected one.
+  test("a newer snapshot of another run never replaces the selected run", () => {
+    const shown = snapshot({ at: 1_000 })
+    const older = snapshot({ run: "krn_00", at: 9_000, revision: 99 })
+
+    expect(update(shown, selected, older)).toBe(shown)
+  })
+
+  test("the selected run's first snapshot is shown once it arrives", () => {
+    expect(update(undefined, RunId.make("krn_02"), snapshot({ run: "krn_02" }))?.run).toBe(RunId.make("krn_02"))
+    expect(update(snapshot(), RunId.make("krn_02"), snapshot({ run: "krn_02" }))?.run).toBe(RunId.make("krn_02"))
+  })
+
+  test("the initial selection is the most recently created run across every page", () => {
+    const summary = (run: string, created: number) =>
+      Schema.decodeUnknownSync(RunSummary)({
+        task: "ktk_01",
+        run,
+        server,
+        session,
+        created,
+        preparation: { state: "ready", at: created },
+      })
+
+    expect(newest([summary("krn_a", 300), summary("krn_b", 900), summary("krn_c", 600)])?.run).toBe(RunId.make("krn_b"))
+    expect(newest([])).toBeUndefined()
+  })
+})
+
+describe("report binding", () => {
+  const shown = card(snapshot({ report: { state: "ready", version: 1 } }))
+
+  // Review finding 3: a continuation keeps the run but starts a new submission; the old report must not stay.
+  test("an opened report is shown only for the same run and submission", () => {
+    const opened = { run: shown.run, submission: shown.submission, value: "report-1" }
+
+    const continued = card(
+      snapshot({ submission: { ...base.submission, id: "ksb_02", key: "key-2" }, report: { state: "ready", version: 1 } }),
+    )
+
+    expect(openedFor(opened, shown)).toBe("report-1")
+    expect(openedFor(opened, continued)).toBeUndefined()
+    expect(openedFor(opened, undefined)).toBeUndefined()
+  })
+
+  test("versions compare only within the same submission's report", () => {
+    const report = (submission: string) =>
+      Schema.decodeUnknownSync(Report)({
+        id: "krp_01",
+        version: 1,
+        at: 1_000,
+        task: "ktk_01",
+        run: "krn_01",
+        submission,
+        revision: 3,
+        responses: [],
+        tools: [],
+        changes: [],
+        verification: [],
+        agentAssessment: [],
+        outstanding: [],
+        residual: { state: "none-known", items: [] },
+        gaps: [],
+        complete: true,
+        assessment: { state: "unassessed" },
+      })
+
+    expect(latestVersion(report("ksb_01"), shown)).toBe(1)
+    expect(latestVersion(report("ksb_other"), shown)).toBeUndefined()
   })
 })

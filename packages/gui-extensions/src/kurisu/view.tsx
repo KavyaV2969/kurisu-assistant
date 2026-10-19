@@ -4,7 +4,7 @@ import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
 import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
 import { createKeyed, createLatest, useExtension, type SessionRef } from "../sdk"
-import { card, request, resolveConfiguration, type Attempt, type Draft, type ResolvedConfiguration, type RunCard } from "./agent"
+import { card, openedFor, plan, resolveConfiguration, type Draft, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { Blips } from "./audio/blips"
 import { available, parse, type Available } from "./commands"
 import { Dialogue } from "./dialogue"
@@ -12,7 +12,7 @@ import type definition from "./index"
 import type { Connection, DialogueEntry, Expression, Mode } from "./model"
 import { bundledPack, type Pack } from "./pack"
 import { Portrait } from "./portrait"
-import { OperationKey } from "./contract"
+import { OperationKey, type SubmitRequest } from "./contract"
 import { AgentBar, TaskCard, type ReportPane, type Target } from "./task"
 import { effective, Presentation, requested, type Reveal } from "./presentation"
 import type { WindowState } from "./window"
@@ -70,6 +70,16 @@ export interface StageProps {
   readonly onReport: (() => void) | undefined
   /** Fetches the newest report version. */
   onRefreshReport(): void
+  /** The text of a submission whose reply was lost, if any. */
+  readonly pending: string | undefined
+  /**
+   * Sends the unconfirmed submission again with its original key and target.
+   *
+   * @returns A message to show, or undefined.
+   */
+  onRetryPending(): Promise<string | undefined>
+  /** Forgets the unconfirmed submission; if it was recorded, it still runs. */
+  onDiscardPending(): void
   /** The character is generating a response. */
   readonly generating: boolean
   /** A message for the last failed action, shown until the next attempt. */
@@ -352,6 +362,34 @@ export function Stage(props: StageProps) {
             />
           )}
         </Show>
+        <Show when={props.pending}>
+          {(text) => (
+            <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-base px-2 py-1.5" role="status">
+              <span class="text-12-regular">{ctx.t("agent.pending", { text: text() })}</span>
+              <div class="flex gap-2">
+                <Button
+                  size="small"
+                  variant="neutral"
+                  disabled={sending()}
+                  onClick={async () => {
+                    setSending(true)
+
+                    try {
+                      setNotice(await props.onRetryPending())
+                    } finally {
+                      setSending(false)
+                    }
+                  }}
+                >
+                  {ctx.t("agent.pending.retry")}
+                </Button>
+                <Button size="small" variant="ghost" disabled={sending()} onClick={() => props.onDiscardPending()}>
+                  {ctx.t("agent.pending.discard")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Show>
         <Show when={props.error}>
           {(error) => (
             <p class="text-12-regular text-text-danger-base" role="alert">
@@ -543,72 +581,105 @@ export default function View(props: {
 
   const [target, setTarget] = createSignal<Target>("continue")
   const [stopping, setStopping] = createSignal(false)
-  // The last submit action the coordinator has not confirmed; resending exactly the same reuses its key.
-  let attempt: Attempt | undefined
-  // The last stop action and the submission it was shown for, for the same reason.
-  let stop: { readonly submission: string; readonly key: string } | undefined
+  const pendingStore = ctx.stores.pending
+  // The submission whose reply was lost. Stored, so a remount or reload keeps the same key and original target.
+  const pending = () => pendingStore.value.submission ?? undefined
+
+  // Sends a request and settles the pending record from the answer. A lost answer keeps it for an exact retry.
+  const dispatch = async (live: Extract<ReturnType<typeof kurisu>, { status: "active" }>, request: SubmitRequest) => {
+    try {
+      const reply = await live.value.submit(request, { signal: ctx.signal })
+
+      // Answered: either recorded (the coordinator owns it now) or refused before anything was recorded.
+      pendingStore.set({ submission: null })
+
+      if (reply.result === "rejected") return ctx.t(`agent.rejected.${reply.reason}`)
+      // A confirmed submission selects its run on purpose; a later message continues it.
+      props.shared.select(reply.run)
+      setTarget("continue")
+
+      return reply.duplicate ? ctx.t("agent.duplicate") : undefined
+    } catch {
+      // The reply was lost or the window is closing. The request may be recorded: it stays pending.
+      return ctx.signal.aborted ? undefined : ctx.t("agent.lost")
+    }
+  }
 
   const submitAgent = async (text: string): Promise<string | undefined> => {
     const live = kurisu()
 
     if (live.status !== "active") return ctx.t("connection.unavailable")
-    const run = shown()
-    const resolved = configuration()
-    let draft: Draft | undefined
 
-    if (target() === "continue" && run) draft = { kind: "continue-run", instruction: text, run: run.run }
-    else if (resolved.state === "ready") draft = { kind: "new-run", instruction: text, configuration: resolved.configuration }
+    const next = plan(
+      pending(),
+      text,
+      (): Draft | undefined => {
+        const run = shown()
+        const resolved = configuration()
 
-    if (!draft) return ctx.t("agent.configuration.unready")
-    const next = request(draft, attempt, () => crypto.randomUUID())
+        if (target() === "continue" && run) return { kind: "continue-run", instruction: text, run: run.run }
 
-    attempt = next.attempt
+        return resolved.state === "ready"
+          ? { kind: "new-run", instruction: text, configuration: resolved.configuration }
+          : undefined
+      },
+      () => crypto.randomUUID(),
+    )
 
-    try {
-      const reply = await live.value.submit(next.request, { signal: ctx.signal })
+    if (next.kind === "unready") return ctx.t("agent.configuration.unready")
 
-      if (reply.result === "rejected") return ctx.t(`agent.rejected.${reply.reason}`)
-      // Recorded: the coordinator owns it now. Its snapshots arrive as events; a later message continues this run.
-      attempt = undefined
-      setTarget("continue")
+    if (next.kind === "blocked") return ctx.t("agent.pending.blocked")
 
-      return reply.duplicate ? ctx.t("agent.duplicate") : undefined
-    } catch {
-      // The reply was lost or the window is closing. The request may be recorded: a retry keeps the same key.
-      return ctx.signal.aborted ? undefined : ctx.t("agent.lost")
-    }
+    // Recorded before the call, so a reply lost to a crash or reload still leaves the identity to retry with.
+    if (next.kind === "send") pendingStore.set({ submission: next.pending })
+
+    return dispatch(live, next.request)
   }
 
-  // The report the user asked to see, for the run it belongs to; another run shown hides it.
-  const [report, setReport] = createSignal<{ readonly run: string; readonly pane: ReportPane }>()
+  const retryPending = async (): Promise<string | undefined> => {
+    const live = kurisu()
+    const current = pending()
 
-  const pane = (): ReportPane => {
-    const current = report()
+    if (live.status !== "active") return ctx.t("connection.unavailable")
 
-    return current && current.run === shown()?.run ? current.pane : { state: "hidden" }
+    return current ? dispatch(live, current.request) : undefined
   }
+
+  // The report the user opened, bound to the run and submission it belongs to (see `openedFor`).
+  const [opened, setOpened] = createSignal<OpenedReport<ReportPane>>()
+
+  const pane = (): ReportPane => openedFor(opened(), shown()) ?? { state: "hidden" }
 
   const fetchReport = async () => {
     const live = kurisu()
     const run = shown()
 
     if (live.status !== "active" || !run) return
-    setReport({ run: run.run, pane: { state: "loading" } })
+
+    const key = { run: run.run, submission: run.submission }
+
+    // A late answer for another run or submission is dropped.
+    const settle = (value: ReportPane) =>
+      setOpened((current) =>
+        current && current.run === key.run && current.submission === key.submission ? { ...key, value } : current,
+      )
+
+    setOpened({ ...key, value: { state: "loading" } })
 
     try {
-      const reply = await live.value.getReport({ run: run.run, submission: run.submission }, { signal: ctx.signal })
+      const reply = await live.value.getReport({ run: key.run, submission: key.submission }, { signal: ctx.signal })
 
-      if (reply.result === "available") setReport({ run: run.run, pane: { state: "shown", report: reply.report } })
-      else if (reply.result === "pending") setReport({ run: run.run, pane: { state: "message", text: ctx.t("report.pending") } })
-      else setReport({ run: run.run, pane: { state: "message", text: ctx.t(`report.unavailable.${reply.reason}`) } })
+      if (reply.result === "available") settle({ state: "shown", report: reply.report })
+      else if (reply.result === "pending") settle({ state: "message", text: ctx.t("report.pending") })
+      else settle({ state: "message", text: ctx.t(`report.unavailable.${reply.reason}`) })
     } catch {
-      if (!ctx.signal.aborted) setReport({ run: run.run, pane: { state: "message", text: ctx.t("report.lost") } })
+      if (!ctx.signal.aborted) settle({ state: "message", text: ctx.t("report.lost") })
     }
   }
 
   const toggleReport = () => {
     if (pane().state === "hidden") return void fetchReport()
-    setReport(undefined)
+    setOpened(undefined)
   }
 
   // Changed files open in the run's own session only, and only while it is the one on screen.
@@ -623,9 +694,11 @@ export default function View(props: {
     const run = shown()
 
     if (live.status !== "active" || !run?.submission) return
-    const key = stop && stop.submission === run.submission ? stop.key : crypto.randomUUID()
+    // The stop key lives in window state, so a retry after the view remounts repeats the same stop action.
+    const previous = props.shared.stop.current
+    const key = previous && previous.submission === run.submission ? previous.key : crypto.randomUUID()
 
-    stop = { submission: run.submission, key }
+    props.shared.stop.current = { submission: run.submission, key }
     setError(undefined)
     setStopping(true)
 
@@ -670,6 +743,9 @@ export default function View(props: {
       runSession={runSession()}
       onReport={kurisu().status === "active" ? toggleReport : undefined}
       onRefreshReport={() => void fetchReport()}
+      pending={pending()?.text}
+      onRetryPending={retryPending}
+      onDiscardPending={() => pendingStore.set({ submission: null })}
       generating={false}
       error={error()}
       presentation={requested(prefs.value, mode())}
