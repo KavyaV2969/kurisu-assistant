@@ -1,0 +1,216 @@
+import { describe, expect, test } from "bun:test"
+import { defaults, isLate, type Thresholds } from "./config"
+import { createEventBus, type CompanionEvent } from "./events"
+import { createStateMachine, derive, initial, reduce } from "./machine"
+import type { CharacterState } from "./states"
+
+const t0 = 1_000_000
+
+// Applies events at the given times and returns the derived state at `at`.
+const run = (steps: readonly (readonly [number, CompanionEvent])[], at: number, config: Thresholds = defaults) => {
+  const facts = steps.reduce((current, [time, event]) => reduce(current, event, time, config), initial)
+
+  return derive(facts, at, config)
+}
+
+describe("states from events", () => {
+  test.each<[string, readonly CompanionEvent[], CharacterState]>([
+    ["nothing happened", [], "idle"],
+    ["generation started", [{ type: "GEN_START", id: "g" }], "thinking"],
+    ["first token arrived", [{ type: "GEN_START", id: "g" }, { type: "FIRST_TOKEN", id: "g" }], "speaking"],
+    ["a tool runs", [{ type: "TOOL_START", id: "t" }], "working"],
+    ["mic is capturing", [{ type: "LISTENING_START" }], "listening"],
+    ["speech plays", [{ type: "SPEAKING_START" }], "speaking"],
+    ["a permission waits", [{ type: "PERMISSION_REQUESTED", id: "p" }], "needs_permission"],
+    ["fullscreen app", [{ type: "FULLSCREEN_ON" }], "hidden"],
+    ["do not disturb", [{ type: "DND_ON" }], "hidden"],
+  ])("%s → %s", (_, events, expected) => {
+    expect(run(events.map((event) => [t0, event] as const), t0)).toBe(expected)
+  })
+})
+
+describe("priority", () => {
+  // Each pair: the higher state wins over the lower one when both apply (SPEC.md §2 order).
+  const raise: Readonly<Partial<Record<CharacterState, readonly CompanionEvent[]>>> = {
+    hidden: [{ type: "DND_ON" }],
+    needs_permission: [{ type: "PERMISSION_REQUESTED", id: "p" }],
+    error: [{ type: "ERROR" }],
+    listening: [{ type: "LISTENING_START" }],
+    speaking: [{ type: "SPEAKING_START" }],
+    working: [{ type: "TOOL_START", id: "t" }],
+    thinking: [{ type: "GEN_START", id: "g2" }],
+    success: [{ type: "GEN_START", id: "g1" }, { type: "GEN_END", id: "g1", ok: true }],
+  }
+
+  const order: readonly CharacterState[] = ["hidden", "needs_permission", "error", "listening", "speaking", "working", "thinking", "success"]
+  const pairs = order.flatMap((high, index) => order.slice(index + 1).map((low) => [high, low] as const))
+
+  test.each(pairs)("%s outranks %s", (high, low) => {
+    const events = [...(raise[low] ?? []), ...(raise[high] ?? [])]
+
+    expect(run(events.map((event) => [t0, event] as const), t0)).toBe(high)
+  })
+
+  test("attention outranks waking and the idle family, and loses to success", () => {
+    const away: CompanionEvent = { type: "PRESENCE", away: true }
+
+    const steps = [
+      [t0, away],
+      [t0, { type: "GEN_START", id: "g" }],
+      [t0, { type: "GEN_END", id: "g", ok: true }],
+    ] as const
+
+    expect(run(steps, t0)).toBe("success")
+    expect(run(steps, t0 + defaults.successMs + 1)).toBe("attention")
+  })
+})
+
+describe("short states return on their own", () => {
+  test.each<[CharacterState, CompanionEvent[], number]>([
+    ["success", [{ type: "GEN_START", id: "g" }, { type: "GEN_END", id: "g", ok: true }], defaults.successMs],
+    ["error", [{ type: "ERROR" }], defaults.errorMs],
+  ])("%s ends after its duration", (state, events, duration) => {
+    const steps = events.map((event) => [t0, event] as const)
+
+    expect(run(steps, t0 + duration - 1)).toBe(state)
+    expect(run(steps, t0 + duration)).toBe("idle")
+  })
+
+  test("waking follows input while asleep, then returns to idle", () => {
+    const steps = [
+      [t0, { type: "IDLE_TICK", idleSeconds: defaults.sleepAfter, hour: 12 }],
+      [t0 + 10, { type: "USER_INPUT" }],
+    ] as const
+
+    expect(run(steps.slice(0, 1), t0)).toBe("sleeping")
+    expect(run(steps, t0 + 10)).toBe("waking")
+    expect(run(steps, t0 + 10 + defaults.wakingMs)).toBe("idle")
+  })
+
+  test("a failed tool flashes error and the work continues afterwards", () => {
+    const steps = [
+      [t0, { type: "TOOL_START", id: "a" }],
+      [t0, { type: "TOOL_START", id: "b" }],
+      [t0 + 5, { type: "TOOL_END", id: "a", ok: false }],
+    ] as const
+
+    expect(run(steps, t0 + 5)).toBe("error")
+    expect(run(steps, t0 + 5 + defaults.errorMs)).toBe("working")
+  })
+})
+
+describe("thresholds", () => {
+  test("working turns into long_task after T seconds of continuous tool work", () => {
+    const steps = [[t0, { type: "TOOL_START", id: "t" }]] as const
+
+    expect(run(steps, t0 + defaults.longTaskAfter * 1000 - 1)).toBe("working")
+    expect(run(steps, t0 + defaults.longTaskAfter * 1000)).toBe("long_task")
+  })
+
+  test("idle → bored → sleeping by idle time; late at night bored becomes sleeping", () => {
+    const tick = (idleSeconds: number, hour = 12) => run([[t0, { type: "IDLE_TICK", idleSeconds, hour }]], t0)
+
+    expect(tick(defaults.boredAfter - 1)).toBe("idle")
+    expect(tick(defaults.boredAfter)).toBe("bored")
+    expect(tick(defaults.sleepAfter)).toBe("sleeping")
+    expect(tick(defaults.boredAfter, 2)).toBe("sleeping")
+  })
+
+  test("the late-night window can wrap past midnight", () => {
+    expect([22, 23, 0, 5, 6].map((hour) => isLate(hour, defaults))).toEqual([false, true, true, true, false])
+    expect(isLate(14, { ...defaults, lateFrom: 13, lateUntil: 15 })).toBe(true)
+  })
+})
+
+describe("attention and presence", () => {
+  test("finishing while away raises attention until the user is back or notices", () => {
+    const base = [
+      [t0, { type: "PRESENCE", away: true }],
+      [t0, { type: "GEN_START", id: "g" }],
+      [t0, { type: "GEN_END", id: "g", ok: false }],
+    ] as const
+
+    const later = t0 + 10
+
+    expect(run(base, later)).toBe("attention")
+    expect(run([...base, [later, { type: "NOTICED" }]], later)).toBe("idle")
+    expect(run([...base, [later, { type: "PRESENCE", away: false }]], later)).toBe("idle")
+  })
+
+  test("permissions resolve individually", () => {
+    const steps = [
+      [t0, { type: "PERMISSION_REQUESTED", id: "a" }],
+      [t0, { type: "PERMISSION_REQUESTED", id: "b" }],
+      [t0, { type: "PERMISSION_RESOLVED", id: "a" }],
+    ] as const
+
+    expect(run(steps, t0)).toBe("needs_permission")
+    expect(run([...steps, [t0, { type: "PERMISSION_RESOLVED", id: "b" }]], t0)).toBe("idle")
+  })
+})
+
+describe("the machine", () => {
+  test("overlays layer on the base state and clear while hidden", () => {
+    const machine = createStateMachine(defaults, t0)
+
+    machine.dispatch({ type: "SYSTEM_STATS", cpu: 95, memory: 40, battery: { level: 10, charging: false } }, t0)
+    machine.dispatch({ type: "IDLE_TICK", idleSeconds: 0, hour: 1 }, t0)
+    expect(machine.view()).toMatchObject({ state: "idle", overlays: ["strained", "tired", "low_battery"] })
+
+    machine.dispatch({ type: "FULLSCREEN_ON" }, t0)
+    expect(machine.view()).toMatchObject({ state: "hidden", overlays: [] })
+  })
+
+  test("listeners hear only visible changes, and since tracks when the state began", () => {
+    const machine = createStateMachine(defaults, t0)
+    const seen: string[] = []
+
+    machine.subscribe((view) => seen.push(`${view.state}@${view.since}`))
+    machine.dispatch({ type: "IDLE_TICK", idleSeconds: 1, hour: 12 }, t0 + 1)
+    machine.dispatch({ type: "GEN_START", id: "g" }, t0 + 2)
+    machine.dispatch({ type: "GEN_START", id: "g" }, t0 + 3)
+    machine.dispatch({ type: "GEN_END", id: "g", ok: true }, t0 + 4)
+
+    expect(seen).toEqual([`thinking@${t0 + 2}`, `success@${t0 + 4}`])
+    expect(machine.nextChange()).toBe(t0 + 4 + defaults.successMs)
+    machine.tick(t0 + 4 + defaults.successMs)
+    expect(seen.at(-1)).toBe(`idle@${t0 + 4 + defaults.successMs}`)
+  })
+
+  test("nextChange schedules the long-task switch", () => {
+    const machine = createStateMachine(defaults, t0)
+
+    machine.dispatch({ type: "TOOL_START", id: "t" }, t0)
+    expect(machine.nextChange()).toBe(t0 + defaults.longTaskAfter * 1000)
+    expect(machine.tick(t0 + defaults.longTaskAfter * 1000).state).toBe("long_task")
+  })
+
+  test("new thresholds apply at once", () => {
+    const machine = createStateMachine(defaults, t0)
+
+    machine.dispatch({ type: "IDLE_TICK", idleSeconds: 120, hour: 12 }, t0)
+    expect(machine.view().state).toBe("idle")
+    machine.configure({ ...defaults, boredAfter: 60 }, t0)
+    expect(machine.view().state).toBe("bored")
+  })
+})
+
+describe("event bus", () => {
+  test("delivers in order, isolates a failing listener, and unsubscribes", () => {
+    const errors: string[] = []
+    const bus = createEventBus((error) => errors.push(error.message))
+    const seen: string[] = []
+
+    bus.subscribe(() => {
+      throw new Error("boom")
+    })
+    const stop = bus.subscribe((event) => seen.push(event.type))
+
+    bus.emit({ type: "USER_INPUT" })
+    stop()
+    bus.emit({ type: "ERROR" })
+
+    expect(seen).toEqual(["USER_INPUT"])
+    expect(errors).toEqual(["boom", "boom"])
+  })
+})
