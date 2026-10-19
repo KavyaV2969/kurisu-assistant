@@ -384,7 +384,8 @@ timing or text.
 - The reader never awaits HTTP, storage-heavy work or B. B's listeners run later and are never awaited; a failing or
   stalled listener changes nothing.
 - Native work in a ready association blocks it with `external-activity` (the work is observed, never adopted). A block
-  never lifts automatically; a stronger reason (divergence, identity change, missing session) may replace a weaker one.
+  stays in place, except for the evidenced browser compatibility recovery in section 16; a stronger reason
+  (divergence, identity change, missing session) may replace a weaker one.
 
 ### Reconciliation
 
@@ -417,7 +418,8 @@ No transcript or event journal is stored.
 
 - A session that was verified once (it has a checkpoint) is never recreated: a transient read failure no longer erases
   that fact, and a later missing answer blocks it as `missing-session`.
-- Blocked runs can be refreshed read-only: their execution facts update, and the block stays.
+- Blocked runs can be refreshed read-only: their execution facts update, and the block stays except for section 16's
+  evidenced browser compatibility recovery.
 - Each operation resolves one endpoint and inspects and acts through that same client.
 
 ## 14. One durable, safe submission route (Milestone 5)
@@ -601,3 +603,25 @@ unreadable envelope is left unchanged and blocks new work. No report body, trans
 Development builds of the KURISU renderer publish `window.kurisuHarness` (`kurisu/harness.ts`): the production Ipc
 client's methods and a bounded log of received events, for driving bridge acceptance from a test driver. Production
 bundles do not include it, it renders nothing, and it is not the product composer.
+
+## 16. Native browser attachment compatibility
+
+The native browser plugin appends `{ action: "browser", resource: "*", effect: "allow" }` when a desktop pane attaches
+to a session. The shared association comparison accepts extra copies of this exact rule: consuming requested rules
+in their original order must account for every other observed rule. Missing requested rules, reordered requested rules,
+other actions/resources/effects and all other configuration differences still diverge. Preparation, reconciliation,
+submission and interruption use this same comparison. No public API or persisted schema changes.
+
+Requested permissions remain immutable and every observed rule remains visible. This is an explicit permission-policy
+exception: native browser access may override a requested browser deny/ask without another decision, and a grant left
+by a crashed service is accepted too. The public rule has no writer provenance. No native rule is added, removed or
+adopted by KURISU. See [the decision and traced writer](native-browser-permission.md).
+
+For associations blocked by older builds, only a `divergent-configuration` block naming exactly `permissions` may lift.
+A fresh reconciliation on the current connection must be complete and unchanged by newer events, verify the original
+session checkpoint and all requested configuration, still find an extra browser grant, and find no external activity.
+The local ready state is persisted before publishing it; failed recording keeps the block and withdraws readiness.
+Revalidation sends no prompt, resume or control operation. An exact match after the grant disappeared does not prove
+what caused the historical block, so that block stays; reopen the native session view and reconcile to establish the
+browser exception. Configuration blocks retain all subsequently observed divergent fields, so a later model change
+cannot be forgotten and then cleared as a browser-only block. Other block reasons never lift through this path.

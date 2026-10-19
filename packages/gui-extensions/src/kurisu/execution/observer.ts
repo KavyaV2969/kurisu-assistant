@@ -1334,19 +1334,29 @@ export function createObserver(input: {
     }
   }
 
-  // Blocks further managed work. A block never lifts automatically; a stronger reason may replace a weaker one.
+  // Blocks further managed work. Only a freshly evidenced browser-grant compatibility block may lift in refresh.
   const block = (state: RunState, reason: Block, divergent?: ObservedConfiguration["divergent"]) => {
     const current = state.record.preparation
 
     if (current.state !== "ready" && current.state !== "blocked") return
 
-    if (current.state === "blocked" && rank(current.reason) >= rank(reason)) return
+    const fields =
+      current.state === "blocked" && current.reason === "divergent-configuration" && reason === current.reason
+        ? [...new Set([...(current.divergent ?? []), ...(divergent ?? [])])]
+        : divergent
+
+    if (
+      current.state === "blocked" &&
+      rank(current.reason) >= rank(reason) &&
+      !(reason === current.reason && (fields?.length ?? 0) > (current.divergent?.length ?? 0))
+    )
+      return
 
     const preparation: Preparation = {
       state: "blocked",
       at: Date.now(),
       reason,
-      divergent: divergent && divergent.length > 0 ? divergent : undefined,
+      divergent: fields && fields.length > 0 ? fields : undefined,
     }
 
     if (!input.references.update(state.record.run, (record) => ({ ...record, preparation }))) {
@@ -1460,6 +1470,33 @@ export function createObserver(input: {
       if (pending) clearTimeout(pending.timer)
       retries.delete(run)
       state.failure = undefined
+      const preparation = state.record.preparation
+
+      // Old builds blocked native-view handoffs. Recover only while the extra grant still proves the exception;
+      // an exact match alone cannot explain a historical block, and stale/incomplete reads never lift one.
+      if (
+        preparation.state === "blocked" &&
+        preparation.reason === "divergent-configuration" &&
+        preparation.divergent?.length === 1 &&
+        preparation.divergent[0] === "permissions" &&
+        state.record.checkpoint &&
+        !facts.value.incomplete &&
+        state.origin !== "external" &&
+        facts.value.session
+      ) {
+        const verdict = association(state.record, facts.value.session)
+
+        if (verdict.kind === "match" && verdict.browserGrant) {
+          const ready: Preparation = { state: "ready", at: Date.now() }
+
+          const written = input.references.update(run, (record) => ({ ...record, preparation: ready }))
+
+          if (written) state.record = { ...state.record, preparation: ready }
+
+          if (!written) fail(state, "recording-failed")
+        }
+      }
+
       // Every stream gap still open ends here, including any a previous instance recorded before it was reloaded.
       const now = Date.now()
       const first = state.gaps.find((item) => item.source === "event-stream" && item.until === undefined)

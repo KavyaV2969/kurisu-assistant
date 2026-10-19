@@ -155,7 +155,11 @@ export function association(
 
   if (fields.length > 0) return { kind: "divergent", fields, checkpoint } as const
 
-  return { kind: "match", checkpoint } as const
+  return {
+    kind: "match",
+    checkpoint,
+    browserGrant: (session.permissions?.length ?? 0) > record.configuration.permissions.length,
+  } as const
 }
 
 // Exact comparison: the service stores the directory it was given, and a remote workspace must not be resolved
@@ -174,8 +178,7 @@ function differences(requested: RunConfiguration, session: NativeSession) {
   )
     fields.push("model")
 
-  if (JSON.stringify(rules(session.permissions ?? [])) !== JSON.stringify(rules(requested.permissions)))
-    fields.push("permissions")
+  if (!permissionsMatch(requested.permissions, session.permissions ?? [])) fields.push("permissions")
 
   return fields
 }
@@ -186,6 +189,18 @@ function variant(model: RunConfiguration["model"]) {
   return model.variant ?? "default"
 }
 
-function rules(ruleset: RunConfiguration["permissions"]) {
-  return ruleset.map((rule) => [rule.action, rule.resource, rule.effect])
+function permissionsMatch(requested: Permission.Ruleset, observed: Permission.Ruleset) {
+  // The native browser plugin inserts this grant on attachment, even after a requested browser deny/ask.
+  // Consume requested rules first: only extra grants may be skipped, never a missing or reordered requested rule.
+  return (
+    observed.reduce((next, rule) => {
+      if (next < 0) return next
+      const expected = requested[next]
+
+      if (expected?.action === rule.action && expected.resource === rule.resource && expected.effect === rule.effect)
+        return next + 1
+
+      return rule.action === "browser" && rule.resource === "*" && rule.effect === "allow" ? next : -1
+    }, 0) === requested.length
+  )
 }

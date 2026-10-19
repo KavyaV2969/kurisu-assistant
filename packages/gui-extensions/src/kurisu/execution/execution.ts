@@ -367,7 +367,7 @@ export function createExecution(input: {
 
   /**
    * Checks a run's association read-only. A blocked run is still refreshed (its execution facts and, if stronger,
-   * its block reason), but nothing lifts the block. Never creates, moves, switches or updates anything native.
+   * its block reason). Only an evidenced native browser-grant block may lift. Never mutates anything native.
    */
   const validate = (run: RunId, signal?: AbortSignal) =>
     wait(

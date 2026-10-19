@@ -21,7 +21,7 @@ The execution bridge depends on these public client calls (traced and exercised 
   `/api/event`;
 - `session.create` (explicit `location`, caller `id`, `permissions`), `session.get`, `session.active`,
   `session.prompt` (caller `id`, explicit `delivery: "queue"`, `resume: true`), `session.inbox.list`,
-  `session.message.get` (exact delivered prompt ID), `message.list`; `session.interrupt` remains traced but not a live bridge operation;
+  `session.message.get` (exact delivered prompt ID), `message.list`, and `session.interrupt` (live since Milestone 6);
 - `permission.list/get` and `session.form.list` for observation only;
 - the `session.inbox.*`, `session.execution.*`, `session.step.*`, `session.text.*`, `session.tool.*`,
   `permission.asked/replied` and `form.*` event shapes and their `sessionID`, `inboxID`, `assistantMessageID`, tool
@@ -108,8 +108,15 @@ Observed and relied on; recheck on upstream merges:
   timeout?, shellID? }`; `status: "running"` means backgrounded. A backgrounded shell settles with a synthetic message
   whose metadata is `{ source: "shell", shellID, state }` (`core/src/shell/result.ts`). Other tools' metadata is not
   interpreted.
-- Opening a session in the desktop's native session view adds `{ action: "browser", resource: "*", effect: "allow" }`
-  to that session's permissions (observed in the isolated desktop before any decision; the writer was not identified).
-  KURISU treats any permission change as divergence, so after a native-UI handoff a run accepts no further submissions.
-  Resolving this needs a decision on which native permission additions a run may tolerate, or a handoff that does not
-  open the session view; until then it is a known limitation for continuing a run after a native-UI decision.
+- Opening the native session view attaches the browser pane; upstream's browser plugin appends
+  `{ action: "browser", resource: "*", effect: "allow" }` in `plugin-browser/src/connection.ts` (`grant` in `attach`).
+  KURISU accepts extra copies of exactly that rule while preserving every requested rule and its order. Full observed
+  permissions remain visible; requested configuration is never rewritten. This exception also applies to interruption
+  validation. Other permission, model, agent, workspace and identity changes still block. See the accepted
+  [browser policy](native-browser-permission.md) and execution-contract section 16.
+- This deliberately accepts upstream's automatic browser access, including when it overrides a requested browser
+  deny/ask or survives a crash. The rule has no writer provenance on the public surface; the exception recognises its
+  exact shape, not who wrote it. Detaching removes a matching grant, but switching sessions does not detach.
+- A saved permissions-only block can recover read-only only while a fresh, complete reconciliation finds an extra
+  browser grant, an otherwise matching verified identity/configuration, and no external activity. An exact match with
+  no extra grant cannot explain an old block and does not lift it. Other blocks remain in place.

@@ -2392,6 +2392,297 @@ const availableReport = async (execution: ReturnType<typeof owner>, request: typ
   return reply.report
 }
 
+describe("native browser permission compatibility", () => {
+  const browser = { action: "browser", resource: "*", effect: "allow" } as const
+
+  test.each([
+    {
+      name: "attachment",
+      requested: configuration.permissions,
+      observed: [...configuration.permissions, browser],
+      ready: true,
+    },
+    {
+      name: "replacement attachments",
+      requested: configuration.permissions,
+      observed: [browser, ...configuration.permissions, browser],
+      ready: true,
+    },
+    {
+      name: "requested browser rule",
+      requested: [...configuration.permissions, browser],
+      observed: [...configuration.permissions, browser, browser],
+      ready: true,
+    },
+    {
+      name: "requested browser denial",
+      requested: [...configuration.permissions, { ...browser, effect: "deny" }],
+      observed: [...configuration.permissions, { ...browser, effect: "deny" }, browser],
+      ready: true,
+    },
+    {
+      name: "removed requested rule",
+      requested: [...configuration.permissions, browser],
+      observed: configuration.permissions,
+      ready: false,
+    },
+    {
+      name: "reordered requested rules",
+      requested: configuration.permissions,
+      observed: [...configuration.permissions].reverse().concat(browser),
+      ready: false,
+    },
+    {
+      name: "other action",
+      requested: configuration.permissions,
+      observed: [...configuration.permissions, { ...browser, action: "shell" }],
+      ready: false,
+    },
+    {
+      name: "other resource",
+      requested: configuration.permissions,
+      observed: [...configuration.permissions, { ...browser, resource: "example.com" }],
+      ready: false,
+    },
+    {
+      name: "other effect",
+      requested: configuration.permissions,
+      observed: [...configuration.permissions, { ...browser, effect: "ask" }],
+      ready: false,
+    },
+  ])("$name retains the requested policy and all observed rules", async (item) => {
+    const stand = service()
+    const execution = owner({ url: stand.url, store: memoryStore().store })
+    const requested = Schema.decodeUnknownSync(RunConfiguration)({ ...configuration, permissions: item.requested })
+    const run = await execution.prepare({ configuration: requested })
+
+    if (run.result !== "ready") throw new Error("expected a prepared session")
+    const stored = stand.sessions.get(run.session)
+
+    if (!stored) throw new Error("expected the native session")
+    stand.sessions.set(run.session, { ...stored, permissions: item.observed })
+    const result = await execution.validate(run.run)
+    expect(result.result).toBe(item.ready ? "ready" : "blocked")
+    await execution.reconcile(run.run)
+    const snapshot = execution.getExecution(run.run)
+    expect(snapshot).toMatchObject({
+      result: "available",
+      snapshot: { requested, observed: { permissions: item.observed } },
+    })
+    expect(stand.created[0]?.permissions).toEqual(item.requested)
+    expect(stand.prompted).toHaveLength(0)
+    expect(stand.interrupts).toHaveLength(0)
+  })
+
+  test("native handoff preserves stop, detach, continuation and reload without replay", async () => {
+    const stand = service()
+    const memory = memoryStore()
+    const controller = new AbortController()
+    const watch = observed({ url: stand.url, store: memory.store, signal: controller.signal })
+    const run = await runningSubmission(stand, watch, "browser-handoff")
+    const stored = stand.sessions.get(run.session)
+
+    if (!stored) throw new Error("expected the native session")
+    stand.sessions.set(run.session, { ...stored, permissions: [...configuration.permissions, browser, browser] })
+    stand.push(
+      durable("session.permissions", run.session, { permissions: [...configuration.permissions, browser, browser] }, 4),
+    )
+    await watch.execution.reconcile(run.run)
+    await until(() => watch.latest(run.run)?.observation.readiness === "ready")
+    expect(watch.latest(run.run)?.preparation.state).toBe("ready")
+    expect(
+      stopThroughIpc(watch.execution, { run: run.run, submission: run.submission, operationKey: "browser-stop" })
+        .result,
+    ).toBe("recorded")
+    await until(() => stand.interrupts.length === 1)
+    expect(stand.interrupts).toEqual([{ session: run.session, resume: "false" }])
+    stand.active.delete(run.session)
+    complete(stand, run.session, run.prompt, 10)
+    await until(() => watch.latest(run.run)?.submission?.released !== undefined)
+
+    // Detachment removes only the plugin grants; a continuation still uses the immutable requested policy.
+    stand.sessions.set(run.session, stored)
+    stand.push(durable("session.permissions", run.session, { permissions: configuration.permissions }, 20))
+    await watch.execution.reconcile(run.run)
+    await until(() => watch.latest(run.run)?.observation.readiness === "ready")
+    const next = recordedReply(submitThroughIpc(watch.execution, continueRun("browser-continue", run.run)))
+    await until(() => stand.prompted.length === 2)
+    expect(sessionOf(watch, next.run)).toBe(run.session)
+    complete(stand, run.session, next.prompt, 30)
+    await until(() => watch.latest(run.run)?.submission?.released !== undefined)
+    stand.sessions.set(run.session, { ...stored, permissions: [...configuration.permissions, browser] })
+    controller.abort()
+    const restored = observed({ url: stand.url, store: memory.store })
+    await restored.execution.restore()
+    await until(() => restored.latest(run.run)?.observation.readiness === "ready")
+    expect(restored.latest(run.run)?.preparation.state).toBe("ready")
+    expect(stand.prompted).toHaveLength(2)
+    expect(stand.interrupts).toHaveLength(1)
+    expect(stand.created).toHaveLength(1)
+    expect(restored.latest(run.run)?.requested.permissions).toEqual(configuration.permissions)
+  })
+
+  test.each([
+    {
+      reason: "divergent-configuration",
+      divergent: ["permissions"],
+      observed: [...configuration.permissions, browser],
+      ready: true,
+    },
+    {
+      reason: "divergent-configuration",
+      divergent: ["permissions"],
+      observed: [...configuration.permissions, browser],
+      ready: false,
+      incomplete: true,
+    },
+    {
+      reason: "divergent-configuration",
+      divergent: ["permissions", "model"],
+      observed: [...configuration.permissions, browser],
+      ready: false,
+    },
+    {
+      reason: "divergent-configuration",
+      divergent: ["permissions"],
+      observed: configuration.permissions,
+      ready: false,
+    },
+    {
+      reason: "divergent-configuration",
+      divergent: ["permissions"],
+      observed: [...configuration.permissions, browser, { ...browser, action: "shell" }],
+      ready: false,
+    },
+    { reason: "external-activity", observed: [...configuration.permissions, browser], ready: false },
+    { reason: "missing-session", observed: [...configuration.permissions, browser], ready: false },
+    { reason: "identity-changed", observed: [...configuration.permissions, browser], ready: false },
+  ])("restores only an evidenced browser-only block ($reason / $divergent / $ready)", async (item) => {
+    const stand = service()
+    const memory = memoryStore()
+    const controller = new AbortController()
+    const watch = observed({ url: stand.url, store: memory.store, signal: controller.signal })
+    const run = await finishedRun(stand, watch, "browser-old-block")
+    const stored = stand.sessions.get(run.session)
+
+    if (!stored) throw new Error("expected the native session")
+    controller.abort()
+    memory.store.set({
+      version: 4,
+      runs: watch.execution.runs()?.map((record) => ({
+        ...record,
+        preparation: {
+          state: "blocked",
+          at: Date.now(),
+          reason: item.reason,
+          divergent: item.divergent ?? [],
+        },
+      })),
+    })
+    stand.sessions.set(run.session, { ...stored, permissions: item.observed })
+
+    if (item.incomplete)
+      Array.from({ length: 64 }, () => SessionID.create()).forEach((id) =>
+        stand.sessions.set(id, { ...stored, id, parentID: run.session }),
+      )
+
+    const restored = observed({ url: stand.url, store: memory.store })
+    await restored.execution.restore()
+    await until(() => restored.latest(run.run)?.observation.readiness === "ready")
+    expect(restored.latest(run.run)?.preparation.state).toBe(item.ready ? "ready" : "blocked")
+    expect(stand.prompted).toHaveLength(1)
+    expect(stand.interrupts).toHaveLength(0)
+    expect(stand.created).toHaveLength(1)
+  })
+
+  test("a stale browser-only read cannot lift an old block after a model change", async () => {
+    const stand = service()
+    const memory = memoryStore()
+    const controller = new AbortController()
+    const watch = observed({ url: stand.url, store: memory.store, signal: controller.signal })
+    const run = await finishedRun(stand, watch, "browser-stale-block")
+    const stored = stand.sessions.get(run.session)
+
+    if (!stored) throw new Error("expected the native session")
+    controller.abort()
+    memory.store.set({
+      version: 4,
+      runs: watch.execution
+        .runs()
+        ?.map((record) => ({
+          ...record,
+          preparation: {
+            state: "blocked",
+            at: Date.now(),
+            reason: "divergent-configuration",
+            divergent: ["permissions"],
+          },
+        })),
+    })
+    stand.sessions.set(run.session, { ...stored, permissions: [...configuration.permissions, browser] })
+    const gate = Promise.withResolvers<void>()
+    stand.control.holdActive = gate.promise
+    const before = stand.requests.filter((request) => request === "GET /api/session/active").length
+    const restored = observed({ url: stand.url, store: memory.store })
+    const restoring = restored.execution.restore()
+    await until(() => stand.requests.filter((request) => request === "GET /api/session/active").length > before)
+    stand.sessions.set(run.session, {
+      ...stored,
+      model: { providerID: "other", id: "model" },
+      permissions: [...configuration.permissions, browser],
+    })
+    stand.push(durable("session.model.selected", run.session, { model: { providerID: "other", id: "model" } }, 100))
+    await until(() => restored.latest(run.run)?.observation.reconciliation.state === "stale")
+    gate.resolve()
+    await restoring
+    await until(() => restored.latest(run.run)?.observation.readiness === "ready")
+    expect(restored.snapshots.every((snapshot) => snapshot.preparation.state === "blocked")).toBe(true)
+    expect(stand.prompted).toHaveLength(1)
+    expect(stand.interrupts).toHaveLength(0)
+  })
+
+  test("an old permissions block retains a subsequently observed model divergence", async () => {
+    const stand = service()
+    const memory = memoryStore()
+    const controller = new AbortController()
+    const watch = observed({ url: stand.url, store: memory.store, signal: controller.signal })
+    const run = await finishedRun(stand, watch, "browser-model-block")
+    const stored = stand.sessions.get(run.session)
+
+    if (!stored) throw new Error("expected the native session")
+    controller.abort()
+    memory.store.set({
+      version: 4,
+      runs: watch.execution.runs()?.map((record) => ({
+        ...record,
+        preparation: {
+          state: "blocked",
+          at: Date.now(),
+          reason: "divergent-configuration",
+          divergent: ["permissions"],
+        },
+      })),
+    })
+    stand.sessions.set(run.session, {
+      ...stored,
+      model: { providerID: "other", id: "model" },
+      permissions: [...configuration.permissions, browser],
+    })
+    const restored = observed({ url: stand.url, store: memory.store })
+    await restored.execution.restore()
+    await until(() => restored.latest(run.run)?.observation.readiness === "ready")
+    expect(restored.latest(run.run)?.preparation).toMatchObject({
+      state: "blocked",
+      divergent: ["permissions", "model"],
+    })
+    stand.sessions.set(run.session, { ...stored, permissions: [...configuration.permissions, browser] })
+    await restored.execution.reconcile(run.run)
+    expect(restored.latest(run.run)?.preparation.state).toBe("blocked")
+    expect(stand.prompted).toHaveLength(1)
+    expect(stand.interrupts).toHaveLength(0)
+  })
+})
+
 describe("attribution and child safety", () => {
   test("external input cannot borrow the delivered managed submission; an exact older message keeps its owner", async () => {
     const stand = service()
@@ -2704,7 +2995,9 @@ describe("factual reports", () => {
     const restored = observed({ url: stand.url, store: memory.store })
     await restored.execution.restore()
     await until(() => restored.latest(first.run)?.observation.readiness === "ready")
-    expect(await availableReport(restored.execution, { run: first.run, submission: first.submission })).toEqual(original)
+    expect(await availableReport(restored.execution, { run: first.run, submission: first.submission })).toEqual(
+      original,
+    )
 
     // Native input that arrived before a busy period ended is excluded, disclosed, and makes the report incomplete.
     const other = service()

@@ -229,3 +229,38 @@ repository-wide warnings predate this work). No public Protocol, Server or gener
 
 Not verified: a physical human click in the native UI, A's finished interface, B's character runtime, a real model,
 a remote server, and a lost interrupt acknowledgement or process death during a stop against the live service.
+
+## Execution-module closeout: native browser compatibility
+
+Verified on 19 October 2026 against `39cdec6a67` plus this follow-up. The exact tested source fingerprint and sanitized
+live results are in [browser-permission-closeout/smoke.json](evidence/browser-permission-closeout/smoke.json).
+The [accepted policy](native-browser-permission.md) permits only extra `browser`/`*`/`allow` rules while retaining the
+requested rules and their order. Preparation, reconciliation, continuation and interruption share the comparison.
+Every observed permission stays visible; requested configuration stays immutable. This deliberately permits upstream's
+automatic browser access, including after a requested browser deny/ask or a crash.
+
+- **Fixture:** 20 new cases cover attachment/replacement grants, requested browser rules, missing/reordered rules,
+  other actions/resources/effects, stop/detach/continuation/reload, existing permissions-only blocks, incomplete or stale
+  reconciliation, and model divergence. Each passed 10 repetitions (200 checks). A permissions-only block accumulates
+  any subsequently observed configuration differences, so reverting a model cannot accidentally make it recoverable.
+- **Fresh live bridge:** a disposable `kurisu:dev --mock` profile was driven through the development renderer's
+  production Ipc client. Opening the native session view added the browser rule while the run stayed ready. A native
+  Allow once handler was invoked on its visible control with a synthetic DOM click; a same-session continuation then
+  remained possible. A later permission-waiting write was interrupted through KURISU after that same native handoff:
+  acknowledged `true`, ending observed `interrupted { user }`, and the interrupted file was absent.
+- **Recovery:** after renderer reload and a full launcher/app restart, the run remained ready, the original submission
+  and stop keys returned duplicates, and all four reports rebuilt at version 1. Read-only native history contained
+  exactly the four recorded prompt IDs, with no pending inbox. Both approved files existed. Historical blocked-run
+  recovery and attachment removal are fixture coverage, not claimed as live checks.
+- **Checks:** final package suite **285 pass, 0 fail**; changed-file lint and `git diff --check` pass; root
+  `bun run check` passed all 35 typecheck tasks with no lint errors. One earlier full-suite run hit the unrelated
+  Office worker bitmap cleanup test's 20 ms timing assumption; its file passed 10 repetitions (60 tests) and the full
+  suite then passed. That implementation was untouched.
+
+The initial smoke driver had an async polling error and a click timeout; these are disclosed in the evidence, and the
+approval/stop observations were rechecked with explicit awaited Ipc polling. A premature stop was safely rejected as
+`not-active` before any intent was recorded. No custom permission/question reply API or upstream patch was added.
+
+C's execution module is complete for this pinned local integration and accepted browser policy. A's product interface,
+B's runtime, physical mouse input, real models and remote servers remain outside this acceptance. The native atomic
+admission/interrupt precondition and denial/restart limitations documented in compatibility.md still apply.

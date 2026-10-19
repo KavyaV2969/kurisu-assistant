@@ -1,11 +1,11 @@
 # execution
 
-Thin OpenCode bridge over existing contracts, plus the native Claude Agent adapter and lazy worker (Stage 5).
+Thin OpenCode execution bridge over existing public contracts.
 
 The single main-owned execution owner. It sends one native prompt per recorded submission (never a replay or an
 automatic retry after a dispatch attempt), stops a submission's session on request, and builds factual reports. It
 never answers permissions or questions: those stay in the native UI. Semantics: `docs/kurisu/execution-contract.md`,
-sections 12 (preparation), 13 (observation), 14 (submission) and 15 (interruption and reports).
+sections 12 (preparation), 13 (observation), 14 (submission), 15 (interruption and reports) and 16 (native browser compatibility).
 
 | File | Responsibility |
 |---|---|
