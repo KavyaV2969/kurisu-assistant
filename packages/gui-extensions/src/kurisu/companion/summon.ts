@@ -2,7 +2,7 @@ import type { BrowserWindow } from "electron"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import type { CompanionView, Forwarded, LauncherReply, LauncherSubmission, SharedConfiguration } from "./contract"
 import { centre } from "./placement"
-import { trayIcon } from "./tray-icon"
+import { trayIcon, trayIconWaiting } from "./tray-icon"
 
 /** The summonable companion's sizes, DIPs (SPEC.md §3.5). */
 export const launcherSizes = {
@@ -30,6 +30,8 @@ export interface LauncherInput {
   forward(request: Forwarded, window: number): void
   /** Asks one app window to show a session (the Ipc `session` event). */
   session(target: { readonly server: string; readonly session: string }, window: number): void
+  /** How long a forwarded submission may wait for its answer, ms; defaults to 20 s (tests shorten it). */
+  readonly answerTimeout?: number
   /** The tray menu's toggles, owned by the companion. */
   readonly tray: {
     readonly enabled: () => boolean
@@ -45,6 +47,13 @@ export interface Launcher {
   state(): LauncherState
   /** Shows the command bar on the display under the pointer and focuses it. */
   summon(): void
+  /**
+   * Shows how many requests wait for the user on the tray icon and tooltip, so they stay discoverable while every
+   * companion window is hidden.
+   *
+   * @param waiting - The number of waiting requests.
+   */
+  waiting(waiting: number): void
   /** Hides the window; work continues. */
   dismiss(): void
   /** Grows to the expanded companion. */
@@ -75,11 +84,13 @@ export interface Launcher {
    */
   report(window: number, configuration: SharedConfiguration): void
   /**
-   * Shows a session in the last focused app window and brings it to the front ("technical details").
+   * Shows a session in the last focused app window and brings it to the front ("technical details", a request's own
+   * session).
    *
    * @param target - The server and session.
+   * @returns False when no app window is open to show it.
    */
-  openSession(target: { readonly server: string; readonly session: string }): void
+  openSession(target: { readonly server: string; readonly session: string }): boolean
 }
 
 /**
@@ -94,6 +105,9 @@ export function createLauncher(input: LauncherInput): Launcher {
   let surface: SurfaceWindow | undefined
   let electron: typeof import("electron") | undefined
   let tray: Electron.Tray | undefined
+  let pending = 0
+  // False when another app owns the summon shortcut: the tray says so and stays the way in.
+  let shortcut = true
   const waiting = new Map<string, (reply: LauncherReply) => void>()
   // Each app window's new-task configuration; launcher submissions go to the last focused one.
   const configurations = new Map<number, SharedConfiguration>()
@@ -169,6 +183,22 @@ export function createLauncher(input: LauncherInput): Launcher {
     else summon()
   }
 
+  // The tray's icon and tooltip: waiting requests, and a shortcut taken by another app.
+  const refreshTray = () => {
+    if (!tray || !electron) return
+    tray.setImage(electron.nativeImage.createFromDataURL(pending > 0 ? trayIconWaiting : trayIcon))
+
+    const count = input.t(pending === 1 ? "companion.tray.waiting.one" : "companion.tray.waiting.other")
+
+    const parts = [
+      input.t("companion.tray.tooltip"),
+      pending > 0 ? count.replace("{{count}}", String(pending)) : "",
+      shortcut ? "" : input.t("companion.tray.shortcutTaken"),
+    ]
+
+    tray.setToolTip(parts.filter((part) => part !== "").join(" · "))
+  }
+
   const startSystem = async () => {
     // Shortcut and tray belong to a running desktop app only.
     if (!process.versions.electron) return
@@ -182,8 +212,8 @@ export function createLauncher(input: LauncherInput): Launcher {
       if (configurations.delete(window.id)) input.changed()
     })
 
-    // Another app may own the shortcut; the tray still summons.
-    if (!globalShortcut.register(summonShortcut, toggle)) console.warn("kurisu: summon shortcut unavailable", summonShortcut)
+    // Another app may own the shortcut; the tray says so and still summons.
+    shortcut = globalShortcut.register(summonShortcut, toggle)
 
     const menu = () =>
       Menu.buildFromTemplate([
@@ -201,12 +231,14 @@ export function createLauncher(input: LauncherInput): Launcher {
           click: () => input.tray.setDnd(!input.tray.dnd()),
         },
         { type: "separator" },
-        // Quits the desktop app only; the background service and its running work continue (service model).
+        // Quits the desktop app. OpenCode's background service is a separate process the app adopts or starts
+        // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
+        // observing until the next start. Not yet verified end to end.
         { label: input.t("companion.menu.quit"), click: () => app.quit() },
       ])
 
     tray = new Tray(nativeImage.createFromDataURL(trayIcon))
-    tray.setToolTip(input.t("companion.tray.tooltip"))
+    refreshTray()
     tray.on("click", summon)
     // Built when opened, so the checkboxes show the current choices.
     tray.on("right-click", () => tray?.popUpContextMenu(menu()))
@@ -226,6 +258,11 @@ export function createLauncher(input: LauncherInput): Launcher {
   return {
     state: () => state,
     summon,
+    waiting(count) {
+      if (count === pending) return
+      pending = count
+      refreshTray()
+    },
     dismiss,
     expand() {
       if (!surface) return
@@ -247,7 +284,7 @@ export function createLauncher(input: LauncherInput): Launcher {
         const timer = setTimeout(() => {
           waiting.delete(id)
           resolve({ message: input.t("companion.launcher.noAnswer"), run: null })
-        }, answerTimeout)
+        }, input.answerTimeout ?? answerTimeout)
 
         waiting.set(id, (reply) => {
           clearTimeout(timer)
@@ -275,12 +312,14 @@ export function createLauncher(input: LauncherInput): Launcher {
     openSession(session) {
       const window = target()
 
-      if (!window) return
+      if (!window) return false
 
       if (window.isMinimized()) window.restore()
       window.show()
       window.focus()
       input.session(session, window.id)
+
+      return true
     },
   }
 }

@@ -23,8 +23,6 @@ type Execution = IpcClient<typeof Kurisu.spec>
 const expressionOf = (state: CompanionView["state"] | undefined): Expression => {
   if (state === "thinking" || state === "working" || state === "long_task") return "thinking"
 
-  if (state === "success") return "happy"
-
   if (state === "error" || state === "needs_permission") return "worried"
 
   return "neutral"
@@ -147,7 +145,7 @@ export default function Launcher(props: {
         onClick={() => {
           const target = session()
 
-          if (target) call((client) => client.openSession(target))
+          if (target) call(async (client) => void (await client.openSession(target)))
         }}
       >
         {ctx.t("companion.launcher.technical")}
@@ -220,7 +218,21 @@ export default function Launcher(props: {
             </>
           }
         >
-          <View shared={props.shared} submitter={submitter} layout="companion" title={title()} actions={actions} />
+          <View
+            shared={props.shared}
+            submitter={submitter}
+            layout="companion"
+            title={title()}
+            actions={actions}
+            onOpenSession={async (server, session) => {
+              const client = companion()
+
+              if (!client) return ctx.t("connection.unavailable")
+              const opened = await client.openSession({ server, session }, { signal: ctx.signal }).catch(() => false)
+
+              return opened ? undefined : ctx.t("companion.launcher.noWindow")
+            }}
+          />
         </Show>
       </div>
     </div>

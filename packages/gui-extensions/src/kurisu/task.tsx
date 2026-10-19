@@ -1,6 +1,6 @@
 import { Button } from "@opencode/ui/button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
-import { For, Show } from "solid-js"
+import { createSignal, For, Show } from "solid-js"
 import { useExtension } from "../sdk"
 import type { SessionRef } from "../sdk"
 import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
@@ -133,6 +133,11 @@ export function TaskCard(props: {
   onRefreshReport(): void
   /** The run's activity lines, oldest first. */
   activity: readonly ActivityLine[]
+  /**
+   * Opens a request's own session in OpenCode, where it is answered; resolves with why it could not, else undefined.
+   * Undefined hides the control.
+   */
+  onOpenSession?: (server: string, session: string) => Promise<string | undefined>
 }) {
   const ctx = useExtension<typeof definition>()
   const locale = () => ctx.locale.locale()
@@ -187,7 +192,9 @@ export function TaskCard(props: {
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
           <For each={props.run.interactions}>
-            {(item) => <InteractionRow item={item} here={item.session === props.currentSession} />}
+            {(item) => (
+              <InteractionRow item={item} here={item.session === props.currentSession} onOpen={props.onOpenSession} />
+            )}
           </For>
         </ul>
       </Show>
@@ -238,8 +245,13 @@ export function TaskCard(props: {
  * One pending request, with its exact details. The answer is given in OpenCode's own prompt, so this row never offers
  * an approval of its own and never rewrites what is being authorised.
  */
-function InteractionRow(props: { item: PendingInteraction; here: boolean }) {
+function InteractionRow(props: {
+  item: PendingInteraction
+  here: boolean
+  onOpen: ((server: string, session: string) => Promise<string | undefined>) | undefined
+}) {
   const ctx = useExtension<typeof definition>()
+  const [failure, setFailure] = createSignal<string>()
 
   return (
     <li class="flex flex-col gap-0.5 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="alert">
@@ -259,6 +271,25 @@ function InteractionRow(props: { item: PendingInteraction; here: boolean }) {
       <span class="text-12-regular text-v2-text-text-muted">
         {props.here ? ctx.t("run.interaction.here") : ctx.t("run.interaction.elsewhere", { session: props.item.session })}
       </span>
+      <Show when={props.here ? undefined : props.onOpen}>
+        {(open) => (
+          <Button
+            class="self-start"
+            size="small"
+            variant="neutral"
+            onClick={async () => setFailure(await open()(props.item.server, props.item.session))}
+          >
+            {ctx.t("run.interaction.open")}
+          </Button>
+        )}
+      </Show>
+      <Show when={failure()}>
+        {(message) => (
+          <span class="text-12-regular text-text-danger-base" role="alert">
+            {message()}
+          </span>
+        )}
+      </Show>
     </li>
   )
 }

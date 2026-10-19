@@ -21,7 +21,8 @@ describe("states from events", () => {
   test.each<[string, readonly CompanionEvent[], CharacterState]>([
     ["nothing happened", [], "idle"],
     ["generation started", [{ type: "GEN_START", id: "g" }], "thinking"],
-    ["first token arrived", [{ type: "GEN_START", id: "g" }, { type: "FIRST_TOKEN", id: "g" }], "speaking"],
+    // Text arriving is not speech: only audio playback (SPEAKING_START) is.
+    ["first output arrived", [{ type: "GEN_START", id: "g" }, { type: "FIRST_TOKEN", id: "g" }], "thinking"],
     ["a tool runs", [{ type: "TOOL_START", id: "t" }], "working"],
     ["mic is capturing", [{ type: "LISTENING_START" }], "listening"],
     ["speech plays", [{ type: "SPEAKING_START" }], "speaking"],
@@ -43,10 +44,10 @@ describe("priority", () => {
     speaking: [{ type: "SPEAKING_START" }],
     working: [{ type: "TOOL_START", id: "t" }],
     thinking: [{ type: "GEN_START", id: "g2" }],
-    success: [{ type: "GEN_START", id: "g1" }, { type: "GEN_END", id: "g1", ok: true }],
+    finished: [{ type: "GEN_START", id: "g1" }, { type: "GEN_END", id: "g1", ok: true }],
   }
 
-  const order: readonly CharacterState[] = ["hidden", "needs_permission", "error", "listening", "speaking", "working", "thinking", "success"]
+  const order: readonly CharacterState[] = ["hidden", "needs_permission", "error", "listening", "speaking", "working", "thinking", "finished"]
   const pairs = order.flatMap((high, index) => order.slice(index + 1).map((low) => [high, low] as const))
 
   test.each(pairs)("%s outranks %s", (high, low) => {
@@ -55,7 +56,7 @@ describe("priority", () => {
     expect(run(events.map((event) => [t0, event] as const), t0)).toBe(high)
   })
 
-  test("attention outranks waking and the idle family, and loses to success", () => {
+  test("attention outranks waking and the idle family, and loses to finished", () => {
     const away: CompanionEvent = { type: "PRESENCE", away: true }
 
     const steps = [
@@ -64,14 +65,14 @@ describe("priority", () => {
       [t0, { type: "GEN_END", id: "g", ok: true }],
     ] as const
 
-    expect(run(steps, t0)).toBe("success")
-    expect(run(steps, t0 + defaults.successMs + 1)).toBe("attention")
+    expect(run(steps, t0)).toBe("finished")
+    expect(run(steps, t0 + defaults.finishedMs + 1)).toBe("attention")
   })
 })
 
 describe("short states return on their own", () => {
   test.each<[CharacterState, CompanionEvent[], number]>([
-    ["success", [{ type: "GEN_START", id: "g" }, { type: "GEN_END", id: "g", ok: true }], defaults.successMs],
+    ["finished", [{ type: "GEN_START", id: "g" }, { type: "GEN_END", id: "g", ok: true }], defaults.finishedMs],
     ["error", [{ type: "ERROR" }], defaults.errorMs],
   ])("%s ends after its duration", (state, events, duration) => {
     const steps = events.map((event) => [t0, event] as const)
@@ -175,10 +176,10 @@ describe("the machine", () => {
     machine.dispatch({ type: "GEN_START", id: "g" }, t0 + 3)
     machine.dispatch({ type: "GEN_END", id: "g", ok: true }, t0 + 4)
 
-    expect(seen).toEqual([`thinking@${t0 + 2}`, `success@${t0 + 4}`])
-    expect(machine.nextChange()).toBe(t0 + 4 + defaults.successMs)
-    machine.tick(t0 + 4 + defaults.successMs)
-    expect(seen.at(-1)).toBe(`idle@${t0 + 4 + defaults.successMs}`)
+    expect(seen).toEqual([`thinking@${t0 + 2}`, `finished@${t0 + 4}`])
+    expect(machine.nextChange()).toBe(t0 + 4 + defaults.finishedMs)
+    machine.tick(t0 + 4 + defaults.finishedMs)
+    expect(seen.at(-1)).toBe(`idle@${t0 + 4 + defaults.finishedMs}`)
   })
 
   test("nextChange schedules the long-task switch", () => {
@@ -220,7 +221,7 @@ describe("event bus", () => {
 })
 
 describe("least thinking time", () => {
-  test("an instant reply still shows thinking, then success for its full time", () => {
+  test("an instant reply still shows thinking, then finished for its full time", () => {
     const machine = createStateMachine(defaults, 0)
 
     machine.dispatch({ type: "GEN_START", id: "t" }, 1_000)
@@ -228,9 +229,9 @@ describe("least thinking time", () => {
     machine.dispatch({ type: "GEN_END", id: "t", ok: true }, 1_030)
     expect(machine.view().state).toBe("thinking")
     expect(machine.nextChange()).toBe(1_000 + defaults.minThinkingMs)
-    expect(machine.tick(1_000 + defaults.minThinkingMs).state).toBe("success")
-    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.successMs - 1).state).toBe("success")
-    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.successMs).state).toBe("idle")
+    expect(machine.tick(1_000 + defaults.minThinkingMs).state).toBe("finished")
+    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.finishedMs - 1).state).toBe("finished")
+    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.finishedMs).state).toBe("idle")
   })
 
   test("a slow turn is not held any longer than it runs", () => {
@@ -238,7 +239,7 @@ describe("least thinking time", () => {
 
     machine.dispatch({ type: "GEN_START", id: "t" }, 1_000)
     machine.dispatch({ type: "GEN_END", id: "t", ok: true }, 5_000)
-    expect(machine.view().state).toBe("success")
+    expect(machine.view().state).toBe("finished")
   })
 
   test("an end for a turn that never started changes nothing, even while away", () => {

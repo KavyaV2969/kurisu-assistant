@@ -21,8 +21,8 @@ export const Thresholds = Schema.Struct({
   lateFrom: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
   /** Local hour (0–23) when late night ends. */
   lateUntil: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
-  /** How long `success` shows, milliseconds. */
-  successMs: Schema.Number.check(Schema.isGreaterThan(0)),
+  /** How long `finished` shows, milliseconds. */
+  finishedMs: Schema.Number.check(Schema.isGreaterThan(0)),
   /** How long `error` shows, milliseconds. */
   errorMs: Schema.Number.check(Schema.isGreaterThan(0)),
   /** How long `waking` shows, milliseconds. */
@@ -44,7 +44,7 @@ export const defaults: Thresholds = {
   lowBattery: 15,
   lateFrom: 23,
   lateUntil: 6,
-  successMs: 2000,
+  finishedMs: 2000,
   errorMs: 3000,
   wakingMs: 1500,
   minThinkingMs: 600,

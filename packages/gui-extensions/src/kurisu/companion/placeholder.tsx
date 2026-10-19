@@ -14,7 +14,7 @@ const faces: Readonly<Record<CharacterState, string>> = {
   working: "💻",
   long_task: "🍵",
   thinking: "🤔",
-  success: "👍",
+  finished: "🏁",
   attention: "👋",
   waking: "😪",
   idle: "🙂",
@@ -32,7 +32,7 @@ const tints: Readonly<Record<CharacterState, string>> = {
   working: "bg-violet-500/25",
   long_task: "bg-violet-500/15",
   thinking: "bg-violet-500/20",
-  success: "bg-emerald-500/30",
+  finished: "bg-sky-500/25",
   attention: "bg-amber-500/20",
   waking: "bg-v2-background-bg-layer-02",
   idle: "bg-v2-background-bg-layer-02",
@@ -47,7 +47,13 @@ const motion: Readonly<Partial<Record<CharacterState, string>>> = {
   needs_permission: "animate-pulse",
 }
 
-const badges: Readonly<Record<Overlay, string>> = { strained: "🥵", tired: "🥱", low_battery: "🪫" }
+const badges: Readonly<Record<Overlay, string>> = {
+  disconnected: "🔌",
+  unsure: "❓",
+  strained: "🥵",
+  tired: "🥱",
+  low_battery: "🪫",
+}
 
 const empty: HitArea = { x: 0, y: 0, width: 0, height: 0 }
 

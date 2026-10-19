@@ -145,7 +145,7 @@ export const KurisuCompanion = Ipc.define({
     /** An app window reports the configuration a new task would use there (see `SharedConfiguration`). */
     configuration: { input: SharedConfiguration },
     /** Opens OpenCode's full interface on a session in the last focused app window ("technical details"). */
-    openSession: { input: Schema.Struct({ server: Schema.String, session: Schema.String }) },
+    openSession: { input: Schema.Struct({ server: Schema.String, session: Schema.String }), output: Schema.Boolean },
   },
   events: {
     /** Sent to the last focused main window: open KURISU's full view or its settings there. */

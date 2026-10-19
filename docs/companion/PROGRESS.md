@@ -1,27 +1,59 @@
 # Companion progress
 
-Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md). Branch: `developer-a1-v1` (local commits,
-push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PROMPTS.md`.
+Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one per milestone). Branch:
+`developer-a1-v1` (push only when asked). Repo rules: the "Repo rules" block in `PHASE_PROMPTS.md`.
 
-## Checklist
+## Checklist (milestones, SPEC.md §9; re-planned 2026-10-20 after an external review)
 
-- [x] 0. Recon & plan (this file)
-- [x] 1. State machine + placeholder renderer
-- [x] 2. Taskbar companion window (includes the surface-window host patch)
-  - [x] 2a. Generic surface-window host capability
-  - [x] 2b. KURISU main side
-  - [x] 2c. Taskbar surface UI (peek card, manual test guide)
-- [x] 3. Idle & system awareness
-- [ ] 4. Quick bubble
-- [x] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
-  - [x] 4b-1. Summon, tray, collapsed launcher
-  - [x] 4b-2. Expanded companion layout, technical details (`Sessions.open`)
-- [ ] 5. Full window + agent mode
-- [ ] 6. Voice
-- [ ] 7. Personality layer
-- [ ] 8. Settings, accessibility, notifications
-- [ ] 9. Real art
-- [ ] 9b. Desktop-pet behaviours (extra, optional)
+- [~] M0. Reconcile contracts and scope (plan and progress recorded; re-check B/C branches each milestone)
+- [x] M1. Summonable shell (built and verified live: earlier phases 4b-1, 4b-2)
+- [~] M2. Usable Agent interface (built; live check of every request type, and a hidden-window permission, pending)
+- [ ] M3. Character integration (waits for B's `dev2`)
+- [ ] M4. Daily-use controls and lifecycle
+- [ ] M5. Packaged Windows prototype
+- [ ] M6. Voice
+- Optional extras: [x] taskbar character and peek (phase 2), [x] system awareness (phase 3), [ ] quick bubble,
+  [ ] selected text / attachments, [ ] desktop-pet behaviours, [ ] real art (sprite renderer)
+- Foundation (done): [x] state machine and placeholder renderer (phase 1), [x] surface-window host patch (2a),
+  [x] `Sessions.open` (4b-2)
+
+Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) for history.
+
+## Task list mapping (Developer A tasks → milestones)
+
+| Task | Where it stands |
+|---|---|
+| A1 Usable extension view | Done (panel, Home dialog, companion) |
+| A2 Data-only character assets | Done for the current pack; manifest alignment with B's schema in M3 |
+| A3 Explicit input routing | Done for Agent (one submitter, forwarding from the companion); Chat routing in M3 |
+| A4 Dialogue and factual task information separate | Done (task card independent of narration); dialogue content in M3 |
+| A5 Approvals and questions unavoidable but accurate | Done: shown faithfully, answered natively, each opens its own session; M2 live check pending |
+| A6 One dialogue renderer, three presentation modes | Silent/VN done; Full Voice in M6 |
+| A7 Voice playback and microphone | M6 |
+| A8 Compact desktop behaviour | Done: summonable companion, tray, shortcut, taskbar character (optional) |
+| A9 Commands, settings and history | Commands done; settings and history in M4 |
+| A10 Lifecycle, accessibility, untrusted content | Labels and reduce motion done; full pass and lifecycle in M4 |
+| A11 Packaging and release integration | M5 |
+| Native Claude execution, other environments | Separately assigned future work, not a prerequisite |
+
+## Review fixes (2026-10-20, from an external review of the plan)
+
+- `speaking` means audible speech only; agent output keeps the character `thinking` (machine + tests).
+- `success` renamed `finished` (🏁 "Finished"): a turn ending is not a claim that its goal was met; the launcher shows a
+  neutral expression for it.
+- New overlays that stay while their fact lasts: `disconnected` (a running task's connection lost or reconnecting) and
+  `unsure` (state unknown or suspended), per task, from C's snapshots; ended tasks never raise them (+3 tests).
+- Each waiting request has "Open in OpenCode", opening that request's own server/session (child sessions included), with
+  a message when unavailable; the companion's `openSession` now reports whether an OpenCode window received it.
+- Tray: amber-dot icon and tooltip count while requests wait; tooltip says when Ctrl+Alt+K is taken by another app.
+- Quit wording states only what is known (separate background service; not yet verified end to end).
+- Cross-window tests: launcher forwarding, concurrent answers, no window, timeout, abort, shared configuration,
+  session opening (7); remote submitter including a retry from another window after a lost answer (6).
+- Not seen live: the 🏁 pose (a fullscreen app kept the companion hidden during the check); the app started and ran a
+  task cleanly with all fixes. Checks: gui-extensions 470 tests, desktop 109, typecheck 35/35, full lint clean.
+- Docs: SPEC.md rewritten around the summonable companion (three presentations, state as a projection of facts,
+  native-only approvals, ownership, hide/DND/Quit policy, Windows limits, restored settings/accessibility/packaging
+  scope, milestones M0–M6); PHASE_PROMPTS.md regenerated as milestone prompts with environment-input paths.
 
 ## Stack decision
 
@@ -378,8 +410,9 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
-- **Phase 3 is done (committed, not pushed).** Next: Phase 4 (quick bubble from the taskbar character) or Phase 5 (full
-  window), plan first.
+- **Next: M2 verification** (PHASE_PROMPTS.md M2), then M3 once B's `dev2` lands, or M4. The old Phase 4 (quick bubble)
+  and Phase 5 (full window) are replaced: the bubble is an optional extra, the full window is the expanded companion.
+- Phase 3 is done (committed); the review fixes and doc rewrite above are the latest work.
 - **Phase 4b is done (committed, verified live).** 
   Next: Phase 3 (idle and system awareness) or Phase 4 (quick bubble), plan mode first.
 - **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19

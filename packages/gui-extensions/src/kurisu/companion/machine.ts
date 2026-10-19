@@ -1,5 +1,5 @@
 import { isLate, type Thresholds } from "./config"
-import type { Battery, CompanionEvent } from "./events"
+import type { Battery, CompanionEvent, RunProblem } from "./events"
 import { overlays as overlayOrder, type CharacterState, type CharacterView, type Overlay, type ShortState } from "./states"
 
 /**
@@ -41,6 +41,8 @@ export interface Facts {
   readonly memory: number
   /** Battery, when the machine has one. */
   readonly battery: Battery | undefined
+  /** Tasks with an operational problem, by task id. */
+  readonly problems: readonly { readonly id: string; readonly problem: RunProblem }[]
 }
 
 /** One generation or agent turn in progress. */
@@ -78,6 +80,7 @@ export const initial: Facts = {
   cpu: 0,
   memory: 0,
   battery: undefined,
+  problems: [],
 }
 
 const without = (list: readonly string[], id: string) => list.filter((item) => item !== id)
@@ -91,7 +94,7 @@ const idleFamily = (facts: Facts, config: Thresholds): CharacterState => {
 }
 
 const durations = (config: Thresholds): Readonly<Record<ShortState, number>> => ({
-  success: config.successMs,
+  finished: config.finishedMs,
   error: config.errorMs,
   waking: config.wakingMs,
 })
@@ -106,7 +109,7 @@ const live = (facts: Facts, state: ShortState, now: number) =>
 
 /**
  * The base state the facts call for, in the spec's priority order: `hidden` > `needs_permission` > `error` >
- * `listening` > `speaking` > `working`/`long_task` > `thinking` > `success` > `attention` > `waking` > idle family.
+ * `listening` > `speaking` > `working`/`long_task` > `thinking` > `finished` > `attention` > `waking` > idle family.
  *
  * @param facts - The facts.
  * @param now - The current time, epoch ms.
@@ -122,7 +125,8 @@ export function derive(facts: Facts, now: number, config: Thresholds): Character
 
   if (facts.listening) return "listening"
 
-  if (facts.speaking || facts.generations.some((item) => item.started)) return "speaking"
+  // Speaking means audible speech only; text arriving (agent commentary, revealed dialogue) is not speech.
+  if (facts.speaking) return "speaking"
 
   if (facts.tools.length > 0)
     return facts.workingSince !== undefined && now - facts.workingSince >= config.longTaskAfter * 1000
@@ -131,7 +135,7 @@ export function derive(facts: Facts, now: number, config: Thresholds): Character
 
   if (facts.generations.length > 0 || (facts.thinkingUntil ?? 0) > now) return "thinking"
 
-  if (live(facts, "success", now)) return "success"
+  if (live(facts, "finished", now)) return "finished"
 
   if (facts.attention) return "attention"
 
@@ -151,6 +155,8 @@ export function deriveOverlays(facts: Facts, config: Thresholds): readonly Overl
   if (facts.fullscreen || facts.dnd) return []
 
   const active: Readonly<Record<Overlay, boolean>> = {
+    disconnected: facts.problems.some((item) => item.problem === "disconnected"),
+    unsure: facts.problems.some((item) => item.problem === "unsure"),
     strained: facts.cpu >= config.cpuStrained || facts.memory >= config.memoryStrained,
     tired: facts.late,
     low_battery: !!facts.battery && !facts.battery.charging && facts.battery.level <= config.lowBattery,
@@ -197,7 +203,7 @@ const apply = (facts: Facts, event: CompanionEvent, now: number, config: Thresho
       const noticed = facts.away ? { ...ended, attention: true } : ended
 
       // Success follows the least thinking time instead of being hidden behind it.
-      return event.ok ? flash(noticed, "success", Math.max(now, facts.thinkingUntil ?? now), config) : noticed
+      return event.ok ? flash(noticed, "finished", Math.max(now, facts.thinkingUntil ?? now), config) : noticed
     }
 
     case "SPEAKING_START":
@@ -239,6 +245,11 @@ const apply = (facts: Facts, event: CompanionEvent, now: number, config: Thresho
       return { ...facts, away: event.away, attention: event.away ? facts.attention : false }
     case "NOTICED":
       return { ...facts, attention: false }
+    case "RUN_PROBLEM": {
+      const others = facts.problems.filter((item) => item.id !== event.id)
+
+      return { ...facts, problems: event.problem ? [...others, { id: event.id, problem: event.problem }] : others }
+    }
   }
 }
 

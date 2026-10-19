@@ -46,6 +46,14 @@ export type CompanionEvent =
   | { readonly type: "PRESENCE"; readonly away: boolean }
   /** The user saw the character after `attention`. */
   | { readonly type: "NOTICED" }
+  /**
+   * A task's operational problem, from C's snapshot: its connection is lost, or its state is unknown or suspended.
+   * `problem` undefined clears it (connected again, or the task ended).
+   */
+  | { readonly type: "RUN_PROBLEM"; readonly id: string; readonly problem: RunProblem | undefined }
+
+/** A task problem the character keeps showing while it lasts. */
+export type RunProblem = "disconnected" | "unsure"
 
 /** Battery state from the system. */
 export interface Battery {
@@ -78,6 +86,7 @@ export const eventTypes = [
   "SYSTEM_STATS",
   "PRESENCE",
   "NOTICED",
+  "RUN_PROBLEM",
 ] as const satisfies readonly CompanionEvent["type"][]
 
 /** A typed publish/subscribe channel for companion events. */

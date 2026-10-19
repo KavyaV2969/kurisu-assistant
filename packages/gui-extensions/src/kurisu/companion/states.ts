@@ -8,7 +8,7 @@ export const states = [
   "working",
   "long_task",
   "thinking",
-  "success",
+  "finished",
   "attention",
   "waking",
   "idle",
@@ -19,14 +19,19 @@ export const states = [
 /** One base state. */
 export type CharacterState = (typeof states)[number]
 
-/** System-aware overlays layered on the base state; any number can apply. */
-export const overlays = ["strained", "tired", "low_battery"] as const
+/**
+ * Overlays layered on the base state; any number can apply. System-aware ones (strained, tired, low_battery), and
+ * operational ones that must stay visible while they last (SPEC.md: unknown, reconnecting and suspended work never looks
+ * idle): `disconnected` while a running task's server connection is lost, `unsure` while a task's state is unknown or
+ * suspended.
+ */
+export const overlays = ["disconnected", "unsure", "strained", "tired", "low_battery"] as const
 
 /** One overlay. */
 export type Overlay = (typeof overlays)[number]
 
 /** States that end on their own after their animation. */
-export const shortStates = ["success", "error", "waking"] as const satisfies readonly CharacterState[]
+export const shortStates = ["finished", "error", "waking"] as const satisfies readonly CharacterState[]
 
 /** A short state. */
 export type ShortState = (typeof shortStates)[number]

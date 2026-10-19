@@ -165,10 +165,21 @@ export function createCompanion(input: CompanionInput): Companion {
     )
   }
 
+  // Requests waiting for the user, for the tray (the machine holds them too, but only exposes the state).
+  const waiting = new Set<string>()
+
   const dispatch = (event: CompanionEvent) => {
     if (input.signal.aborted) return
     machine.dispatch(event, now())
     schedule()
+
+    if (event.type !== "PERMISSION_REQUESTED" && event.type !== "PERMISSION_RESOLVED") return
+    const before = waiting.size
+
+    if (event.type === "PERMISSION_REQUESTED") waiting.add(event.id)
+    else waiting.delete(event.id)
+
+    if (waiting.size !== before) launcher.waiting(waiting.size)
   }
 
   // Places the window and publishes a new taskbar edge, so the surface lays the character and card out against it.
@@ -341,7 +352,7 @@ export function createCompanion(input: CompanionInput): Companion {
     launcher,
     view,
     observe: (observation) => fromObservation(observation).forEach(dispatch),
-    track: (snapshot) => dispatch(fromSnapshot(snapshot)),
+    track: (snapshot) => fromSnapshot(snapshot).forEach(dispatch),
     input: (event) => dispatch(event),
     pointer(window, inside) {
       if (surface?.window.id !== window) return
@@ -362,7 +373,9 @@ export function createCompanion(input: CompanionInput): Companion {
         { label: input.t("companion.menu.settings"), click: () => focusMain("settings") },
         { label: input.t("companion.menu.hide"), click: () => companion.setEnabled(false) },
         { type: "separator" },
-        // Quits the desktop app only; the background service and its running work continue (service model).
+        // Quits the desktop app. OpenCode's background service is a separate process the app adopts or starts
+        // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
+        // observing until the next start. Not yet verified end to end.
         { label: input.t("companion.menu.quit"), click: () => app.quit() },
       ]).popup({ window: surface.window })
     },

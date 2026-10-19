@@ -30,6 +30,8 @@ export interface StageProps {
   readonly title?: string
   /** Controls in the companion header (technical details, collapse, hide). */
   readonly actions?: JSX.Element
+  /** Opens a request's own session in OpenCode (see `TaskCard`). */
+  readonly onOpenSession?: (server: string, session: string) => Promise<string | undefined>
   /** The character's display name. */
   readonly name: string
   /** The unsent input. */
@@ -293,6 +295,7 @@ export function Stage(props: StageProps) {
                 onReport={props.onReport}
                 onRefreshReport={() => props.onRefreshReport()}
                 activity={props.activity}
+                onOpenSession={props.onOpenSession}
               />
             )}
           </Show>
@@ -502,6 +505,8 @@ export default function View(props: {
   title?: string
   /** See `StageProps.actions`. */
   actions?: JSX.Element
+  /** See `StageProps.onOpenSession`; defaults to opening it in this window. */
+  onOpenSession?: (server: string, session: string) => Promise<string | undefined>
 }) {
   const ctx = useExtension<typeof definition>()
   const kurisu = ctx.uses.kurisu
@@ -595,6 +600,17 @@ export default function View(props: {
     return ctx.t("command.help", { commands: available.map((item) => `/${item}`).join("  ") })
   }
 
+  // A request is answered in its own session, which may be a child of the run's: show that exact one here.
+  const openHere = async (server: string, session: string) => {
+    try {
+      ctx.sessions.open(server, session)
+
+      return undefined
+    } catch {
+      return ctx.t("run.interaction.openFailed")
+    }
+  }
+
   // Agent mode -------------------------------------------------------------------------------------------------
 
   const session = () => ctx.sessions.current()
@@ -679,6 +695,7 @@ export default function View(props: {
       layout={props.layout}
       title={props.title}
       actions={props.actions}
+      onOpenSession={props.onOpenSession ?? openHere}
       name={pack.name ?? ctx.t("character.name")}
       draft={props.shared.draft()}
       onDraft={props.shared.setDraft}

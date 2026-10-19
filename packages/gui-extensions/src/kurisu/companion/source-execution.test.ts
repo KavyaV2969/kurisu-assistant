@@ -70,7 +70,7 @@ describe("fromObservation", () => {
     ])
   })
 
-  test("an interrupted turn ends without success or error", () => {
+  test("an interrupted turn ends without finished or error", () => {
     expect(fromObservation(execution("ended", { kind: "interrupted", by: "user" }))).toEqual([
       { type: "GEN_END", id: turn, ok: false },
     ])
@@ -122,7 +122,7 @@ describe("fromObservation", () => {
     expect(fromObservation(decode({ ...base(), kind: "connection", change: "reconnecting" }))).toEqual([])
   })
 
-  test("driving the machine: a tool run ends in success, a pending request takes priority", () => {
+  test("driving the machine: a tool run ends in finished, a pending request takes priority", () => {
     // Without the least thinking time, which machine.test.ts covers.
     const machine = createStateMachine({ ...defaults, minThinkingMs: 0 }, 0)
 
@@ -138,8 +138,8 @@ describe("fromObservation", () => {
     feed(permission({ state: "resolved", at: 4, source: "event", disposition: "allowed-once" }), 4)
     feed(tool("succeeded"), 5)
     feed(execution("ended", { kind: "completed" }), 6)
-    expect(machine.view().state).toBe("success")
-    expect(machine.tick(6 + defaults.successMs).state).toBe("idle")
+    expect(machine.view().state).toBe("finished")
+    expect(machine.tick(6 + defaults.finishedMs).state).toBe("idle")
   })
 })
 
@@ -192,17 +192,23 @@ const queued = snapshot({
   submission: { ...submission, admission: { state: "dispatching", at: 900 }, delivery: { state: "pending", source: "reply" } },
 })
 
+// The first event of a snapshot: the preparation turn.
+const turnOf = (value: ExecutionSnapshot) => fromSnapshot(value)[0]
+
+// The second: the task's operational problem.
+const problemOf = (value: ExecutionSnapshot) => fromSnapshot(value)[1]
+
 describe("fromSnapshot", () => {
   test("a submitted run that is queued is a turn in progress", () => {
-    expect(fromSnapshot(queued)).toEqual({ type: "GEN_START", id: "prep:krn_01" })
+    expect(turnOf(queued)).toEqual({ type: "GEN_START", id: "prep:krn_01" })
   })
 
-  test("once it runs or ends, the preparation turn ends without success", () => {
-    expect(fromSnapshot(snapshot())).toEqual({ type: "GEN_END", id: "prep:krn_01", ok: false })
+  test("once it runs or ends, the preparation turn ends without finished", () => {
+    expect(turnOf(snapshot())).toEqual({ type: "GEN_END", id: "prep:krn_01", ok: false })
   })
 
   test("a run with nothing submitted never looks busy", () => {
-    expect(fromSnapshot(snapshot({ submission: undefined, execution: { state: "not-started", lastObservedAt: 1_000 } }))).toEqual({
+    expect(turnOf(snapshot({ submission: undefined, execution: { state: "not-started", lastObservedAt: 1_000 } }))).toEqual({
       type: "GEN_END",
       id: "prep:krn_01",
       ok: false,
@@ -211,10 +217,48 @@ describe("fromSnapshot", () => {
 
   test("preparation shows thinking before any observation, then hands over to the turn", () => {
     const machine = createStateMachine(defaults, 0)
+    const feed = (value: ExecutionSnapshot, at: number) => fromSnapshot(value).forEach((event) => machine.dispatch(event, at))
 
-    machine.dispatch(fromSnapshot(queued), 10)
+    feed(queued, 10)
     expect(machine.view().state).toBe("thinking")
-    machine.dispatch(fromSnapshot(snapshot()), 5_000)
+    feed(snapshot(), 5_000)
     expect(machine.view().state).toBe("idle")
+  })
+
+  test("a running task that lost its connection shows disconnected until it reconnects", () => {
+    const lost = snapshot({ connection: { state: "reconnecting", since: 1_000 } })
+    const machine = createStateMachine(defaults, 0)
+
+    expect(problemOf(lost)).toEqual({ type: "RUN_PROBLEM", id: "krn_01", problem: "disconnected" })
+    fromSnapshot(lost).forEach((event) => machine.dispatch(event, 1))
+    expect(machine.view().overlays).toEqual(["disconnected"])
+    fromSnapshot(snapshot()).forEach((event) => machine.dispatch(event, 2))
+    expect(machine.view().overlays).toEqual([])
+  })
+
+  test("an unknown or suspended task shows unsure; an ended one never shows a problem", () => {
+    expect(problemOf(snapshot({ execution: { state: "unknown", since: 1_000, reason: "disconnected" } }))).toMatchObject({
+      problem: "unsure",
+    })
+    expect(
+      problemOf(snapshot({ execution: { state: "suspended", since: 1_000, lastObservedAt: 1_000, cause: "process-lost" } })),
+    ).toMatchObject({ problem: "unsure" })
+    expect(
+      problemOf(
+        snapshot({
+          connection: { state: "disconnected", since: 1_000 },
+          execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "completed" } },
+        }),
+      ),
+    ).toEqual({ type: "RUN_PROBLEM", id: "krn_01", problem: undefined })
+  })
+
+  test("problems are per task: one task recovering does not clear another's", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch({ type: "RUN_PROBLEM", id: "a", problem: "disconnected" }, 1)
+    machine.dispatch({ type: "RUN_PROBLEM", id: "b", problem: "disconnected" }, 1)
+    machine.dispatch({ type: "RUN_PROBLEM", id: "a", problem: undefined }, 2)
+    expect(machine.view().overlays).toEqual(["disconnected"])
   })
 })
