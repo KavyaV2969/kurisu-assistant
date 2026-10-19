@@ -18,7 +18,7 @@ export const unavailable: Native = { fullscreen: () => undefined }
 // SHQueryUserNotificationState results that mean "do not show ambient UI now": QUNS_BUSY (a fullscreen app),
 // QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE. QUNS_NOT_PRESENT (locked, screen saver) also hides nothing
 // visible, so it is not treated as fullscreen.
-const fullscreenStates = new Set([2, 3, 4])
+const fullscreen = (state: number) => state === 2 || state === 3 || state === 4
 
 /**
  * Loads the native helpers. The FFI library is imported by a computed name, so bundlers leave it to runtime resolution
@@ -57,7 +57,7 @@ export async function loadNative(platform: string, report: (message: string) => 
 
         if (result !== 0) return undefined
 
-        return fullscreenStates.has(out[0] ?? 0)
+        return fullscreen(out[0] ?? 0)
       },
     }
   } catch (cause) {

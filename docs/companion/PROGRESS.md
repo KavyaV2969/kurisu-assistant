@@ -157,8 +157,14 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
   activity and the full configuration line from the app window; a **new task sent from the companion** ran through the
   app window ("Agent started working" → mock reply → "Agent stopped"), the companion switched to that run and back to
   "Continue task"; **Technical details** opened a new OpenCode tab on that exact session and focused the window.
-  Typecheck (gui-extensions, app, desktop), lint clean, 269 KURISU tests, 14 desktop tests. Component story still
-  needs Playwright Chromium.
+  Typecheck (gui-extensions, app, desktop), lint clean, 269 KURISU tests, 14 desktop tests.
+- **Full test pass (2026-10-20, before pushing Phases 1-4b):** Playwright Chromium installed; app component tests
+  122/122 (including "a surface window shows only the surface it was opened for" and the host-writes story with
+  `Sessions.open`); gui-extensions 444/444, app unit 760/760, desktop 131/132 (the one failure needs PowerShell 7
+  `pwsh`, not installed here; untouched by this branch); `bun run typecheck` 35/35; full `bun run lint` clean after
+  replacing two module-level `Set`s that the GUI-extension "no module state" rule flags (`lint:changed` runs oxlint
+  only, so run the full lint before pushing). Component tests need a fresh Storybook: a stale one on port 6006 makes
+  every story time out.
 - Manual checks: summon, Expand → two-column view with the current task; send a follow-up in Agent mode (continues
   the shown task) and with "New task"; Technical details → OpenCode comes to the front on that session; no OpenCode
   window → the configuration line says no server and sending explains why.

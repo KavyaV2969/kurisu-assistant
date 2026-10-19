@@ -70,7 +70,7 @@ const execution = (observation: ExecutionObservation, turn: string): readonly Co
 }
 
 // Statuses where KURISU holds submitted work that has not started executing yet.
-const preparing = new Set(["preparing", "queued", "starting"])
+const preparing = (status: string) => status === "preparing" || status === "queued" || status === "starting"
 
 /**
  * Maps one of C's run snapshots to companion events. Observations only start once the native turn runs, so without
@@ -84,7 +84,7 @@ const preparing = new Set(["preparing", "queued", "starting"])
 export function fromSnapshot(snapshot: ExecutionSnapshot): CompanionEvent {
   const id = `prep:${snapshot.run}`
 
-  return snapshot.submission && preparing.has(card(snapshot).status)
+  return snapshot.submission && preparing(card(snapshot).status)
     ? { type: "GEN_START", id }
     : { type: "GEN_END", id, ok: false }
 }
