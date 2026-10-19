@@ -3,12 +3,13 @@ import type { ExecutionSnapshot, Observation } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import { defaults } from "./config"
-import type { CompanionPrefs, CompanionView, OpenRequest, WindowEvent } from "./contract"
+import type { CompanionPrefs, CompanionView, Forwarded, OpenRequest, WindowEvent } from "./contract"
 import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
 import type { Native } from "./native"
 import { place, type Edge } from "./placement"
 import { fromObservation, fromSnapshot } from "./source-execution"
+import { createLauncher, type Launcher } from "./summon"
 
 /** The taskbar window's size, DIPs: the character in one corner and room for the peek card beside it. */
 export const taskbarSize = { width: 300, height: 240 }
@@ -29,6 +30,8 @@ export interface CompanionInput {
   changed(): void
   /** Asks one main window to open KURISU's full view or settings. */
   open(request: OpenRequest, window: number): void
+  /** Sends a launcher submission to one app window (the Ipc `forward` event). */
+  forward(request: Forwarded, window: number): void
   now?(): number
 }
 
@@ -79,6 +82,8 @@ export interface Companion {
    * @param dnd - On.
    */
   setDnd(dnd: boolean): void
+  /** The summonable companion (window, shortcut, tray). */
+  readonly launcher: Launcher
 }
 
 /**
@@ -106,12 +111,29 @@ export function createCompanion(input: CompanionInput): Companion {
     enabled: input.prefs.value.enabled,
     dnd: input.prefs.value.dnd,
     edge,
+    launcher: launcher.state(),
   })
 
   const publish = () => {
     revision += 1
     input.changed()
   }
+
+  // The summonable companion (SPEC.md §3.5): a separate window from the taskbar character, same machine and view.
+  const launcher = createLauncher({
+    surfaces: input.surfaces,
+    windows: input.windows,
+    signal: input.signal,
+    t: (key) => input.t(key),
+    changed: publish,
+    forward: (request, window) => input.forward(request, window),
+    tray: {
+      enabled: () => input.prefs.value.enabled,
+      dnd: () => input.prefs.value.dnd,
+      setEnabled: (enabled) => companion.setEnabled(enabled),
+      setDnd: (dnd) => companion.setDnd(dnd),
+    },
+  })
 
   // The machine holds no timers: wake it when its next time-based change is due (short states, long tasks).
   const schedule = () => {
@@ -268,6 +290,7 @@ export function createCompanion(input: CompanionInput): Companion {
   if (input.prefs.value.enabled) void openSurface()
 
   const companion: Companion = {
+    launcher,
     view,
     observe: (observation) => fromObservation(observation).forEach(dispatch),
     track: (snapshot) => dispatch(fromSnapshot(snapshot)),

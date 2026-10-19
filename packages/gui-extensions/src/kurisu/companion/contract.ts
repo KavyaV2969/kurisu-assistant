@@ -20,6 +20,8 @@ export const CompanionView = Schema.Struct({
   dnd: Schema.Boolean,
   /** The taskbar edge the window sits against, so the peek card opens away from it. */
   edge: Schema.Literals(["bottom", "top", "left", "right"]),
+  /** The summonable companion window: hidden, the collapsed command bar, or the expanded companion. */
+  launcher: Schema.Literals(["hidden", "collapsed", "expanded"]),
 })
 
 export type CompanionView = typeof CompanionView.Type
@@ -49,6 +51,19 @@ export const WindowEvent = Schema.Union([
 
 export type WindowEvent = typeof WindowEvent.Type
 
+/** Text the summonable companion sends; one instruction, bounded like a pasted prompt. */
+export const LauncherText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(20_000))
+
+/** A launcher submission main forwards to an app window, which submits it through its own submitter. */
+export const Forwarded = Schema.Struct({ id: Schema.String, text: LauncherText })
+
+export type Forwarded = typeof Forwarded.Type
+
+/** The answer to a launcher submission: a message when it was not accepted, else null. */
+export const LauncherReply = Schema.Struct({ message: Schema.NullOr(Schema.String) })
+
+export type LauncherReply = typeof LauncherReply.Type
+
 /** What a companion surface asks the app's main window to open. */
 export const OpenRequest = Schema.Literals(["full", "settings"])
 
@@ -72,9 +87,26 @@ export const KurisuCompanion = Ipc.define({
     setEnabled: { input: Schema.Boolean },
     /** Turns do-not-disturb on or off; saved. */
     setDnd: { input: Schema.Boolean },
+    /** Shows the summonable companion collapsed and focused on the display under the pointer. */
+    summon: {},
+    /** Hides the summonable companion; work continues. */
+    dismiss: {},
+    /** Grows the summonable companion to its expanded size. */
+    expand: {},
+    /** Shrinks it back to the command bar. */
+    collapse: {},
+    /**
+     * Sends launcher text as an Agent-mode submission. Main forwards it to the last focused app window, whose
+     * submitter is the same one the panel uses, and returns that window's answer.
+     */
+    submit: { input: LauncherText, output: LauncherReply },
+    /** An app window's answer to a forwarded submission. */
+    answer: { input: Schema.Struct({ id: Schema.String, message: Schema.NullOr(Schema.String) }) },
   },
   events: {
     /** Sent to the last focused main window: open KURISU's full view or its settings there. */
     open: OpenRequest,
+    /** Sent to one app window: submit this launcher text and `answer` with its id. */
+    forward: Forwarded,
   },
 })

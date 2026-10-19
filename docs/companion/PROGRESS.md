@@ -14,6 +14,8 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
 - [ ] 3. Idle & system awareness
 - [ ] 4. Quick bubble
 - [ ] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
+  - [x] 4b-1. Summon, tray, collapsed launcher
+  - [ ] 4b-2. Expanded companion layout, technical details (`Sessions.open`)
 - [ ] 5. Full window + agent mode
 - [ ] 6. Voice
 - [ ] 7. Personality layer
@@ -129,6 +131,80 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
   ~150 MB), and a real surface window on screen: the first user is 2b/2c. All files are listed in
   `docs/kurisu/upstream-patches.md`.
 
+## Phase 4b-1 result
+
+- **One submission path:** View's Agent-mode block moved unchanged into `kurisu/submit.ts` (`createSubmitter`, one per
+  window: configuration, target, persisted pending submission, send, retry, discard). The panel and Home dialog use it
+  through a `submitter` prop. Surface windows have no app shell (`ctx.servers`/`ctx.sessions` are empty there), so the
+  launcher cannot resolve a configuration itself: main forwards its text (`forward` event, request id, 20 s timeout)
+  to the last focused app window, whose submitter sends it and `answer`s. No OpenCode window → a clear message.
+- **Main (`companion/summon.ts`):** second surface `launcher` (focusable, transparent, on top, not in the taskbar),
+  collapsed 640x76 / expanded 960x600 centred on the display under the pointer (`centre`, tested); the bar hides on
+  blur, the expanded view stays; Esc/close hides, never quits. Global shortcut **Ctrl+Alt+K** toggles (warns in the
+  log if another app owns it). Tray icon (embedded 32x32 placeholder PNG): click summons; right-click menu: Summon,
+  Desktop companion (on/off), Do not disturb, Quit. Shortcut and tray start only inside Electron (tests unaffected) and
+  go with the extension scope.
+- **Ipc:** view gains `launcher`; methods `summon`, `dismiss`, `expand`, `collapse`, `submit`, `answer`; event
+  `forward`. **Renderer:** `companion/launcher.tsx` (portrait with a state-mapped expression, mode switch, input;
+  Enter sends then expands; interim expanded view: status + activity list), registered as Surface `launcher`;
+  palette command "Summon Kurisu (Ctrl+Alt+K)"; clicking the taskbar character summons the bar.
+- **Verified:** typecheck (gui-extensions, desktop), lint clean, 269 KURISU tests (+3 `centre`); the shortcut
+  registered (no warning); the panel still submits and runs a task through the shared submitter after the refactor.
+- **Not verified live yet:** the launcher window itself (summon, focus, Esc, blur, expand, forwarded submit, tray). The
+  user was in a fullscreen game during the session, so nothing was summoned over it. Manual checks:
+  1. Ctrl+Alt+K → bar appears centred on the display under the pointer with the input focused; Ctrl+Alt+K again or Esc
+     hides it; focus returns to the previous app.
+  2. Click elsewhere → the bar hides. Expand → 960x600; clicking elsewhere keeps it.
+  3. Agent mode, type a task, Enter → bar expands, status and activity follow the run; the panel shows the same run.
+  4. Conversation mode → the "not available yet" notice; close all OpenCode windows → "Open OpenCode first".
+  5. Tray: click summons; right-click menu toggles the desktop companion and DND; Quit while a task runs.
+  6. Another app holding Ctrl+Alt+K → log warning, tray still works.
+
+## Phase 4b plan (approved 2026-10-19)
+
+Split into two sessions: **4b-1** summon + launcher (main side and collapsed bar), **4b-2** expanded companion and
+technical details. Both reuse the Phase 2 surface window and the one `CharacterStateMachine` in main.
+
+### 4b-1. Summon, tray and collapsed launcher
+- **Second surface** `companion` (separate from the taskbar character): frameless, focusable (it takes typing), not in
+  the taskbar, always on top while shown. Two sizes: collapsed bar 640x76, expanded 960x600 DIPs, centred on the
+  display under the cursor (`screen.getDisplayNearestPoint(getCursorScreenPoint())`), clamped to its work area.
+- **Global shortcut** registered in main: default **Ctrl+Alt+K** (Alt+Space is PowerToys Run and the window menu;
+  Ctrl+Shift+K is taken by browsers). It toggles: hidden → collapsed and focused; shown → hidden. If registration fails
+  (another app owns it), log it and keep the tray route; a setting to change it comes in Phase 8.
+- **Tray icon** (`Tray`, a small built-in PNG): click summons; menu: Summon KURISU, Show/Hide desktop companion, Do not
+  disturb, Quit. Destroyed with the extension scope.
+- **Hide rules:** Esc or the close button hides (never quits; work continues in main). The collapsed bar also hides when
+  it loses focus (launcher feel); the expanded companion stays until Esc/close.
+- **Ipc** (extend `kurisu.companion`): view gains `launcher: "hidden" | "collapsed" | "expanded"`; methods `summon()`,
+  `dismiss()`, `expand()`, `collapse()`. Main owns the window state; the renderer only asks.
+- **Collapsed bar** (`launcher.tsx`): small portrait face (renderer, current state), mode switch (Conversation/Agent),
+  one-line input. Enter submits through the existing path (agent.ts plan + persisted pending submission, the same code
+  the panel uses), then expands to show the reply/activity. A ⤢ control expands without sending.
+- **Taskbar character click:** summons the collapsed bar until the quick bubble (Phase 4) exists.
+- Tests: pure helpers (summon placement/clamping, launcher transitions), plus manual guide rows.
+
+### 4b-2. Expanded companion and technical details
+- **Layout** (`companion.tsx`), as SPEC 3.5's sketch: large portrait left; header "backend · project" (from the run
+  configuration), dialogue and terminal-style activity on the right; mode + input at the bottom. Reuse, don't copy:
+  give `Stage` a `layout: "panel" | "companion"` prop and reuse `activity-view.tsx`, `task.tsx`, `report.tsx` and the
+  shared `WindowState` (one conversation across panel, dialog and companion).
+- **Activity lines:** C's tool observations carry name, phase and output only, so lines read "› shell…",
+  "✓ shell"; record a request to C for a bounded input summary/title ("✓ Read login.test.ts").
+- **Technical details:** a header control that opens OpenCode's full interface on the run's session. Needs a generic
+  SDK call **`Sessions.open(server, session)`** (upstream patch in `packages/gui-extensions/src/sdk` +
+  `packages/app` runtime, recorded with a component test). From the surface window, main forwards it to the last
+  focused app window (the existing `open` event, extended with the session), which navigates and comes to the front.
+- **Permissions:** pending requests show in the task card with the existing "open in native UI" link (now via
+  `Sessions.open`).
+
+### Edge cases to handle and test
+Shortcut taken by another app; summon on a secondary monitor and at different DPI; summon while a fullscreen app runs
+(shows on top, then hides on Esc); typing focus returns to the previous app after Esc; launcher blur hides but the
+expanded view does not; Esc during a running task (work continues, taskbar character keeps showing state); tray click
+and menu; Quit from the tray while a task runs; technical details with no app window open (opens one) and with the
+session already open; no run yet (technical details disabled).
+
 ## Phase 2c result
 
 - `peek.tsx`: card with "<name> · <state>", the shown run's status (`run.status.*` via `card()`), its error line and
@@ -216,6 +292,8 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
+- **4b-1 is done (above, committed); run its manual checks first.** Next session: 4b-2 (expanded layout via
+  `Stage` layout prop, technical details with the generic `Sessions.open` upstream patch).
 - **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19
   with a real mouse. Next: Phase 4b (summonable companion, priority) or Phase 3 (idle and
   system awareness: `IDLE_TICK` from `powerMonitor.getSystemIdleTime()`, `SYSTEM_STATS`), plan mode first.

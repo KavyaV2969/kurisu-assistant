@@ -3,8 +3,8 @@ import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-c
 import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
 import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
-import { createKeyed, createLatest, useExtension, type SessionRef } from "../sdk"
-import { card, mood, openedFor, plan, resolveConfiguration, type Draft, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
+import { createLatest, useExtension, type SessionRef } from "../sdk"
+import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
 import { available, parse, type Available } from "./commands"
@@ -13,9 +13,10 @@ import type definition from "./index"
 import type { Connection, DialogueEntry, Expression, Mode } from "./model"
 import { bundledPack, type Pack } from "./pack"
 import { Portrait } from "./portrait"
-import { OperationKey, type SubmitRequest } from "./contract"
+import { OperationKey } from "./contract"
 import { AgentBar, TaskCard, type ReportPane, type Target } from "./task"
 import { effective, Presentation, requested, type Reveal } from "./presentation"
+import type { Submitter } from "./submit"
 import type { WindowState } from "./window"
 
 /** What `Stage` renders. Every field is plain data or a callback, so stories render it without a coordinator. */
@@ -450,6 +451,8 @@ export function Stage(props: StageProps) {
 export default function View(props: {
   /** State every KURISU view in this window shares: the chosen mode and the sound owner. */
   shared: WindowState
+  /** The window's Agent-mode submission (see `createSubmitter`). */
+  submitter: Submitter
 }) {
   const ctx = useExtension<typeof definition>()
   const kurisu = ctx.uses.kurisu
@@ -546,115 +549,10 @@ export default function View(props: {
   // Agent mode -------------------------------------------------------------------------------------------------
 
   const session = () => ctx.sessions.current()
-  const server = () => session()?.server ?? ctx.servers.list().map((id) => ctx.servers.get(id)).find((item) => item?.builtin)
-
-  // The workspace a new task would use: the routed session's directory, else the server's default location.
-  const location = () => {
-    const directory = session()?.directory
-
-    return directory ? { directory } : undefined
-  }
-
-  // Loads the location's config, which names the default model, agent and permissions. Again on reconnect or move.
-  createKeyed(
-    () => {
-      const current = server()
-
-      return current?.connected ? { data: current.data, ref: location() } : undefined
-    },
-    (target) =>
-      void (async () => {
-        if (!target.ref) await target.data.location.syncInfo()
-        await target.data.location.config.sync(target.ref ?? target.data.location.default())
-      })().catch(() => undefined),
-    { equals: (a, b) => a.data === b.data && a.ref?.directory === b.ref?.directory },
-  )
-
-  const configuration = createMemo((): ResolvedConfiguration => {
-    const current = server()
-    const ref = location()
-    const workspace = ref?.directory ?? current?.data.location.info()?.directory
-
-    return resolveConfiguration({
-      server: current?.id,
-      workspace,
-      config: current?.connected ? current.data.location.config.list(ref ?? current.data.location.default()) : undefined,
-      environment: "local",
-    })
-  })
-
-  // The previous card is passed on so unchanged rows keep their identity (see `card`).
-  const shown = createMemo((previous: RunCard | undefined) => {
-    const snapshot = props.shared.run()
-
-    return snapshot ? card(snapshot, previous) : undefined
-  }, undefined)
-
-  const [target, setTarget] = createSignal<Target>("continue")
+  // Submission state lives in the window's submitter (submit.ts), shared with every other KURISU view of the window.
+  const submitter = props.submitter
+  const shown = submitter.shown
   const [stopping, setStopping] = createSignal(false)
-  const pendingStore = ctx.stores.pending
-  // The submission whose reply was lost. Stored, so a remount or reload keeps the same key and original target.
-  const pending = () => pendingStore.value.submission ?? undefined
-
-  // Sends a request and settles the pending record from the answer. A lost answer keeps it for an exact retry.
-  const dispatch = async (live: Extract<ReturnType<typeof kurisu>, { status: "active" }>, request: SubmitRequest) => {
-    try {
-      const reply = await live.value.submit(request, { signal: ctx.signal })
-
-      // Answered: either recorded (the coordinator owns it now) or refused before anything was recorded.
-      pendingStore.set({ submission: null })
-
-      if (reply.result === "rejected") return ctx.t(`agent.rejected.${reply.reason}`)
-      // A confirmed submission selects its run on purpose; a later message continues it.
-      props.shared.select(reply.run)
-      setTarget("continue")
-
-      return reply.duplicate ? ctx.t("agent.duplicate") : undefined
-    } catch {
-      // The reply was lost or the window is closing. The request may be recorded: it stays pending.
-      return ctx.signal.aborted ? undefined : ctx.t("agent.lost")
-    }
-  }
-
-  const submitAgent = async (text: string): Promise<string | undefined> => {
-    const live = kurisu()
-
-    if (live.status !== "active") return ctx.t("connection.unavailable")
-
-    const next = plan(
-      pending(),
-      text,
-      (): Draft | undefined => {
-        const run = shown()
-        const resolved = configuration()
-
-        if (target() === "continue" && run) return { kind: "continue-run", instruction: text, run: run.run }
-
-        return resolved.state === "ready"
-          ? { kind: "new-run", instruction: text, configuration: resolved.configuration }
-          : undefined
-      },
-      () => crypto.randomUUID(),
-    )
-
-    if (next.kind === "unready") return ctx.t("agent.configuration.unready")
-
-    if (next.kind === "blocked") return ctx.t("agent.pending.blocked")
-
-    // Recorded before the call, so a reply lost to a crash or reload still leaves the identity to retry with.
-    if (next.kind === "send") pendingStore.set({ submission: next.pending })
-
-    return dispatch(live, next.request)
-  }
-
-  const retryPending = async (): Promise<string | undefined> => {
-    const live = kurisu()
-    const current = pending()
-
-    if (live.status !== "active") return ctx.t("connection.unavailable")
-
-    return current ? dispatch(live, current.request) : undefined
-  }
 
   // The report the user opened, bound to the run and submission it belongs to (see `openedFor`).
   const [opened, setOpened] = createSignal<OpenedReport<ReportPane>>()
@@ -740,12 +638,12 @@ export default function View(props: {
       run={shown()}
       agent={{
         get target() {
-          return shown() ? target() : "new"
+          return shown() ? submitter.target() : "new"
         },
         get configuration() {
-          return configuration()
+          return submitter.configuration()
         },
-        onTarget: setTarget,
+        onTarget: (next) => submitter.setTarget(next),
       }}
       currentSession={session()?.id}
       stopping={stopping()}
@@ -756,9 +654,9 @@ export default function View(props: {
       onRefreshReport={() => void fetchReport()}
       activity={props.shared.activity()}
       mood={mood(shown())}
-      pending={pending()?.text}
-      onRetryPending={retryPending}
-      onDiscardPending={() => pendingStore.set({ submission: null })}
+      pending={submitter.pending()?.text}
+      onRetryPending={() => submitter.retry()}
+      onDiscardPending={() => submitter.discard()}
       generating={false}
       error={error()}
       presentation={requested(prefs.value, mode())}
@@ -767,7 +665,7 @@ export default function View(props: {
       muted={prefs.value.muted}
       reducedMotion={reducedMotion()}
       blips={props.shared.blips}
-      onSubmit={mode() === "agent" && connection() === "ready" ? submitAgent : undefined}
+      onSubmit={mode() === "agent" && connection() === "ready" ? (text) => submitter.submit(text) : undefined}
       onMode={(next) => void select(next)}
       onPresentation={present}
       onMuted={(muted) =>

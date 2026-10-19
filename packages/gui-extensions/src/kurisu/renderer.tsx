@@ -19,11 +19,13 @@ import { install } from "./harness"
 import type definition from "./index"
 import { volume } from "./presentation"
 import { trackActivity, trackRun } from "./runs"
+import { createSubmitter } from "./submit"
 import { createWindowState } from "./window"
 
 const setup: Setup<typeof definition> = (ctx) => {
   const View = lazy(() => import("./view"))
   const Taskbar = lazy(() => import("./companion/taskbar"))
+  const Launcher = lazy(() => import("./companion/launcher"))
   const Settings = lazy(() => import("./settings"))
   // The view is the extension's only heavy chunk; compile it while the app idles so the first open never blanks.
   onCleanup(onIdle(() => void View.preload()))
@@ -34,6 +36,9 @@ const setup: Setup<typeof definition> = (ctx) => {
 
   const runs = trackRun(ctx.uses.kurisu)
   const shared = createWindowState(blips, runs, trackActivity(ctx.uses.kurisu, runs.selected))
+
+  // One submission path per window, shared by the panel, the Home dialog and the summonable companion's requests.
+  const submitter = createSubmitter(ctx, shared)
 
   onCleanup(() => blips.dispose())
 
@@ -57,7 +62,7 @@ const setup: Setup<typeof definition> = (ctx) => {
     list: () => tabs,
     render: () => (
       <Suspense>
-        <View shared={shared} />
+        <View shared={shared} submitter={submitter} />
       </Suspense>
     ),
   })
@@ -90,7 +95,7 @@ const setup: Setup<typeof definition> = (ctx) => {
       return (
         <Dialog size="large">
           <Suspense>
-            <View shared={shared} />
+            <View shared={shared} submitter={submitter} />
           </Suspense>
         </Dialog>
       )
@@ -214,11 +219,53 @@ const setup: Setup<typeof definition> = (ctx) => {
     ),
   })
 
+  // The summonable companion (SPEC.md §3.5): a command bar that expands; its window is opened by main (summon.ts).
+  ctx.add(Surface, {
+    id: "launcher",
+    render: () => (
+      <Suspense>
+        <Launcher
+          companion={companion}
+          kurisu={ctx.uses.kurisu}
+          shared={shared}
+          pack={bundledPack()}
+          name={bundledPack().name ?? ctx.t("character.name")}
+          run={shared.run}
+          activity={shared.activity}
+        />
+      </Suspense>
+    ),
+  })
+
+  // Launcher text arrives in the app window it was forwarded to and goes through this window's submitter, the same
+  // path as the panel; the answer goes back to the launcher.
+  createKeyed(companion, (client) =>
+    void client.on("forward", (request) =>
+      void submitter.submit(request.text).then((message) =>
+        client.answer({ id: request.id, message: message ?? null }, { signal: ctx.signal }).catch(() => undefined),
+      ),
+    ),
+  )
+
   // The companion asks the last focused main window to open KURISU's view or settings.
   createKeyed(
     companion,
     (client) => void client.on("open", (request) => (request === "settings" ? ctx.layout.settings("kurisu") : open())),
   )
+
+  ctx.add(Command, {
+    id: "companion-summon",
+    get title() {
+      return ctx.t("command.companion.summon")
+    },
+    get group() {
+      return group()
+    },
+    get enabled() {
+      return companionView() !== undefined
+    },
+    run: () => companionCall((client) => client.summon()),
+  })
 
   ctx.add(Command, {
     id: "companion-toggle",

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { place, taskbarEdge, type DisplayArea } from "./placement"
+import { centre, place, taskbarEdge, type DisplayArea } from "./placement"
 
 const size = { width: 160, height: 160 }
 
@@ -77,5 +77,31 @@ describe("place", () => {
 
     expect(place(tiny, size).bounds).toEqual({ x: 0, y: 0, ...size })
     expect(place(display("bottom"), { width: 160.4, height: 159.6 }).bounds.width).toBe(160)
+  })
+})
+
+describe("centre", () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1032 }
+
+  test("centres the window in the work area", () => {
+    expect(centre(area, { width: 640, height: 76 })).toEqual({ x: 640, y: 478, width: 640, height: 76 })
+  })
+
+  test("works on a secondary display with a negative origin", () => {
+    expect(centre({ x: -1280, y: 0, width: 1280, height: 984 }, { width: 640, height: 76 })).toEqual({
+      x: -960,
+      y: 454,
+      width: 640,
+      height: 76,
+    })
+  })
+
+  test("shrinks to fit a small work area, keeping a margin", () => {
+    expect(centre({ x: 0, y: 0, width: 800, height: 560 }, { width: 960, height: 600 })).toEqual({
+      x: 16,
+      y: 16,
+      width: 768,
+      height: 528,
+    })
   })
 })

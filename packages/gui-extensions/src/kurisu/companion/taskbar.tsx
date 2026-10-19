@@ -28,7 +28,7 @@ const layout: Readonly<Record<CompanionView["edge"], string>> = {
  * The taskbar companion surface (SPEC.md §3.1): the character, driven by main's state machine through the companion
  * Ipc. The window ignores clicks except over the character: the pointer is tracked through forwarded mouse moves and
  * main is told when it enters or leaves `getHitArea()`. Resting on the character opens the peek card; right-click opens
- * main's menu; a click acknowledges the character (the quick bubble arrives in Phase 4).
+ * main's menu; a click acknowledges the character and summons the command bar (the quick bubble arrives in Phase 4).
  */
 export default function Taskbar(props: {
   companion: Accessor<Live<Client>>
@@ -114,11 +114,13 @@ export default function Taskbar(props: {
             ?.menu()
             .catch(() => undefined)
         }}
-        onClick={() =>
-          void client()
-            ?.input({ type: "NOTICED" })
-            .catch(() => undefined)
-        }
+        onClick={() => {
+          // Acknowledges the character, and summons the command bar until the quick bubble (Phase 4) exists.
+          const current = client()
+
+          void current?.input({ type: "NOTICED" }).catch(() => undefined)
+          void current?.summon().catch(() => undefined)
+        }}
       >
         <PlaceholderRenderer
           name={props.name}

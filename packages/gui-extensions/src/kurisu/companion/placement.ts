@@ -128,3 +128,23 @@ export function place(
     },
   }
 }
+
+/**
+ * Centres a window of `size` in a work area, shrinking it to fit with a margin when the area is smaller.
+ *
+ * @param area - The display's work area.
+ * @param size - The wanted size, DIPs.
+ * @param margin - The least gap to the work area's edges.
+ * @returns The window's bounds, whole DIPs.
+ */
+export function centre(area: Rect, size: { readonly width: number; readonly height: number }, margin = 16): Rect {
+  const width = Math.round(Math.min(size.width, area.width - margin * 2))
+  const height = Math.round(Math.min(size.height, area.height - margin * 2))
+
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  }
+}
