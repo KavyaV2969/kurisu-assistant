@@ -260,6 +260,15 @@ Implementations, in order:
 > label. `SpriteRenderer` reads images through the existing pack loader (`kurisu/pack.ts`), which only loads files inside
 > the pack. Rive and Live2D are new dependencies: check licences and bundle size before adding them, and pin exact
 > versions in the lockfile.
+>
+> **Renderer choice (KURISU, 2026-10-19):** frame animation (`SpriteRenderer`: sprite sheets or animated WebP/APNG per
+> state, a few mouth frames for lip sync) is the default target for real art: no licences, cheap to run in a
+> transparent window, and artists can draw it directly. GIF works but has hard 1-bit transparency edges. Live2D is the
+> optional upgrade for a "Desktop Mate in 2D" look (breathing, blinking, head turns from one rigged drawing; web runtime
+> via `pixi-live2d-display`), but the Cubism Core runtime is proprietary, free only under a revenue limit and likely
+> not redistributable in this repo (users may have to fetch it themselves): decide with the team before Phase 9.
+> Inochi2D is an open alternative with an immature web runtime. No frames from Desktop Mate, Anima Engine or official
+> Steins;Gate art (principle 6).
 
 ---
 
@@ -278,3 +287,11 @@ Implementations, in order:
 | 7 | Personality layer | Persona packs, flavour dial | B, A rendering |
 | 8 | Settings, accessibility, notifications | Settings screen, reduce motion, bubble notifications | A |
 | 9 | Real art | Sprite/Rive/Live2D renderer behind the same interface | A (art and rights: team) |
+| 9b | Desktop-pet behaviours (extra) | Drag and drop with gravity back to the taskbar, idle walking along the taskbar, eyes/head follow the cursor, poke reactions; optional: sit on other windows' title bars | A |
+
+> **Extra (KURISU, 2026-10-19):** 9b is optional and inspired by desktop mascots such as Desktop Mate, in 2D. Easy
+> parts reuse Phase 2 (the companion window moves with `setBounds`; main polls `screen.getCursorScreenPoint()`).
+> Sitting on other windows needs their rectangles (koffi `EnumWindows`/`GetWindowRect`) and is the last, hardest part;
+> being partly hidden behind other windows is not supported by the OS for an always-on-top transparent window, so it
+> is out of scope. Behaviours only add events (`POKED`, `DRAGGED`, `DROPPED`, `WALK`) and renderer variants; the state
+> machine stays the owner.

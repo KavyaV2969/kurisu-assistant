@@ -242,6 +242,25 @@ bundle size first and pin exact versions.
 Plan mode first. When done, update PROGRESS.md and stop.
 ```
 
+## Phase 9b (extra): Desktop-pet behaviours
+
+```
+Read docs/companion/PROGRESS.md, then SPEC.md section 7 (row 9b and its note) and 3.1 only.
+
+Optional extras, in this order, each behind a setting (default on for 1-3, off for 4):
+1. Drag the companion anywhere; on release it falls back to the taskbar edge with an eased "gravity" animation.
+2. When bored, it sometimes walks a short way along the taskbar and back (window moves with setBounds; respects
+   reduce motion, fullscreen and DND).
+3. Eyes/head follow the cursor (main polls screen.getCursorScreenPoint() at a low rate only while visible).
+4. Poke reactions (click on the character: annoyed/flustered short state; not while a permission is pending).
+5. Stretch: sit on the title bar of the focused window (koffi EnumWindows/GetWindowRect), falling back to the taskbar
+   when that window moves, minimises or closes.
+New events go through the state machine (POKED, DRAGGED, DROPPED, WALK); renderers only add frames.
+Tests: pure placement/physics helpers; manual guide for multi-monitor and DPI.
+
+Plan mode first. When done, update PROGRESS.md and stop.
+```
+
 ---
 
 ## Tips for saving session limit

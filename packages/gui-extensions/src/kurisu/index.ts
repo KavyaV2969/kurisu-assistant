@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
+import { CompanionPrefs, companionDefaults, KurisuCompanion } from "./companion/contract"
 import { Kurisu } from "./contract"
 import en from "./i18n/en"
 import { Pending } from "./agent"
@@ -7,7 +8,7 @@ import { defaults, Prefs } from "./presentation"
 
 export default Extension.define({
   id: "kurisu",
-  provides: { kurisu: Kurisu },
+  provides: { kurisu: Kurisu, companion: KurisuCompanion },
   stores: {
     // Operating mode chosen by the user. Runs keep the configuration they were created with.
     mode: Store.main(Schema.Literals(["chat", "agent"]), "chat"),
@@ -18,6 +19,8 @@ export default Extension.define({
     presentation: Store.global(Prefs, defaults),
     // The submission whose reply was lost, kept across views and reloads so a retry repeats the same action.
     pending: Store.global(Schema.Struct({ submission: Schema.NullOr(Pending) }), { submission: null }),
+    // The taskbar companion's on/off and do-not-disturb choices; main owns them (companion/owner.ts).
+    companion: Store.main(CompanionPrefs, companionDefaults),
   },
   i18n: { en },
 })

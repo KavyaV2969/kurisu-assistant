@@ -24,6 +24,8 @@ New files under `docs/kurisu`, `script/kurisu`, `characters` and `packages/gui-e
 | `packages/desktop/src/renderer/index.tsx`, `surface-app.tsx` (new), `styles.css` | Surface windows render only `ExtensionSurface` on a transparent page and skip the app menu and deep links | Surface windows | manual check |
 | `packages/app/src/runtime/extension/surface.tsx` (new), `packages/app/src/desktop.ts` | `ExtensionSurface` renders one surface with its extension context and error isolation | Surface windows | `extension-host.spec.ts` |
 | `packages/app/component-tests/extension-host.fixture.tsx` | Fixture can render as a surface window | Surface windows | `extension-host.spec.ts` |
+| `packages/desktop/package.json`, `bun.lock` | `koffi` 3.3.3 (MIT, exact) for the companion's fullscreen detection; loaded lazily by `kurisu/companion/native.ts`, which falls back to a no-op | Companion (Phase 2b) | manual check; packaged build not yet verified (electron-builder must ship the `@koromix/koffi-<platform>` binary) |
+| `packages/gui-extensions/src/kurisu/execution/execution.test.ts` | C's fake `MainContext`: `companion` store switched off, an inert provider for `kurisu.companion`, and a token type guard instead of the cast (the host's generic spec now spans two Ipcs) | Companion (Phase 2b) | the test itself |
 
 ## Branches
 

@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bu
 import { Option, Schema } from "effect"
 import { MessageNotFoundError, SessionNotFoundError, UnauthorizedError } from "@opencode/protocol/errors"
 import { SessionID } from "@opencode/schema/session-id"
-import type { IpcImpl, Persisted } from "../../sdk/core"
+import type { Ipc, IpcImpl, IpcSpec, Persisted } from "../../sdk/core"
 import {
   ContinueRunRequest,
   ExecutionLimits,
@@ -19,6 +19,7 @@ import {
   type Observation,
 } from "../contract"
 import { createExecution } from "./execution"
+import { KurisuCompanion } from "../companion/contract"
 import setup from "../main"
 
 // A stand-in OpenCode service on a loopback port. The execution owner talks to it through the real public promise
@@ -1505,6 +1506,16 @@ const finishedRun = async (stand: ReturnType<typeof service>, watch: ReturnType<
   return { ...reply, session }
 }
 
+// The checked token fixes the implementation's contract; TypeScript cannot narrow the host's generic spec by itself.
+function isKurisu<S extends IpcSpec>(
+  token: Ipc<S>,
+  _impl: IpcImpl<S>,
+): _impl is IpcImpl<S> & IpcImpl<typeof Kurisu.spec> {
+  const expected: IpcSpec = Kurisu.spec
+
+  return token.spec === expected
+}
+
 describe("submission", () => {
   test("the main entry registers submit with the declared IPC schemas and keeps it main-owned", async () => {
     const stand = service()
@@ -1537,6 +1548,8 @@ describe("submission", () => {
             mode = value
           },
         },
+        // Switched off: the companion opens no window and touches no Electron API in this test.
+        companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
       },
       scope: { signal: lifetime(), addFinalizer: unused, fork: unused, close: unused },
       storage: { store: unused, remove: unused },
@@ -1551,12 +1564,12 @@ describe("submission", () => {
       embeds: { create: unused },
       surfaces: { open: unused },
       cli: { version: "test", command: [], development: true },
-      provide(token, impl) {
+      provide(token, methods) {
+        // The companion Ipc gets an inert provider; only the execution contract is exercised here.
+        if (token.id === KurisuCompanion.id) return { changed: () => undefined, emit: () => undefined, dispose: unused }
         expect(token.id).toBe(Kurisu.id)
 
-        if (token.spec !== Kurisu.spec) throw new Error("unexpected IPC contract")
-        // SAFETY: the checked token fixes the implementation's contract; TypeScript cannot narrow the host's generic S.
-        const methods = impl as IpcImpl<typeof Kurisu.spec>
+        if (!isKurisu(token, methods)) throw new Error("unexpected IPC contract")
         registered.resolve(async (request) => {
           const answer = await methods.submit(Schema.decodeUnknownSync(Kurisu.spec.methods.submit.input)(request), {
             window: 1,

@@ -2,9 +2,11 @@ import { Dialog } from "@opencode/ui/dialog"
 import { lazy, onCleanup, Suspense } from "solid-js"
 import {
   Command,
+  createKeyed,
   onIdle,
   Panel,
   SettingsPage,
+  Surface,
   TitlebarItem,
   type DialogHandle,
   type PanelTab,
@@ -12,6 +14,7 @@ import {
 } from "../sdk"
 import { waiting } from "./agent"
 import { createBlips } from "./audio/blips"
+import { bundledPack } from "./pack"
 import { install } from "./harness"
 import type definition from "./index"
 import { volume } from "./presentation"
@@ -20,6 +23,7 @@ import { createWindowState } from "./window"
 
 const setup: Setup<typeof definition> = (ctx) => {
   const View = lazy(() => import("./view"))
+  const Taskbar = lazy(() => import("./companion/taskbar"))
   const Settings = lazy(() => import("./settings"))
   // The view is the extension's only heavy chunk; compile it while the app idles so the first open never blanks.
   onCleanup(onIdle(() => void View.preload()))
@@ -182,6 +186,66 @@ const setup: Setup<typeof definition> = (ctx) => {
       return group()
     },
     run: () => ctx.layout.settings("kurisu"),
+  })
+
+  // The taskbar companion: main opens a surface window for it (companion/owner.ts); other windows never render it.
+  const companion = ctx.uses.companion
+
+  const liveCompanion = () => {
+    const live = companion()
+
+    return live.status === "active" ? live.value : undefined
+  }
+
+  const companionView = () => liveCompanion()?.state()
+
+  const companionCall = (call: (client: NonNullable<ReturnType<typeof liveCompanion>>) => Promise<void>) => {
+    const client = liveCompanion()
+
+    if (client) void call(client).catch(() => undefined)
+  }
+
+  ctx.add(Surface, {
+    id: "taskbar",
+    render: () => (
+      <Suspense>
+        <Taskbar companion={companion} name={bundledPack().name ?? ctx.t("character.name")} run={shared.run} />
+      </Suspense>
+    ),
+  })
+
+  // The companion asks the last focused main window to open KURISU's view or settings.
+  createKeyed(
+    companion,
+    (client) => void client.on("open", (request) => (request === "settings" ? ctx.layout.settings("kurisu") : open())),
+  )
+
+  ctx.add(Command, {
+    id: "companion-toggle",
+    get title() {
+      return companionView()?.enabled === false ? ctx.t("command.companion.show") : ctx.t("command.companion.hide")
+    },
+    get group() {
+      return group()
+    },
+    get enabled() {
+      return companionView() !== undefined
+    },
+    run: () => companionCall((client) => client.setEnabled(companionView()?.enabled === false)),
+  })
+
+  ctx.add(Command, {
+    id: "companion-dnd",
+    get title() {
+      return companionView()?.dnd ? ctx.t("command.companion.dndOff") : ctx.t("command.companion.dndOn")
+    },
+    get group() {
+      return group()
+    },
+    get enabled() {
+      return companionView() !== undefined
+    },
+    run: () => companionCall((client) => client.setDnd(!companionView()?.dnd)),
   })
 
   ctx.add(SettingsPage, {

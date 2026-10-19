@@ -7,10 +7,10 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
 
 - [x] 0. Recon & plan (this file)
 - [x] 1. State machine + placeholder renderer
-- [ ] 2. Taskbar companion window (includes the surface-window host patch)
+- [x] 2. Taskbar companion window (includes the surface-window host patch)
   - [x] 2a. Generic surface-window host capability
-  - [ ] 2b. KURISU main side
-  - [ ] 2c. Taskbar surface UI
+  - [x] 2b. KURISU main side
+  - [x] 2c. Taskbar surface UI (peek card, manual test guide)
 - [ ] 3. Idle & system awareness
 - [ ] 4. Quick bubble
 - [ ] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
@@ -19,6 +19,7 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
 - [ ] 7. Personality layer
 - [ ] 8. Settings, accessibility, notifications
 - [ ] 9. Real art
+- [ ] 9b. Desktop-pet behaviours (extra, optional)
 
 ## Stack decision
 
@@ -128,6 +129,37 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
   ~150 MB), and a real surface window on screen: the first user is 2b/2c. All files are listed in
   `docs/kurisu/upstream-patches.md`.
 
+## Phase 2c result
+
+- `peek.tsx`: card with "<name> · <state>", the shown run's status (`run.status.*` via `card()`), its error line and
+  waiting requests (`waiting()`); opens after resting 300 ms on the character, closes on leave or right-click.
+- `taskbar.tsx`: window grows to 300x240 DIPs; the character sits in the corner next to the taskbar and the card opens
+  away from it (main publishes `edge` in the view). Fixed a 2b bug: the hit test now measures against the character's
+  own element (the hit area is relative to it), so click-through is exact. The renderer's state label sits on a pill
+  so it reads on any wallpaper.
+- `docs/companion/phase2-manual-tests.md`: 20 manual cases (edges, auto-hide, monitors, DPI, fullscreen, DND,
+  click-through, peek, focus, menu, task states, quit, koffi missing). `upstream-patches.md` records koffi and C's test.
+- Verified in the real app: window at 1224,576 (300x240 at the computed corner), peek shows "Kurisu · Idle / Turn
+  ended" above the character, typecheck/lint/259 tests pass. Fullscreen hiding observed live: Windows reported
+  QUNS_BUSY and the companion hid itself.
+
+## Phase 2b result
+
+- New: `companion/contract.ts` (Ipc `kurisu.companion`: state view + `pointer`, `menu`, `input`, `setEnabled`,
+  `setDnd`; event `open`), `source-execution.ts` (+9 tests), `placement.ts` (+9 tests), `native.ts` (koffi
+  `SHQueryUserNotificationState`, lazy, no-op fallback), `owner.ts` (machine, timers, surface window, click-through,
+  display re-placement, 2 s fullscreen poll, menu; Electron loaded lazily so tests never need it), `taskbar.tsx`
+  (minimal surface). Coordinated edits: `kurisu/main.ts`, `index.ts` (provides + `companion` store), `renderer.tsx`
+  (Surface, commands Show/Hide companion and DND, `open` handler), `i18n/en.ts`, C's `execution.test.ts` (companion
+  store off + inert provider + token type guard). Dependency: `koffi` 3.3.3 (MIT) exact in `packages/desktop`.
+- Verified: typecheck (gui-extensions, desktop, app), lint clean, 259 KURISU tests; in the real app the surface opens
+  at the computed corner (1384,680 on 1536x864 @125 %), transparent, no shell; a mock agent run shows success then idle
+  after 2 s; DND hides/unhides; Hide/Show closes/reopens the window.
+- Not verified (manual): right-click menu, click-through, fullscreen hiding, display/DPI changes, packaged build with
+  koffi. Known: the state label is hard to read on light wallpapers (fix in 2c); surface windows also run the rest of
+  KURISU's renderer setup (harmless, could be trimmed).
+- 2c done (above).
+
 ## Phase 2 plan (approved 2026-10-19)
 
 Split into three sessions: **2a** host capability, **2b** main side, **2c** taskbar surface UI.
@@ -184,6 +216,11 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
+- **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19
+  with a real mouse. Next: Phase 4b (summonable companion, priority) or Phase 3 (idle and
+  system awareness: `IDLE_TICK` from `powerMonitor.getSystemIdleTime()`, `SYSTEM_STATS`), plan mode first.
+- Known: surface windows also run the rest of KURISU's renderer setup (commands, titlebar item, view preload);
+  harmless but could be skipped in surface windows later.
 - **2a is done (above, committed).** Next session: 2b (KURISU main side), then 2c. Open a test surface early in 2b
   to see a real transparent window, and run the extension-host component story once Chromium is installed.
 - Phase 2 (taskbar companion window, plan mode first). Read this file and SPEC.md §3.1 only.

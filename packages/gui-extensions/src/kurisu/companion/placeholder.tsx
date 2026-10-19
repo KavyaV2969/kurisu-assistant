@@ -127,7 +127,9 @@ export function PlaceholderRenderer(props: {
             <For each={overlays()}>{(overlay) => <span class="text-[18px]">{badges[overlay]}</span>}</For>
           </div>
         </div>
-        <span class="text-12-medium text-v2-text-text-base">{ctx.t(`companion.state.${state()}`)}</span>
+        <span class="rounded-full bg-v2-background-bg-layer-01/90 px-2 text-12-medium text-v2-text-text-base shadow-sm">
+          {ctx.t(`companion.state.${state()}`)}
+        </span>
       </Show>
     </div>
   )
