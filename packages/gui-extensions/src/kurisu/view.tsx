@@ -2,7 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
-import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js"
+import { createMemo, createSignal, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { createLatest, useExtension, type SessionRef } from "../sdk"
 import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { ActivityLine } from "./activity"
@@ -21,6 +21,15 @@ import type { WindowState } from "./window"
 
 /** What `Stage` renders. Every field is plain data or a callback, so stories render it without a coordinator. */
 export interface StageProps {
+  /**
+   * `panel` (default): the side panel and Home dialog. `companion`: the summonable companion's expanded window, with a
+   * large portrait on the left and the conversation, task and input on the right (SPEC.md §3.5).
+   */
+  readonly layout?: "panel" | "companion"
+  /** The companion header's context line, e.g. "OpenCode · project". */
+  readonly title?: string
+  /** Controls in the companion header (technical details, collapse, hide). */
+  readonly actions?: JSX.Element
   /** The character's display name. */
   readonly name: string
   /** The unsent input. */
@@ -223,22 +232,225 @@ export function Stage(props: StageProps) {
     }
   }
 
+  const portrait = (size: "small" | "large") => (
+    <Show when={props.pack} keyed>
+      {(pack) => (
+        <Portrait
+          pack={pack}
+          size={size}
+          expression={expression()}
+          name={props.name}
+          label={ctx.t("portrait", { name: props.name, expression: ctx.t(`expression.${expression()}`) })}
+        />
+      )}
+    </Show>
+  )
+
+  // Status, task, conversation and input: the same in both layouts.
+  const body = () => (
+    <>
+
+          <Show when={shown().fallback}>
+            <p class="shrink-0 px-4 pt-2 text-12-regular text-v2-text-text-muted" role="status">
+              {ctx.t("presentation.fallback")}
+            </p>
+          </Show>
+
+          <Switch>
+            <Match when={props.connection === "loading"}>
+              <p class="flex shrink-0 items-center gap-2 px-4 py-2 text-12-regular text-v2-text-text-muted" role="status">
+                <Spinner class="size-3.5 text-v2-icon-icon-muted" />
+                {ctx.t("connection.loading")}
+              </p>
+            </Match>
+            <Match when={props.connection === "reconnecting"}>
+              <p class="flex shrink-0 items-center gap-2 px-4 py-2 text-12-regular text-v2-text-text-muted" role="status">
+                <Spinner class="size-3.5 text-v2-icon-icon-muted" />
+                {ctx.t("connection.reconnecting")}
+              </p>
+            </Match>
+            <Match when={props.connection === "unavailable"}>
+              <p class="shrink-0 px-4 py-2 text-12-regular text-text-danger-base" role="alert">
+                {ctx.t("connection.unavailable")}
+              </p>
+            </Match>
+            <Match when={props.connection === "error"}>
+              <p class="shrink-0 px-4 py-2 text-12-regular text-text-danger-base" role="alert">
+                {ctx.t("connection.error")}
+              </p>
+            </Match>
+          </Switch>
+
+          <Show when={props.run}>
+            {(run) => (
+              <TaskCard
+                run={run()}
+                currentSession={props.currentSession}
+                stopping={props.stopping}
+                onInterrupt={props.onInterrupt}
+                report={props.report}
+                session={props.runSession}
+                onReport={props.onReport}
+                onRefreshReport={() => props.onRefreshReport()}
+                activity={props.activity}
+              />
+            )}
+          </Show>
+
+          <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" role="log" aria-label={ctx.t("log")}>
+            <Show when={props.dialogue.length === 0}>
+              <p class="m-auto text-center text-13-regular text-v2-text-text-muted">{ctx.t("empty")}</p>
+            </Show>
+            {/* Always mounted: what it holds at mount is history, so the first reply of an empty conversation still reveals. */}
+            <Dialogue
+              entries={props.dialogue}
+              name={props.name}
+              presentation={shown().presentation}
+              reveal={props.reveal}
+              reducedMotion={props.reducedMotion}
+              blips={props.blips}
+              onExpression={setRevealing}
+            />
+            <Show when={props.generating}>
+              <p class="flex items-center gap-2 text-12-regular text-v2-text-text-muted" role="status">
+                <Spinner class="size-3.5 text-v2-icon-icon-muted" />
+                {ctx.t("generating", { name: props.name })}
+              </p>
+            </Show>
+          </div>
+
+          <form
+            class="flex shrink-0 flex-col gap-2 border-t border-v2-border-border-muted px-4 py-3"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void submit()
+            }}
+          >
+            <div class="flex items-center justify-between gap-2">
+              <SegmentedControl
+                value={props.mode ?? null}
+                disabled={!ready() || props.switching}
+                aria-label={ctx.t("mode.label")}
+                onChange={(value) => {
+                  if (value === "chat" || value === "agent") props.onMode(value)
+                }}
+              >
+                <SegmentedControlItem value="chat">{ctx.t("mode.chat")}</SegmentedControlItem>
+                <SegmentedControlItem value="agent">{ctx.t("mode.agent")}</SegmentedControlItem>
+              </SegmentedControl>
+              <Show when={props.mode}>
+                {(mode) => (
+                  <span class="truncate text-12-regular text-v2-text-text-muted">{ctx.t(`mode.${mode()}.hint`)}</span>
+                )}
+              </Show>
+            </div>
+            <Show when={props.mode === "agent" ? props.agent : undefined}>
+              {(agent) => (
+                <AgentBar
+                  run={props.run}
+                  target={agent().target}
+                  configuration={agent().configuration}
+                  onTarget={(target) => agent().onTarget(target)}
+                />
+              )}
+            </Show>
+            <Show when={props.pending}>
+              {(text) => (
+                <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-base px-2 py-1.5" role="status">
+                  <span class="text-12-regular">{ctx.t("agent.pending", { text: text() })}</span>
+                  <div class="flex gap-2">
+                    <Button
+                      size="small"
+                      variant="neutral"
+                      disabled={sending()}
+                      onClick={async () => {
+                        setSending(true)
+
+                        try {
+                          setNotice(await props.onRetryPending())
+                        } finally {
+                          setSending(false)
+                        }
+                      }}
+                    >
+                      {ctx.t("agent.pending.retry")}
+                    </Button>
+                    <Button size="small" variant="ghost" disabled={sending()} onClick={() => props.onDiscardPending()}>
+                      {ctx.t("agent.pending.discard")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Show>
+            <Show when={props.error}>
+              {(error) => (
+                <p class="text-12-regular text-text-danger-base" role="alert">
+                  {error()}
+                </p>
+              )}
+            </Show>
+            <Show when={notice()}>
+              {(message) => (
+                <p class="whitespace-pre-wrap text-12-regular text-v2-text-text-muted" role="status">
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <Textarea
+              class="!w-full"
+              rows={2}
+              value={draft()}
+              placeholder={ctx.t(props.mode === "agent" ? "input.placeholder.agent" : "input.placeholder.chat")}
+              aria-label={ctx.t("input.label")}
+              onInput={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                // Enter sends, Shift+Enter adds a line; composition (IME) input keeps Enter for itself.
+                if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
+                event.preventDefault()
+                void submit()
+              }}
+            />
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-12-regular text-v2-text-text-muted">
+                {props.onSubmit ? ctx.t("input.hint") : ctx.t("input.commandsOnly")}
+              </span>
+              <Button type="submit" variant="submit" size="small" disabled={!canSend()}>
+                {ctx.t("input.send")}
+              </Button>
+            </div>
+          </form>
+    </>
+  )
+
+  if (props.layout === "companion")
+    return (
+      <div
+        class="flex h-full min-h-0 w-full flex-1 flex-row self-stretch bg-v2-background-bg-base text-v2-text-text-base"
+        data-component="kurisu"
+        data-layout="companion"
+      >
+        <aside class="flex w-64 shrink-0 flex-col items-center justify-center gap-3 border-e border-v2-border-border-muted p-6">
+          {portrait("large")}
+          <h2 class="truncate text-14-medium">{props.name}</h2>
+          <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
+        </aside>
+        <div class="flex min-w-0 flex-1 flex-col">
+          <header class="flex shrink-0 items-center gap-2 border-b border-v2-border-border-muted px-4 py-2">
+            <span class="min-w-0 flex-1 truncate text-12-regular text-v2-text-text-muted">{props.title}</span>
+            {props.actions}
+          </header>
+          {body()}
+        </div>
+      </div>
+    )
+
   return (
     <div
       class="flex h-full min-h-0 w-full flex-1 flex-col self-stretch bg-v2-background-bg-base text-v2-text-text-base"
       data-component="kurisu"
     >
       <header class="flex shrink-0 items-center gap-3 border-b border-v2-border-border-muted px-4 py-3">
-        <Show when={props.pack} keyed>
-          {(pack) => (
-            <Portrait
-              pack={pack}
-              expression={expression()}
-              name={props.name}
-              label={ctx.t("portrait", { name: props.name, expression: ctx.t(`expression.${expression()}`) })}
-            />
-          )}
-        </Show>
+        {portrait("small")}
         <div class="flex min-w-0 flex-1 flex-col">
           <h2 class="truncate text-14-medium">{props.name}</h2>
           <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
@@ -269,176 +481,7 @@ export function Stage(props: StageProps) {
           {props.muted ? ctx.t("audio.unmute") : ctx.t("audio.mute")}
         </Button>
       </header>
-
-      <Show when={shown().fallback}>
-        <p class="shrink-0 px-4 pt-2 text-12-regular text-v2-text-text-muted" role="status">
-          {ctx.t("presentation.fallback")}
-        </p>
-      </Show>
-
-      <Switch>
-        <Match when={props.connection === "loading"}>
-          <p class="flex shrink-0 items-center gap-2 px-4 py-2 text-12-regular text-v2-text-text-muted" role="status">
-            <Spinner class="size-3.5 text-v2-icon-icon-muted" />
-            {ctx.t("connection.loading")}
-          </p>
-        </Match>
-        <Match when={props.connection === "reconnecting"}>
-          <p class="flex shrink-0 items-center gap-2 px-4 py-2 text-12-regular text-v2-text-text-muted" role="status">
-            <Spinner class="size-3.5 text-v2-icon-icon-muted" />
-            {ctx.t("connection.reconnecting")}
-          </p>
-        </Match>
-        <Match when={props.connection === "unavailable"}>
-          <p class="shrink-0 px-4 py-2 text-12-regular text-text-danger-base" role="alert">
-            {ctx.t("connection.unavailable")}
-          </p>
-        </Match>
-        <Match when={props.connection === "error"}>
-          <p class="shrink-0 px-4 py-2 text-12-regular text-text-danger-base" role="alert">
-            {ctx.t("connection.error")}
-          </p>
-        </Match>
-      </Switch>
-
-      <Show when={props.run}>
-        {(run) => (
-          <TaskCard
-            run={run()}
-            currentSession={props.currentSession}
-            stopping={props.stopping}
-            onInterrupt={props.onInterrupt}
-            report={props.report}
-            session={props.runSession}
-            onReport={props.onReport}
-            onRefreshReport={() => props.onRefreshReport()}
-            activity={props.activity}
-          />
-        )}
-      </Show>
-
-      <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" role="log" aria-label={ctx.t("log")}>
-        <Show when={props.dialogue.length === 0}>
-          <p class="m-auto text-center text-13-regular text-v2-text-text-muted">{ctx.t("empty")}</p>
-        </Show>
-        {/* Always mounted: what it holds at mount is history, so the first reply of an empty conversation still reveals. */}
-        <Dialogue
-          entries={props.dialogue}
-          name={props.name}
-          presentation={shown().presentation}
-          reveal={props.reveal}
-          reducedMotion={props.reducedMotion}
-          blips={props.blips}
-          onExpression={setRevealing}
-        />
-        <Show when={props.generating}>
-          <p class="flex items-center gap-2 text-12-regular text-v2-text-text-muted" role="status">
-            <Spinner class="size-3.5 text-v2-icon-icon-muted" />
-            {ctx.t("generating", { name: props.name })}
-          </p>
-        </Show>
-      </div>
-
-      <form
-        class="flex shrink-0 flex-col gap-2 border-t border-v2-border-border-muted px-4 py-3"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void submit()
-        }}
-      >
-        <div class="flex items-center justify-between gap-2">
-          <SegmentedControl
-            value={props.mode ?? null}
-            disabled={!ready() || props.switching}
-            aria-label={ctx.t("mode.label")}
-            onChange={(value) => {
-              if (value === "chat" || value === "agent") props.onMode(value)
-            }}
-          >
-            <SegmentedControlItem value="chat">{ctx.t("mode.chat")}</SegmentedControlItem>
-            <SegmentedControlItem value="agent">{ctx.t("mode.agent")}</SegmentedControlItem>
-          </SegmentedControl>
-          <Show when={props.mode}>
-            {(mode) => (
-              <span class="truncate text-12-regular text-v2-text-text-muted">{ctx.t(`mode.${mode()}.hint`)}</span>
-            )}
-          </Show>
-        </div>
-        <Show when={props.mode === "agent" ? props.agent : undefined}>
-          {(agent) => (
-            <AgentBar
-              run={props.run}
-              target={agent().target}
-              configuration={agent().configuration}
-              onTarget={(target) => agent().onTarget(target)}
-            />
-          )}
-        </Show>
-        <Show when={props.pending}>
-          {(text) => (
-            <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-base px-2 py-1.5" role="status">
-              <span class="text-12-regular">{ctx.t("agent.pending", { text: text() })}</span>
-              <div class="flex gap-2">
-                <Button
-                  size="small"
-                  variant="neutral"
-                  disabled={sending()}
-                  onClick={async () => {
-                    setSending(true)
-
-                    try {
-                      setNotice(await props.onRetryPending())
-                    } finally {
-                      setSending(false)
-                    }
-                  }}
-                >
-                  {ctx.t("agent.pending.retry")}
-                </Button>
-                <Button size="small" variant="ghost" disabled={sending()} onClick={() => props.onDiscardPending()}>
-                  {ctx.t("agent.pending.discard")}
-                </Button>
-              </div>
-            </div>
-          )}
-        </Show>
-        <Show when={props.error}>
-          {(error) => (
-            <p class="text-12-regular text-text-danger-base" role="alert">
-              {error()}
-            </p>
-          )}
-        </Show>
-        <Show when={notice()}>
-          {(message) => (
-            <p class="whitespace-pre-wrap text-12-regular text-v2-text-text-muted" role="status">
-              {message()}
-            </p>
-          )}
-        </Show>
-        <Textarea
-          class="!w-full"
-          rows={2}
-          value={draft()}
-          placeholder={ctx.t(props.mode === "agent" ? "input.placeholder.agent" : "input.placeholder.chat")}
-          aria-label={ctx.t("input.label")}
-          onInput={(event) => setDraft(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            // Enter sends, Shift+Enter adds a line; composition (IME) input keeps Enter for itself.
-            if (event.key !== "Enter" || event.shiftKey || event.isComposing) return
-            event.preventDefault()
-            void submit()
-          }}
-        />
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-12-regular text-v2-text-text-muted">
-            {props.onSubmit ? ctx.t("input.hint") : ctx.t("input.commandsOnly")}
-          </span>
-          <Button type="submit" variant="submit" size="small" disabled={!canSend()}>
-            {ctx.t("input.send")}
-          </Button>
-        </div>
-      </form>
+      {body()}
     </div>
   )
 }
@@ -453,6 +496,12 @@ export default function View(props: {
   shared: WindowState
   /** The window's Agent-mode submission (see `createSubmitter`). */
   submitter: Submitter
+  /** See `StageProps.layout`. */
+  layout?: "panel" | "companion"
+  /** See `StageProps.title`. */
+  title?: string
+  /** See `StageProps.actions`. */
+  actions?: JSX.Element
 }) {
   const ctx = useExtension<typeof definition>()
   const kurisu = ctx.uses.kurisu
@@ -627,6 +676,9 @@ export default function View(props: {
 
   return (
     <Stage
+      layout={props.layout}
+      title={props.title}
+      actions={props.actions}
       name={pack.name ?? ctx.t("character.name")}
       draft={props.shared.draft()}
       onDraft={props.shared.setDraft}

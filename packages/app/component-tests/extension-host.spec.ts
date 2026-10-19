@@ -315,6 +315,7 @@ story(
                 // Setup runs before the interface mounts, as every built-in's does.
                 ctx.layout.open("fixture:main", session)
                 ctx.layout.settings("fixture")
+                ctx.sessions.open("local", "ses_fixture")
                 // A dialog waits for the interface too; one its handle closes meanwhile never shows.
                 ctx.dialogs.open(text("kept"))
                 ctx.dialogs.open(text("cancelled")).close()
@@ -351,7 +352,7 @@ story(
       await wait(300)
       const before = read()
       host.attach()
-      await until(() => host.writes.length === 2 && shown().length > 0)
+      await until(() => host.writes.length === 3 && shown().length > 0)
       const after = read()
       host.unmount()
 
@@ -365,7 +366,7 @@ story(
         font: "fixture mono",
         prefs: 1,
         ready: true,
-        writes: ["open fixture:main", "settings fixture"],
+        writes: ["open fixture:main", "settings fixture", "session local ses_fixture"],
         dialogs: ["kept"],
       },
     })

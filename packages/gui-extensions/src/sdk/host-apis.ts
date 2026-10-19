@@ -617,6 +617,20 @@ export interface Sessions {
    * Reactive.
    */
   current(): MountedSession | undefined
+  /**
+   * Opens a session in a shell tab (adding the tab when it has none) and shows it, as picking it in the app does. For
+   * pointing the user at a session from outside the session screen, such as a summary or a companion window. Before
+   * the app interface mounts it waits, then applies. Throws when the server is not listed.
+   *
+   * @param server - The server's id, as `Servers.list()` gives it.
+   * @param session - The session's id on that server.
+   *
+   * @example
+   * ```ts
+   * ctx.sessions.open(run.server, run.session)
+   * ```
+   */
+  open(server: string, session: string): void
 }
 
 /**

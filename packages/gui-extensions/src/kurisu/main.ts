@@ -29,6 +29,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     changed: () => companionProvider?.changed(),
     open: (request, window) => companionProvider?.emit("open", request, window),
     forward: (request, window) => companionProvider?.emit("forward", request, window),
+    session: (target, window) => companionProvider?.emit("session", target, window),
   })
 
   const execution = createExecution({
@@ -75,8 +76,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     dismiss: () => companion.launcher.dismiss(),
     expand: () => companion.launcher.expand(),
     collapse: () => companion.launcher.collapse(),
-    submit: (text) => companion.launcher.submit(text),
-    answer: (reply) => companion.launcher.answer(reply.id, reply.message),
+    submit: (submission) => companion.launcher.submit(submission),
+    answer: ({ id, ...reply }) => companion.launcher.answer(id, reply),
+    configuration: (configuration, caller) => companion.launcher.report(caller.window, configuration),
+    openSession: (target) => companion.launcher.openSession(target),
   })
 
   // Read-only validation of saved associations, then observation of the verified ones.

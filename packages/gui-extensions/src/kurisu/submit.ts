@@ -1,7 +1,7 @@
 import { createMemo, createSignal, type Accessor } from "solid-js"
 import { createKeyed, type SetupContext } from "../sdk"
 import { card, plan, resolveConfiguration, type Draft, type Pending, type ResolvedConfiguration, type RunCard } from "./agent"
-import type { SubmitRequest } from "./contract"
+import type { RunId, SubmitRequest } from "./contract"
 import type definition from "./index"
 import type { Target } from "./task"
 import type { WindowState } from "./window"
@@ -28,16 +28,40 @@ export interface Submitter {
   /** The submission whose reply was lost, if any. */
   readonly pending: Accessor<Pending | undefined>
   /**
-   * Sends `text` as an Agent-mode submission.
+   * Sends `text` as an Agent-mode submission to the target chosen in this window.
    *
    * @param text - The instruction.
    * @returns A message when it was not accepted, else undefined.
    */
   submit(text: string): Promise<string | undefined>
+  /**
+   * Sends `text` to an explicit task, as chosen in another window (the summonable companion).
+   *
+   * @param text - The instruction.
+   * @param choice - Continue `run`, or a new task.
+   * @returns A message when it was not accepted, and the run it went to when it was.
+   */
+  send(text: string, choice: Choice): Promise<Sent>
   /** Repeats the unconfirmed submission exactly. */
   retry(): Promise<string | undefined>
   /** Forgets the unconfirmed submission. */
   discard(): void
+}
+
+/** The task a submission goes to. */
+export interface Choice {
+  /** Continue a run, or start a new task. */
+  readonly target: Target
+  /** The run to continue. */
+  readonly run: RunId | undefined
+}
+
+/** What sending gave. */
+export interface Sent {
+  /** Why it was not accepted; undefined when it was. */
+  readonly message: string | undefined
+  /** The run it went to, when accepted. */
+  readonly run: RunId | undefined
 }
 
 /**
@@ -100,23 +124,56 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
   const pending = () => pendingStore.value.submission ?? undefined
 
   // Sends a request and settles the pending record from the answer. A lost answer keeps it for an exact retry.
-  const dispatch = async (live: Extract<ReturnType<typeof kurisu>, { status: "active" }>, request: SubmitRequest) => {
+  const dispatch = async (
+    live: Extract<ReturnType<typeof kurisu>, { status: "active" }>,
+    request: SubmitRequest,
+  ): Promise<Sent> => {
     try {
       const reply = await live.value.submit(request, { signal: ctx.signal })
 
       // Answered: either recorded (the coordinator owns it now) or refused before anything was recorded.
       pendingStore.set({ submission: null })
 
-      if (reply.result === "rejected") return ctx.t(`agent.rejected.${reply.reason}`)
+      if (reply.result === "rejected") return { message: ctx.t(`agent.rejected.${reply.reason}`), run: undefined }
       // A confirmed submission selects its run on purpose; a later message continues it.
       shared.select(reply.run)
       setTarget("continue")
 
-      return reply.duplicate ? ctx.t("agent.duplicate") : undefined
+      return { message: reply.duplicate ? ctx.t("agent.duplicate") : undefined, run: reply.run }
     } catch {
       // The reply was lost or the window is closing. The request may be recorded: it stays pending.
-      return ctx.signal.aborted ? undefined : ctx.t("agent.lost")
+      return { message: ctx.signal.aborted ? undefined : ctx.t("agent.lost"), run: undefined }
     }
+  }
+
+  const send = async (text: string, choice: Choice): Promise<Sent> => {
+    const live = kurisu()
+
+    if (live.status !== "active") return { message: ctx.t("connection.unavailable"), run: undefined }
+
+    const next = plan(
+      pending(),
+      text,
+      (): Draft | undefined => {
+        const resolved = configuration()
+
+        if (choice.target === "continue" && choice.run) return { kind: "continue-run", instruction: text, run: choice.run }
+
+        return resolved.state === "ready"
+          ? { kind: "new-run", instruction: text, configuration: resolved.configuration }
+          : undefined
+      },
+      () => crypto.randomUUID(),
+    )
+
+    if (next.kind === "unready") return { message: ctx.t("agent.configuration.unready"), run: undefined }
+
+    if (next.kind === "blocked") return { message: ctx.t("agent.pending.blocked"), run: undefined }
+
+    // Recorded before the call, so a reply lost to a crash or reload still leaves the identity to retry with.
+    if (next.kind === "send") pendingStore.set({ submission: next.pending })
+
+    return dispatch(live, next.request)
   }
 
   return {
@@ -125,43 +182,15 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
     target,
     setTarget: (next) => setTarget(next),
     pending,
-    async submit(text) {
-      const live = kurisu()
-
-      if (live.status !== "active") return ctx.t("connection.unavailable")
-
-      const next = plan(
-        pending(),
-        text,
-        (): Draft | undefined => {
-          const run = shown()
-          const resolved = configuration()
-
-          if (target() === "continue" && run) return { kind: "continue-run", instruction: text, run: run.run }
-
-          return resolved.state === "ready"
-            ? { kind: "new-run", instruction: text, configuration: resolved.configuration }
-            : undefined
-        },
-        () => crypto.randomUUID(),
-      )
-
-      if (next.kind === "unready") return ctx.t("agent.configuration.unready")
-
-      if (next.kind === "blocked") return ctx.t("agent.pending.blocked")
-
-      // Recorded before the call, so a reply lost to a crash or reload still leaves the identity to retry with.
-      if (next.kind === "send") pendingStore.set({ submission: next.pending })
-
-      return dispatch(live, next.request)
-    },
+    send,
+    submit: async (text) => (await send(text, { target: target(), run: shown()?.run })).message,
     async retry() {
       const live = kurisu()
       const current = pending()
 
       if (live.status !== "active") return ctx.t("connection.unavailable")
 
-      return current ? dispatch(live, current.request) : undefined
+      return current ? (await dispatch(live, current.request)).message : undefined
     },
     discard: () => pendingStore.set({ submission: null }),
   }

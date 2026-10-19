@@ -230,8 +230,6 @@ const setup: Setup<typeof definition> = (ctx) => {
           shared={shared}
           pack={bundledPack()}
           name={bundledPack().name ?? ctx.t("character.name")}
-          run={shared.run}
-          activity={shared.activity}
         />
       </Suspense>
     ),
@@ -239,13 +237,30 @@ const setup: Setup<typeof definition> = (ctx) => {
 
   // Launcher text arrives in the app window it was forwarded to and goes through this window's submitter, the same
   // path as the panel; the answer goes back to the launcher.
-  createKeyed(companion, (client) =>
-    void client.on("forward", (request) =>
-      void submitter.submit(request.text).then((message) =>
-        client.answer({ id: request.id, message: message ?? null }, { signal: ctx.signal }).catch(() => undefined),
-      ),
-    ),
-  )
+  createKeyed(companion, (client) => {
+    client.on("forward", (request) =>
+      void submitter
+        .send(request.text, { target: request.target, run: request.run })
+        .then((sent) =>
+          client
+            .answer({ id: request.id, message: sent.message ?? null, run: sent.run ?? null }, { signal: ctx.signal })
+            .catch(() => undefined),
+        ),
+    )
+    // "Technical details" from the companion: OpenCode's own interface on the run's session.
+    client.on("session", (target) => {
+      try {
+        ctx.sessions.open(target.server, target.session)
+      } catch {
+        // The server left the list meanwhile; nothing to show.
+      }
+    })
+    // The companion shows this window's new-task configuration, since it has no server or project of its own.
+    createKeyed(
+      () => submitter.configuration(),
+      (configuration) => void client.configuration(configuration, { signal: ctx.signal }).catch(() => undefined),
+    )
+  })
 
   // The companion asks the last focused main window to open KURISU's view or settings.
   createKeyed(

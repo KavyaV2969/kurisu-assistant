@@ -16,6 +16,8 @@ export function Portrait(props: {
   name: string
   /** Accessible description, e.g. "Kurisu, thinking". */
   label: string
+  /** `small` (default): the panel header. `large`: the summonable companion's portrait. */
+  size?: "small" | "large"
 }) {
   const [failed, setFailed] = createSignal<ReadonlySet<string>>(new Set())
 
@@ -27,7 +29,11 @@ export function Portrait(props: {
 
   return (
     <div
-      class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-v2-background-bg-layer-02 text-16-medium"
+      class="flex shrink-0 items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
+      classList={{
+        "size-12 rounded-full text-16-medium": props.size !== "large",
+        "size-52 rounded-3xl text-[72px]": props.size === "large",
+      }}
       role="img"
       aria-label={props.label}
       data-expression={props.expression}

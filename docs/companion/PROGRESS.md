@@ -13,9 +13,9 @@ push only when asked). Repo rules: the "Repo rules (KURISU)" block in `PHASE_PRO
   - [x] 2c. Taskbar surface UI (peek card, manual test guide)
 - [ ] 3. Idle & system awareness
 - [ ] 4. Quick bubble
-- [ ] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
+- [x] 4b. Summonable launcher + expanded companion (priority; can follow Phase 2)
   - [x] 4b-1. Summon, tray, collapsed launcher
-  - [ ] 4b-2. Expanded companion layout, technical details (`Sessions.open`)
+  - [x] 4b-2. Expanded companion layout, technical details (`Sessions.open`)
 - [ ] 5. Full window + agent mode
 - [ ] 6. Voice
 - [ ] 7. Personality layer
@@ -130,6 +130,38 @@ Host (Phase 2 proposal): SDK surface-window API in `packages/gui-extensions/src/
 - **Not yet verified:** the component story (Playwright Chromium is not installed; needs the user's OK to download
   ~150 MB), and a real surface window on screen: the first user is 2b/2c. All files are listed in
   `docs/kurisu/upstream-patches.md`.
+
+## Phase 4b-2 result
+
+- **Expanded companion = the real KURISU view:** `Stage` gains `layout: "companion"` (large portrait and expression on
+  the left; header with "OpenCode · project" and actions; the same status, task card with terminal-style activity,
+  conversation and input on the right). The panel layout is unchanged (same markup, split into `portrait()` and
+  `body()`). `Portrait` gains `size: "large"`.
+- **Surface windows submit remotely:** `companion/remote.ts` implements the same `Submitter` interface over the companion
+  Ipc. Submissions carry the task chosen in the companion (`target`, `run`) and the reply carries the run, so the
+  companion selects it. `Submitter.send(text, choice)` added for that. App windows report their new-task
+  configuration (`configuration` method → view `configuration`), so the companion's agent bar shows the same
+  "OpenCode · model · agent · folder" line and refuses honestly when it is missing.
+- **Technical details:** a header button opens OpenCode's interface on the task's session in the last focused app
+  window, which comes to the front. Generic SDK call **`Sessions.open(server, session)`** (upstream patch: SDK,
+  app host, component story; recorded in `docs/kurisu/upstream-patches.md`).
+- **Tool titles:** C's tool observations still carry name, phase and output only, so activity lines read "› shell…" /
+  "✓ shell". **Request to C:** add a bounded input summary or title to `tool` observations (e.g. the file path for read
+  and edit, the command for shell) so lines can read "✓ Read login.test.ts".
+- **Host fix found live (2a bug):** `windows.focused()` returned a focused surface window (the launcher takes focus),
+  so launcher submissions went to the launcher itself and failed as "configuration not ready". `host.ts` now tracks
+  the last focused app window and returns it while a surface has focus; `windows.on("close")` reports app windows
+  only, as documented.
+- **Verified live:** summon (bar centred at 448,370 on 1536x864, input focused, Agent mode); Expand → 960x600
+  two-column companion with "OpenCode · kurisu-dev-profile", Technical details/Collapse/Hide, the task card with its
+  activity and the full configuration line from the app window; a **new task sent from the companion** ran through the
+  app window ("Agent started working" → mock reply → "Agent stopped"), the companion switched to that run and back to
+  "Continue task"; **Technical details** opened a new OpenCode tab on that exact session and focused the window.
+  Typecheck (gui-extensions, app, desktop), lint clean, 269 KURISU tests, 14 desktop tests. Component story still
+  needs Playwright Chromium.
+- Manual checks: summon, Expand → two-column view with the current task; send a follow-up in Agent mode (continues
+  the shown task) and with "New task"; Technical details → OpenCode comes to the front on that session; no OpenCode
+  window → the configuration line says no server and sending explains why.
 
 ## Phase 4b-1 result
 
@@ -292,8 +324,8 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
-- **4b-1 is done (above, committed); run its manual checks first.** Next session: 4b-2 (expanded layout via
-  `Stage` layout prop, technical details with the generic `Sessions.open` upstream patch).
+- **Phase 4b is done (committed, verified live).** 
+  Next: Phase 3 (idle and system awareness) or Phase 4 (quick bubble), plan mode first.
 - **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19
   with a real mouse. Next: Phase 4b (summonable companion, priority) or Phase 3 (idle and
   system awareness: `IDLE_TICK` from `powerMonitor.getSystemIdleTime()`, `SYSTEM_STATS`), plan mode first.

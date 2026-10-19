@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
-import type { CompanionView, Forwarded, LauncherReply } from "./contract"
+import type { CompanionView, Forwarded, LauncherReply, LauncherSubmission, SharedConfiguration } from "./contract"
 import { centre } from "./placement"
 import { trayIcon } from "./tray-icon"
 
@@ -28,6 +28,8 @@ export interface LauncherInput {
   changed(): void
   /** Sends a submission to one app window (the Ipc `forward` event). */
   forward(request: Forwarded, window: number): void
+  /** Asks one app window to show a session (the Ipc `session` event). */
+  session(target: { readonly server: string; readonly session: string }, window: number): void
   /** The tray menu's toggles, owned by the companion. */
   readonly tray: {
     readonly enabled: () => boolean
@@ -50,19 +52,34 @@ export interface Launcher {
   /** Shrinks to the command bar. */
   collapse(): void
   /**
-   * Forwards launcher text to the last focused app window and waits for its answer.
+   * Forwards a launcher submission to the last focused app window and waits for its answer.
    *
-   * @param text - The instruction.
+   * @param submission - The instruction and its task.
    * @returns The window's answer.
    */
-  submit(text: string): Promise<LauncherReply>
+  submit(submission: LauncherSubmission): Promise<LauncherReply>
   /**
    * Settles a forwarded submission.
    *
    * @param id - The forwarded request's id.
-   * @param message - The answer: a message when not accepted, else null.
+   * @param reply - The window's answer.
    */
-  answer(id: string, message: string | null): void
+  answer(id: string, reply: LauncherReply): void
+  /** The new-task configuration of the app window submissions go to. */
+  configuration(): SharedConfiguration
+  /**
+   * Records an app window's new-task configuration.
+   *
+   * @param window - The reporting window's id.
+   * @param configuration - Its configuration.
+   */
+  report(window: number, configuration: SharedConfiguration): void
+  /**
+   * Shows a session in the last focused app window and brings it to the front ("technical details").
+   *
+   * @param target - The server and session.
+   */
+  openSession(target: { readonly server: string; readonly session: string }): void
 }
 
 /**
@@ -78,6 +95,10 @@ export function createLauncher(input: LauncherInput): Launcher {
   let electron: typeof import("electron") | undefined
   let tray: Electron.Tray | undefined
   const waiting = new Map<string, (reply: LauncherReply) => void>()
+  // Each app window's new-task configuration; launcher submissions go to the last focused one.
+  const configurations = new Map<number, SharedConfiguration>()
+  const target = () => input.windows.focused() ?? input.windows.list()[0]
+
 
   const set = (next: LauncherState) => {
     if (next === state) return
@@ -156,6 +177,11 @@ export function createLauncher(input: LauncherInput): Launcher {
     if (input.signal.aborted) return
     const { globalShortcut, Menu, Tray, app, nativeImage } = electron
 
+    // A closed app window's configuration no longer applies.
+    input.windows.on("close", (window) => {
+      if (configurations.delete(window.id)) input.changed()
+    })
+
     // Another app may own the shortcut; the tray still summons.
     if (!globalShortcut.register(summonShortcut, toggle)) console.warn("kurisu: summon shortcut unavailable", summonShortcut)
 
@@ -192,7 +218,7 @@ export function createLauncher(input: LauncherInput): Launcher {
     electron?.globalShortcut.unregister(summonShortcut)
     tray?.destroy()
     tray = undefined
-    waiting.forEach((settle) => settle({ message: input.t("companion.launcher.noAnswer") }))
+    waiting.forEach((settle) => settle({ message: input.t("companion.launcher.noAnswer"), run: null }))
     waiting.clear()
     surface?.close()
   })
@@ -211,31 +237,50 @@ export function createLauncher(input: LauncherInput): Launcher {
       resize(surface.window, "collapsed")
       set("collapsed")
     },
-    submit(text) {
-      const target = input.windows.focused() ?? input.windows.list()[0]
+    submit(submission) {
+      const window = target()
 
-      if (!target) return Promise.resolve({ message: input.t("companion.launcher.noWindow") })
+      if (!window) return Promise.resolve({ message: input.t("companion.launcher.noWindow"), run: null })
       const id = crypto.randomUUID()
 
       return new Promise<LauncherReply>((resolve) => {
         const timer = setTimeout(() => {
           waiting.delete(id)
-          resolve({ message: input.t("companion.launcher.noAnswer") })
+          resolve({ message: input.t("companion.launcher.noAnswer"), run: null })
         }, answerTimeout)
 
         waiting.set(id, (reply) => {
           clearTimeout(timer)
           resolve(reply)
         })
-        input.forward({ id, text }, target.id)
+        input.forward({ id, ...submission }, window.id)
       })
     },
-    answer(id, message) {
+    answer(id, reply) {
       const settle = waiting.get(id)
 
       if (!settle) return
       waiting.delete(id)
-      settle({ message })
+      settle(reply)
+    },
+    configuration() {
+      const window = target()
+
+      return (window && configurations.get(window.id)) ?? { state: "missing", missing: "server" }
+    },
+    report(window, configuration) {
+      configurations.set(window, configuration)
+      input.changed()
+    },
+    openSession(session) {
+      const window = target()
+
+      if (!window) return
+
+      if (window.isMinimized()) window.restore()
+      window.show()
+      window.focus()
+      input.session(session, window.id)
     },
   }
 }

@@ -7,6 +7,7 @@ import {
   getOwner,
   on,
   runWithOwner,
+  startTransition,
   untrack,
   type Accessor,
 } from "solid-js"
@@ -70,6 +71,7 @@ type Attached = {
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
   server: (id: string) => ServerRef | undefined
+  open: (server: string, session: string) => void
 }
 
 /**
@@ -286,6 +288,7 @@ export function createHostApis() {
     sessions: () => ({
       list: () => current()?.sessions() ?? [],
       current: () => current()?.current(),
+      open: (server, session) => write((value) => value.open(server, session)),
     }),
     screen: () => ({
       current: () => {
@@ -801,6 +804,12 @@ export function createExtensionAttachment(apis: HostApis) {
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
     server,
+    open: (server, session) => {
+      const key = global.servers.list().map(ServerConnection.key).find((item) => item === server)
+
+      if (!key) throw new Error(`Server is not listed: ${server}`)
+      void startTransition(() => tabs.select(tabs.addSessionTab({ server: key, sessionId: session })))
+    },
     // SAFETY: an extension names a page it contributed through `SettingsPage`, which settings lists as an extension tab.
     settings: (page) => surface.open(page as Parameters<typeof surface.open>[0]),
     layout: {

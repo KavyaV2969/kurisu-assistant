@@ -32,6 +32,8 @@ export interface CompanionInput {
   open(request: OpenRequest, window: number): void
   /** Sends a launcher submission to one app window (the Ipc `forward` event). */
   forward(request: Forwarded, window: number): void
+  /** Asks one app window to show a session (the Ipc `session` event). */
+  session(target: { readonly server: string; readonly session: string }, window: number): void
   now?(): number
 }
 
@@ -112,6 +114,7 @@ export function createCompanion(input: CompanionInput): Companion {
     dnd: input.prefs.value.dnd,
     edge,
     launcher: launcher.state(),
+    configuration: launcher.configuration(),
   })
 
   const publish = () => {
@@ -127,6 +130,7 @@ export function createCompanion(input: CompanionInput): Companion {
     t: (key) => input.t(key),
     changed: publish,
     forward: (request, window) => input.forward(request, window),
+    session: (target, window) => input.session(target, window),
     tray: {
       enabled: () => input.prefs.value.enabled,
       dnd: () => input.prefs.value.dnd,

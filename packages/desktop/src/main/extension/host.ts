@@ -56,6 +56,7 @@ import {
   closeSurfaceWindows,
   createSurfaceWindow,
   getSurfaceWindows,
+  isSurfaceWindow,
   onSurfaceWindow,
   type SurfaceSetup,
 } from "../windows/surfaces"
@@ -149,6 +150,8 @@ export function createHost(input: {
   const reloads = new Map<string, number>()
   const closed = new Set<(win: BrowserWindow) => void>()
   const status = { sequence: 0, disposed: false, menubarQueued: false }
+  // The app window focused last, for `windows.focused()` while a surface window has focus.
+  let lastApp: BrowserWindow | undefined
 
   // Surface windows run the extension host too, so they hear the same extension events as app windows.
   const broadcast = (event: DesktopEvent) =>
@@ -486,7 +489,14 @@ export function createHost(input: {
         return (created.windows ??= {
           get: (window) => getMainWindows().find((win) => win.id === window),
           list: getMainWindows,
-          focused: () => getLastFocusedWindow() ?? undefined,
+          focused: () => {
+            const win = getLastFocusedWindow()
+
+            // A surface window can hold focus (a companion's input); `focused` names app windows only.
+            if (win && !isSurfaceWindow(win)) return win
+
+            return lastApp && !lastApp.isDestroyed() ? lastApp : getMainWindows()[0]
+          },
           on: (event, handler) => {
             if (event === "open") return contribute(onMainWindow(handler))
             closed.add(handler)
@@ -606,7 +616,10 @@ export function createHost(input: {
 
   const wire = (win: BrowserWindow) => {
     const window = win.id
+    const surface = isSurfaceWindow(win)
     const forget = () => input.subscriptions.forEach((ids) => ids.delete(window))
+
+    if (!surface) win.on("focus", () => (lastApp = win))
     win.webContents.on(
       "did-start-navigation",
       (event: Electron.Event<{ isMainFrame: boolean; isSameDocument: boolean }>) => {
@@ -623,7 +636,11 @@ export function createHost(input: {
       embeds.releaseWindow(window)
       forget()
       input.servers.delete(window)
-      closed.forEach((listener) => listener(win))
+
+      if (lastApp === win) lastApp = undefined
+
+      // `windows.on("close")` reports app windows, as documented; surface windows are the extension's own.
+      if (!surface) closed.forEach((listener) => listener(win))
     })
   }
 

@@ -1,10 +1,23 @@
 import { Schema } from "effect"
 import { Ipc } from "../../sdk/core"
+import { RunConfiguration, RunId } from "../contract"
 import { overlays, states } from "./states"
 
 // The companion's own Ipc, separate from the execution contract in `kurisu/contract.ts` (owned with B and C), so the
 // two evolve without touching each other. Main owns the single state machine; windows only render its view and report
 // what happens on their side.
+
+/**
+ * The configuration a new task would use, as the app window that sends launcher submissions resolved it (see
+ * `ResolvedConfiguration`). Companion windows have no server or project of their own, so they show this one.
+ */
+export const SharedConfiguration = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("ready"), configuration: RunConfiguration }),
+  Schema.Struct({ state: Schema.Literal("loading") }),
+  Schema.Struct({ state: Schema.Literal("missing"), missing: Schema.Literals(["server", "workspace", "model", "invalid"]) }),
+])
+
+export type SharedConfiguration = typeof SharedConfiguration.Type
 
 /** The view every companion window renders: the machine's `CharacterView` plus a revision that orders updates. */
 export const CompanionView = Schema.Struct({
@@ -22,6 +35,8 @@ export const CompanionView = Schema.Struct({
   edge: Schema.Literals(["bottom", "top", "left", "right"]),
   /** The summonable companion window: hidden, the collapsed command bar, or the expanded companion. */
   launcher: Schema.Literals(["hidden", "collapsed", "expanded"]),
+  /** The new-task configuration of the app window launcher submissions go to. */
+  configuration: SharedConfiguration,
 })
 
 export type CompanionView = typeof CompanionView.Type
@@ -54,13 +69,25 @@ export type WindowEvent = typeof WindowEvent.Type
 /** Text the summonable companion sends; one instruction, bounded like a pasted prompt. */
 export const LauncherText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(20_000))
 
+/**
+ * A launcher submission: the text and the task it goes to (continue `run`, or a new task), as chosen in the companion
+ * window, so the app window that sends it does not substitute its own selection.
+ */
+export const LauncherSubmission = Schema.Struct({
+  text: LauncherText,
+  target: Schema.Literals(["continue", "new"]),
+  run: Schema.optional(RunId),
+})
+
+export type LauncherSubmission = typeof LauncherSubmission.Type
+
 /** A launcher submission main forwards to an app window, which submits it through its own submitter. */
-export const Forwarded = Schema.Struct({ id: Schema.String, text: LauncherText })
+export const Forwarded = Schema.Struct({ id: Schema.String, ...LauncherSubmission.fields })
 
 export type Forwarded = typeof Forwarded.Type
 
-/** The answer to a launcher submission: a message when it was not accepted, else null. */
-export const LauncherReply = Schema.Struct({ message: Schema.NullOr(Schema.String) })
+/** The answer to a launcher submission: a message when it was not accepted, else null; and the run it went to. */
+export const LauncherReply = Schema.Struct({ message: Schema.NullOr(Schema.String), run: Schema.NullOr(RunId) })
 
 export type LauncherReply = typeof LauncherReply.Type
 
@@ -99,14 +126,20 @@ export const KurisuCompanion = Ipc.define({
      * Sends launcher text as an Agent-mode submission. Main forwards it to the last focused app window, whose
      * submitter is the same one the panel uses, and returns that window's answer.
      */
-    submit: { input: LauncherText, output: LauncherReply },
+    submit: { input: LauncherSubmission, output: LauncherReply },
     /** An app window's answer to a forwarded submission. */
-    answer: { input: Schema.Struct({ id: Schema.String, message: Schema.NullOr(Schema.String) }) },
+    answer: { input: Schema.Struct({ id: Schema.String, ...LauncherReply.fields }) },
+    /** An app window reports the configuration a new task would use there (see `SharedConfiguration`). */
+    configuration: { input: SharedConfiguration },
+    /** Opens OpenCode's full interface on a session in the last focused app window ("technical details"). */
+    openSession: { input: Schema.Struct({ server: Schema.String, session: Schema.String }) },
   },
   events: {
     /** Sent to the last focused main window: open KURISU's full view or its settings there. */
     open: OpenRequest,
     /** Sent to one app window: submit this launcher text and `answer` with its id. */
     forward: Forwarded,
+    /** Sent to one app window: show this session (`Sessions.open`). */
+    session: Schema.Struct({ server: Schema.String, session: Schema.String }),
   },
 })
