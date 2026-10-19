@@ -37,7 +37,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     signal: ctx.scope.signal,
     log: ctx.log,
     emit: {
-      snapshot: (snapshot) => provider?.emit("executionChanged", snapshot),
+      snapshot: (snapshot) => {
+        companion.track(snapshot)
+        provider?.emit("executionChanged", snapshot)
+      },
       observation: (observation) => {
         companion.observe(observation)
         provider?.emit("observation", observation)

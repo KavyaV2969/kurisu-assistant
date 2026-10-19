@@ -1,5 +1,5 @@
 import type { BrowserWindow } from "electron"
-import type { Observation } from "../contract"
+import type { ExecutionSnapshot, Observation } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import { defaults } from "./config"
@@ -8,7 +8,7 @@ import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
 import type { Native } from "./native"
 import { place, type Edge } from "./placement"
-import { fromObservation } from "./source-execution"
+import { fromObservation, fromSnapshot } from "./source-execution"
 
 /** The taskbar window's size, DIPs: the character in one corner and room for the peek card beside it. */
 export const taskbarSize = { width: 300, height: 240 }
@@ -42,6 +42,12 @@ export interface Companion {
    * @param observation - The observation, as the execution owner emits it.
    */
   observe(observation: Observation): void
+  /**
+   * Feeds one of C's run snapshots (preparation and queueing, before any observation).
+   *
+   * @param snapshot - The snapshot, as the execution owner emits it.
+   */
+  track(snapshot: ExecutionSnapshot): void
   /**
    * Applies a window's event.
    *
@@ -264,6 +270,7 @@ export function createCompanion(input: CompanionInput): Companion {
   const companion: Companion = {
     view,
     observe: (observation) => fromObservation(observation).forEach(dispatch),
+    track: (snapshot) => dispatch(fromSnapshot(snapshot)),
     input: (event) => dispatch(event),
     pointer(window, inside) {
       if (surface?.window.id !== window) return

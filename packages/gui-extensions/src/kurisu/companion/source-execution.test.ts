@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { EndReason, InteractionStatus, Observation } from "../contract"
+import { EndReason, ExecutionSnapshot, InteractionStatus, Observation, RunConfiguration } from "../contract"
 import { defaults } from "./config"
 import { createStateMachine } from "./machine"
-import { fromObservation } from "./source-execution"
+import { fromObservation, fromSnapshot } from "./source-execution"
 
 const server = "sidecar"
 
@@ -123,7 +123,8 @@ describe("fromObservation", () => {
   })
 
   test("driving the machine: a tool run ends in success, a pending request takes priority", () => {
-    const machine = createStateMachine(defaults, 0)
+    // Without the least thinking time, which machine.test.ts covers.
+    const machine = createStateMachine({ ...defaults, minThinkingMs: 0 }, 0)
 
     const feed = (observation: Observation, at: number) =>
       fromObservation(observation).forEach((event) => machine.dispatch(event, at))
@@ -139,5 +140,81 @@ describe("fromObservation", () => {
     feed(execution("ended", { kind: "completed" }), 6)
     expect(machine.view().state).toBe("success")
     expect(machine.tick(6 + defaults.successMs).state).toBe("idle")
+  })
+})
+
+const configuration = Schema.decodeUnknownSync(RunConfiguration)({
+  target: { backend: "opencode", server, environment: "local" },
+  workspace: "C:\work\game",
+  agent: "build",
+  model: { providerID: "kurisu-mock", id: "scripted" },
+  permissions: [],
+})
+
+const submission = {
+  id: "ksb_01",
+  key: "key-1",
+  prompt: "msg_kurisu_0001",
+  admission: { state: "accepted", at: 900, source: "event" },
+  delivery: { state: "delivered", at: 950, source: "event" },
+} as const
+
+const running = {
+  revision: 3,
+  at: 1_000,
+  task: "ktk_01",
+  run: "krn_01",
+  native: { server, session },
+  requested: configuration,
+  preparation: { state: "ready", at: 800 },
+  submission,
+  execution: { state: "running", since: 940, lastObservedAt: 1_000 },
+  connection: { state: "connected", since: 100 },
+  observation: {
+    readiness: "ready",
+    reconciliation: { state: "current", at: 990 },
+    origin: "managed",
+    pendingInput: 0,
+    eligibility: { state: "withheld", reason: "native-busy" },
+  },
+  interactions: [],
+  interactionTotal: 0,
+  report: { state: "none" },
+  gaps: [],
+  assessment: { state: "unassessed" },
+} satisfies typeof ExecutionSnapshot.Encoded
+
+const snapshot = (fields: Partial<typeof ExecutionSnapshot.Encoded> = {}) =>
+  Schema.decodeUnknownSync(ExecutionSnapshot)({ ...running, ...fields })
+
+const queued = snapshot({
+  execution: { state: "not-started", lastObservedAt: 1_000 },
+  submission: { ...submission, admission: { state: "dispatching", at: 900 }, delivery: { state: "pending", source: "reply" } },
+})
+
+describe("fromSnapshot", () => {
+  test("a submitted run that is queued is a turn in progress", () => {
+    expect(fromSnapshot(queued)).toEqual({ type: "GEN_START", id: "prep:krn_01" })
+  })
+
+  test("once it runs or ends, the preparation turn ends without success", () => {
+    expect(fromSnapshot(snapshot())).toEqual({ type: "GEN_END", id: "prep:krn_01", ok: false })
+  })
+
+  test("a run with nothing submitted never looks busy", () => {
+    expect(fromSnapshot(snapshot({ submission: undefined, execution: { state: "not-started", lastObservedAt: 1_000 } }))).toEqual({
+      type: "GEN_END",
+      id: "prep:krn_01",
+      ok: false,
+    })
+  })
+
+  test("preparation shows thinking before any observation, then hands over to the turn", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch(fromSnapshot(queued), 10)
+    expect(machine.view().state).toBe("thinking")
+    machine.dispatch(fromSnapshot(snapshot()), 5_000)
+    expect(machine.view().state).toBe("idle")
   })
 })

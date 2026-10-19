@@ -23,6 +23,8 @@ export interface Facts {
   readonly tools: readonly string[]
   /** When tool work began (first tool started with none running), epoch ms. */
   readonly workingSince: number | undefined
+  /** `thinking` shows at least until then, epoch ms (see `Thresholds.minThinkingMs`). */
+  readonly thinkingUntil: number | undefined
   /** Short states and when each ends, epoch ms. */
   readonly short: readonly Timed[]
   /** A turn finished while the user was away and they have not noticed yet. */
@@ -67,6 +69,7 @@ export const initial: Facts = {
   generations: [],
   tools: [],
   workingSince: undefined,
+  thinkingUntil: undefined,
   short: [],
   attention: false,
   away: false,
@@ -126,7 +129,7 @@ export function derive(facts: Facts, now: number, config: Thresholds): Character
       ? "long_task"
       : "working"
 
-  if (facts.generations.length > 0) return "thinking"
+  if (facts.generations.length > 0 || (facts.thinkingUntil ?? 0) > now) return "thinking"
 
   if (live(facts, "success", now)) return "success"
 
@@ -170,20 +173,31 @@ const apply = (facts: Facts, event: CompanionEvent, now: number, config: Thresho
       return { ...facts, listening: true, idleSeconds: 0 }
     case "LISTENING_END":
       return { ...facts, listening: false }
-    case "GEN_START":
-      return facts.generations.some((item) => item.id === event.id)
-        ? facts
-        : { ...facts, generations: [...facts.generations, { id: event.id, started: false }] }
+    case "GEN_START": {
+      if (facts.generations.some((item) => item.id === event.id)) return facts
+      const idle = facts.generations.length === 0
+
+      return {
+        ...facts,
+        generations: [...facts.generations, { id: event.id, started: false }],
+        thinkingUntil: idle ? now + config.minThinkingMs : facts.thinkingUntil,
+      }
+    }
+
     case "FIRST_TOKEN":
       return {
         ...facts,
         generations: facts.generations.map((item) => (item.id === event.id ? { ...item, started: true } : item)),
       }
     case "GEN_END": {
+      // An end for a turn that never started (a snapshot of an idle run, a repeat) changes nothing.
+      if (!facts.generations.some((item) => item.id === event.id)) return facts
+
       const ended = { ...facts, generations: facts.generations.filter((item) => item.id !== event.id) }
       const noticed = facts.away ? { ...ended, attention: true } : ended
 
-      return event.ok ? flash(noticed, "success", now, config) : noticed
+      // Success follows the least thinking time instead of being hidden behind it.
+      return event.ok ? flash(noticed, "success", Math.max(now, facts.thinkingUntil ?? now), config) : noticed
     }
 
     case "SPEAKING_START":
@@ -255,7 +269,7 @@ export function reduce(facts: Facts, event: CompanionEvent, now: number, config:
  * @returns The time, or undefined when only an event can change the state.
  */
 export function nextChange(facts: Facts, now: number, config: Thresholds): number | undefined {
-  const times = facts.short.map((item) => item.until).filter((until) => until > now)
+  const times = [...facts.short.map((item) => item.until), facts.thinkingUntil ?? 0].filter((until) => until > now)
 
   if (facts.tools.length > 0 && facts.workingSince !== undefined) {
     const long = facts.workingSince + config.longTaskAfter * 1000

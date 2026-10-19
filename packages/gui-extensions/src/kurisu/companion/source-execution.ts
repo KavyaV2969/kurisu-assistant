@@ -1,4 +1,5 @@
-import type { Observation } from "../contract"
+import { card } from "../agent"
+import type { ExecutionSnapshot, Observation } from "../contract"
 import type { CompanionEvent } from "./events"
 
 /**
@@ -66,4 +67,24 @@ const execution = (observation: ExecutionObservation, turn: string): readonly Co
       return observation.end?.kind === "error" ? [{ type: "ERROR" }, end] : [end]
     }
   }
+}
+
+// Statuses where KURISU holds submitted work that has not started executing yet.
+const preparing = new Set(["preparing", "queued", "starting"])
+
+/**
+ * Maps one of C's run snapshots to companion events. Observations only start once the native turn runs, so without
+ * this the character would look idle while KURISU prepares the session and queues the submission (up to many
+ * seconds). While a submitted run is preparing, queued or starting, a turn keyed by the run is in progress; any other
+ * status ends it without success (success and errors come from the observations of the turn itself).
+ *
+ * @param snapshot - A run snapshot, as the execution owner emits it.
+ * @returns One event.
+ */
+export function fromSnapshot(snapshot: ExecutionSnapshot): CompanionEvent {
+  const id = `prep:${snapshot.run}`
+
+  return snapshot.submission && preparing.has(card(snapshot).status)
+    ? { type: "GEN_START", id }
+    : { type: "GEN_END", id, ok: false }
 }

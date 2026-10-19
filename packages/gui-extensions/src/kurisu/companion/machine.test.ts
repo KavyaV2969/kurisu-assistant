@@ -6,8 +6,12 @@ import type { CharacterState } from "./states"
 
 const t0 = 1_000_000
 
+// Most cases end turns at the instant they start; without the least thinking time their results read directly. The
+// hold itself is tested with the defaults ("least thinking time").
+const instant: Thresholds = { ...defaults, minThinkingMs: 0 }
+
 // Applies events at the given times and returns the derived state at `at`.
-const run = (steps: readonly (readonly [number, CompanionEvent])[], at: number, config: Thresholds = defaults) => {
+const run = (steps: readonly (readonly [number, CompanionEvent])[], at: number, config: Thresholds = instant) => {
   const facts = steps.reduce((current, [time, event]) => reduce(current, event, time, config), initial)
 
   return derive(facts, at, config)
@@ -162,7 +166,7 @@ describe("the machine", () => {
   })
 
   test("listeners hear only visible changes, and since tracks when the state began", () => {
-    const machine = createStateMachine(defaults, t0)
+    const machine = createStateMachine(instant, t0)
     const seen: string[] = []
 
     machine.subscribe((view) => seen.push(`${view.state}@${view.since}`))
@@ -214,3 +218,35 @@ describe("event bus", () => {
     expect(errors).toEqual(["boom", "boom"])
   })
 })
+
+describe("least thinking time", () => {
+  test("an instant reply still shows thinking, then success for its full time", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch({ type: "GEN_START", id: "t" }, 1_000)
+    machine.dispatch({ type: "FIRST_TOKEN", id: "t" }, 1_020)
+    machine.dispatch({ type: "GEN_END", id: "t", ok: true }, 1_030)
+    expect(machine.view().state).toBe("thinking")
+    expect(machine.nextChange()).toBe(1_000 + defaults.minThinkingMs)
+    expect(machine.tick(1_000 + defaults.minThinkingMs).state).toBe("success")
+    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.successMs - 1).state).toBe("success")
+    expect(machine.tick(1_000 + defaults.minThinkingMs + defaults.successMs).state).toBe("idle")
+  })
+
+  test("a slow turn is not held any longer than it runs", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch({ type: "GEN_START", id: "t" }, 1_000)
+    machine.dispatch({ type: "GEN_END", id: "t", ok: true }, 5_000)
+    expect(machine.view().state).toBe("success")
+  })
+
+  test("an end for a turn that never started changes nothing, even while away", () => {
+    const machine = createStateMachine(defaults, 0)
+
+    machine.dispatch({ type: "PRESENCE", away: true }, 1)
+    machine.dispatch({ type: "GEN_END", id: "never", ok: true }, 2)
+    expect(machine.view().state).toBe("idle")
+  })
+})
+

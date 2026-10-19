@@ -27,6 +27,8 @@ export const Thresholds = Schema.Struct({
   errorMs: Schema.Number.check(Schema.isGreaterThan(0)),
   /** How long `waking` shows, milliseconds. */
   wakingMs: Schema.Number.check(Schema.isGreaterThan(0)),
+  /** The least time `thinking` shows once a turn starts, milliseconds, so instant replies still read as work. */
+  minThinkingMs: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 
 /** Validated thresholds. */
@@ -45,6 +47,7 @@ export const defaults: Thresholds = {
   successMs: 2000,
   errorMs: 3000,
   wakingMs: 1500,
+  minThinkingMs: 600,
 }
 
 /**
