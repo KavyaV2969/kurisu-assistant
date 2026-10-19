@@ -118,6 +118,8 @@ export function createSurfaceWindow(input: SurfaceWindowInput, setup: SurfaceSet
     focusable: input.focusable ?? true,
     skipTaskbar: input.skipTaskbar ?? false,
     resizable: input.resizable ?? false,
+    // A surface has no title bar or taskbar button to come back from, so it is never minimised.
+    minimizable: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: setup.preload,

@@ -144,13 +144,18 @@ export function createCompanion(input: CompanionInput): Companion {
     apply(surface.window, electron.screen)
   }
 
+  // A minimised window still reports visible, so it is brought back explicitly.
   const showOrHide = () => {
     if (!surface) return
     const hidden = machine.view().state === "hidden"
 
     if (hidden && surface.window.isVisible()) surface.hide()
 
-    if (!hidden && !surface.window.isVisible()) surface.show()
+    if (hidden) return
+
+    if (surface.window.isMinimized()) surface.window.restore()
+
+    if (!surface.window.isVisible()) surface.show()
   }
 
   const checkFullscreen = (native: Native) => {
@@ -210,6 +215,8 @@ export function createCompanion(input: CompanionInput): Companion {
     surface = opened
     // Clicks pass through until the renderer reports the pointer over the character.
     opened.window.setIgnoreMouseEvents(true, { forward: true })
+    // "Show desktop" (Win+D) and some fullscreen apps minimise every window; the companion returns at once.
+    opened.window.on("minimize", showOrHide)
     // The host also closes it with the last app window; stop watching then.
     opened.on("closed", () => {
       if (surface !== opened) return
