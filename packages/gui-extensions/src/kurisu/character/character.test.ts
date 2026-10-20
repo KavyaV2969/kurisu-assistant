@@ -1,6 +1,9 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { Option, Schema } from "effect"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
 import type { IpcImpl, Mutable, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
@@ -11,6 +14,7 @@ import {
   CharacterProviderConfig,
   Kurisu,
   RunId,
+  SubmissionKey,
   type CharacterCapabilities,
 } from "../contract"
 import { defaultCapabilities } from "./capabilities"
@@ -23,8 +27,16 @@ afterAll(() => GlobalRegistrator.register())
 
 const servers: Array<ReturnType<typeof Bun.serve>> = []
 
+const packRoots: string[] = []
+
+const initialCharactersDir = process.env.KURISU_CHARACTERS_DIR
+
 afterEach(() => {
   servers.splice(0).forEach((server) => server.stop(true))
+  packRoots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }))
+
+  if (initialCharactersDir === undefined) delete process.env.KURISU_CHARACTERS_DIR
+  else process.env.KURISU_CHARACTERS_DIR = initialCharactersDir
 })
 
 type GeneratedBody = { readonly prompt: string; readonly model?: { readonly providerID: string; readonly id: string } }
@@ -90,8 +102,47 @@ const unused = (): never => {
   throw new Error("unexpected host capability")
 }
 
+/** A temporary directory of character packs; removed with the test that created it. */
+const packRoot = () => {
+  const root = mkdtempSync(join(tmpdir(), "kurisu-packs-"))
+  packRoots.push(root)
+
+  return root
+}
+
+/** Writes one data-only pack with the four prompt documents the loader expects. */
+const writePack = (
+  root: string,
+  pack: { id: string; version?: string; name?: string },
+  prompts: Partial<Record<"core" | "chat" | "live" | "final", string>> = {},
+) => {
+  mkdirSync(root, { recursive: true })
+  writeFileSync(
+    join(root, "manifest.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      id: pack.id,
+      name: pack.name ?? pack.id,
+      version: pack.version ?? "1.0.0",
+      expressions: { neutral: "expressions/neutral.png" },
+      fallbackExpression: "neutral",
+      prompts: { core: "core.md", chat: "chat.md", live: "live.md", final: "final.md" },
+    }),
+  )
+
+  const files = {
+    core: `CORE_${pack.id}`,
+    chat: `CHAT_${pack.id}`,
+    live: `LIVE_${pack.id}`,
+    final: `FINAL_${pack.id}`,
+    ...prompts,
+  }
+
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(root, `${name}.md`), text)
+}
+
 /** Starts the real main entry against `standUrl` and returns the registered Ipc plus what it logged, emitted and stored. */
-const start = async (standUrl: string) => {
+const start = async (standUrl: string, options: { pack?: { id: string; version: string } } = {}) => {
   const registered = Promise.withResolvers<IpcImpl<typeof Kurisu.spec>>()
   const events: Event[] = []
   const logs: LogEntry[] = []
@@ -102,7 +153,7 @@ const start = async (standUrl: string) => {
   let characterConfig: CharacterProviderConfig = {
     providerID: "",
     modelID: "",
-    pack: { id: "kurisu", version: "0.1.0" },
+    pack: options.pack ?? { id: "kurisu", version: "0.1.0" },
     revision: 0,
   }
 
@@ -210,6 +261,8 @@ const start = async (standUrl: string) => {
 }
 
 const caller = (signal: AbortSignal = new AbortController().signal) => ({ window: 1, signal })
+
+const chatKey = Schema.decodeSync(SubmissionKey)("chat-1")
 
 const until = async (condition: () => boolean, ms = 2_000) => {
   const deadline = Date.now() + ms
@@ -364,5 +417,138 @@ describe("character generation boundary", () => {
     expect(JSON.stringify(host.logs)).not.toContain(credential)
     expect(JSON.stringify(host.events)).not.toContain(prompt)
     expect(JSON.stringify(host.events)).not.toContain(credential)
+  })
+})
+
+describe("character packs", () => {
+  test("selecting a pack validates it, persists it and feeds its prompts to chat", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => generated("ok"))
+    const host = await start(stand.url)
+
+    const selected = await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    expect(selected).toMatchObject({
+      result: "selected",
+      config: { pack: { id: "alpha", version: "1.0.0" }, revision: 1 },
+    })
+
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+
+    const listed = await host.methods.listCharacterPacks(undefined, caller())
+
+    expect(listed.selected).toEqual({ id: "alpha", version: "1.0.0" })
+    expect(listed.packs).toEqual([{ id: "alpha", name: "alpha", version: "1.0.0", available: true }])
+
+    const reply = await host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())
+
+    expect(reply).toMatchObject({ result: "accepted" })
+    expect(stand.requests[0]?.prompt).toBe("CORE_alpha\n\nCHAT_alpha\n\nConversation:\n\nUser: hi\nCharacter:")
+  })
+
+  test("an unknown pack is rejected without touching the selection", async () => {
+    process.env.KURISU_CHARACTERS_DIR = packRoot()
+
+    const stand = standFor(() => generated("ok"))
+    const host = await start(stand.url)
+
+    expect(await host.methods.selectCharacterPack({ id: "absent" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-not-found",
+    })
+    expect(host.closeConfiguration()).toEqual({
+      providerID: "",
+      modelID: "",
+      pack: { id: "kurisu", version: "0.1.0" },
+      revision: 0,
+    })
+  })
+
+  test("an invalid pack is listed as unavailable and cannot be selected", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "broken"), { id: "broken" }, { chat: "" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => generated("ok"))
+    const host = await start(stand.url)
+
+    expect(await host.methods.selectCharacterPack({ id: "broken" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-invalid",
+    })
+    expect(host.closeConfiguration().pack).toEqual({ id: "kurisu", version: "0.1.0" })
+    expect(host.logs[0]).toMatchObject({ message: "kurisu character pack rejected", data: { kind: "invalid" } })
+
+    const listed = await host.methods.listCharacterPacks(undefined, caller())
+
+    expect(listed.packs).toEqual([{ id: "broken", name: "broken", version: "1.0.0", available: false }])
+  })
+
+  test("an id shared by several versions needs an explicit version", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "dual-1"), { id: "dual", version: "1.0.0" })
+    writePack(join(packs, "dual-2"), { id: "dual", version: "2.0.0" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => generated("ok"))
+    const host = await start(stand.url)
+
+    expect(await host.methods.selectCharacterPack({ id: "dual" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-ambiguous",
+    })
+
+    expect(await host.methods.selectCharacterPack({ id: "dual", version: "2.0.0" }, caller())).toMatchObject({
+      result: "selected",
+      config: { pack: { id: "dual", version: "2.0.0" } },
+    })
+  })
+
+  test("changing the pack aborts an in-flight reply from the old persona", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    writePack(join(packs, "beta"), { id: "beta" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(async () => {
+      await Bun.sleep(200)
+
+      return generated("late")
+    })
+
+    const host = await start(stand.url)
+
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+
+    const pending = host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())
+    await until(() => stand.requests.length === 1)
+
+    expect(await host.methods.selectCharacterPack({ id: "beta" }, caller())).toMatchObject({ result: "selected" })
+
+    expect(await pending).toMatchObject({ result: "rejected", reason: "cancelled" })
+    expect(host.closeConfiguration().revision).toBe(3)
+  })
+
+  test("an unavailable configured pack rejects chat before contacting the provider", async () => {
+    process.env.KURISU_CHARACTERS_DIR = packRoot()
+
+    const stand = standFor(() => generated("ok"))
+    const host = await start(stand.url, { pack: { id: "missing", version: "9.9.9" } })
+
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+
+    expect(await host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-unavailable",
+    })
+    expect(stand.requests).toEqual([])
+    expect(host.logs[0]).toMatchObject({
+      message: "kurisu character pack unavailable",
+      data: { id: "missing", version: "9.9.9", kind: "missing" },
+    })
   })
 })

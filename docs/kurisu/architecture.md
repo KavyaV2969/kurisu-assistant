@@ -668,6 +668,8 @@ characters/kurisu/
 
 The manifest includes a schema version, pack identity/version, expression mapping, fallback expression and bounded presentation preferences. Assets resolve only within the pack. Validate paths, sizes and supported formats.
 
+Prompt documents are plain UTF-8 data, loaded and bounded before a pack is selected or used; there is no template language. Discovery reads only the manifest, while selection and chat require a full load. See [character-packs.md](character-packs.md) for the runtime contract, limits and rejection kinds.
+
 The initial Kurisu pack provides `neutral`, `thinking`, `smug`, `annoyed`, `happy`, `embarrassed` and `worried` expressions. Other packs may declare different supported identifiers. Start from the existing character prompt and curated examples: preserve her scientific reasoning, restrained emotion and contextual sarcasm without mechanically rotating expressions, forcing verbal tics or reducing the persona to generic tsundere behaviour. Dialogue quality is evaluated in ordinary conversation as well as successful, uncertain and failed technical work.
 
 Packs are data-only: no scripts, executable plugins, backend configuration, approval rules or arbitrary URLs fetched during rendering. Persona prompts cannot override application policy. Record asset provenance and resolve distribution rights before publishing third-party character material.

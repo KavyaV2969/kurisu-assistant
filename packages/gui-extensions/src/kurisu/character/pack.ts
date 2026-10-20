@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
@@ -23,53 +23,193 @@ export const PackManifest = Schema.Struct({
 
 export type PackManifest = typeof PackManifest.Type
 
+/** The four prompt documents a pack declares, by role. */
+export type PromptName = keyof PackManifest["prompts"]
+
+/** The ordered prompt set; `core` is shared by every mode and the other three are selected by role. */
+export const PromptNames = ["core", "chat", "live", "final"] as const satisfies ReadonlyArray<PromptName>
+
+/** Bound on one prompt document, in UTF-8 bytes. A pack is rejected rather than truncated. */
+export const PACK_PROMPT_BYTES = 32_768
+
+/** Bound on all four prompt documents together, in UTF-8 bytes. */
+export const PACK_PROMPTS_BYTES = 65_536
+
+/** Bound on the manifest itself, in UTF-8 bytes. */
+export const PACK_MANIFEST_BYTES = 65_536
+
+/**
+ * Why a pack could not be read or used.
+ * - `missing`: the pack root, manifest, or a declared prompt file does not exist.
+ * - `invalid`: the manifest, a path, a prompt's encoding, or a required prompt's content is not acceptable.
+ * - `unreadable`: a file exists but could not be read.
+ * - `too-large`: a document exceeds its byte bound.
+ * - `ambiguous`: more than one loaded pack matches a selection.
+ */
+export type PackErrorKind = "missing" | "invalid" | "unreadable" | "too-large" | "ambiguous"
+
+/** A classified pack failure. Callers map `kind` to a stable Ipc rejection; the message never reaches the renderer. */
+export class CharacterPackError extends Error {
+  readonly kind: PackErrorKind
+
+  constructor(kind: PackErrorKind, message: string) {
+    super(message)
+    this.name = "CharacterPackError"
+    this.kind = kind
+  }
+}
+
+/** A pack root and its decoded manifest. Reading this does not read prompt documents. */
+export type PackHeader = {
+  readonly root: string
+  readonly manifest: PackManifest
+}
+
+/** A fully loaded pack: manifest, prompts and containment-checked asset resolution. */
 export type LoadedPack = {
   readonly root: string
   readonly manifest: PackManifest
-  readonly readPrompt: (name: keyof PackManifest["prompts"]) => string
-  readonly resolveAsset: (relativePath: string) => string
+  readonly prompts: Readonly<Record<PromptName, string>>
 }
 
-function inside(root: string, relativePath: string): string {
-  if (relativePath.length === 0 || isAbsolute(relativePath)) throw new Error("path escapes pack root")
+const invalid = (message: string) => new CharacterPackError("invalid", message)
+
+const inside = (root: string, relativePath: string): string => {
+  const full = lexicalInside(root, relativePath)
+
+  // `resolve` keeps a junction or symlink inside the root, so the real path must be checked again.
+  let real: string
+
+  try {
+    real = realpathSync.native(full)
+  } catch {
+    throw new CharacterPackError("missing", "pack path does not exist")
+  }
+
+  const realRel = relative(root, real)
+
+  if (realRel === "" || realRel.startsWith("..") || isAbsolute(realRel)) throw invalid("pack path escapes its root")
+
+  return real
+}
+
+const lexicalInside = (root: string, relativePath: string): string => {
+  if (relativePath.length === 0 || relativePath.includes("\0")) throw invalid("empty or invalid pack path")
+
+  // Reject absolute and Windows drive-relative (`C:foo`) paths before resolving them against anything.
+  if (isAbsolute(relativePath) || /^[a-zA-Z]:/.test(relativePath)) throw invalid("pack path is absolute")
+
   const full = resolve(root, relativePath)
   const rel = relative(root, full)
 
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new Error("path escapes pack root")
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw invalid("pack path escapes its root")
 
   return full
 }
 
-/**
- * Loads and validates a character pack from `root`. Throws when the manifest is missing, invalid, or references a file
- * outside the pack root. Asset/prompt files are not read here; callers read them through the returned helpers.
- */
-export function loadPack(root: string): LoadedPack {
-  const resolvedRoot = realpathSync(root)
-  const manifestPath = join(resolvedRoot, "manifest.json")
-  const raw = JSON.parse(readFileSync(manifestPath, "utf8"))
-  const manifest = Schema.decodeUnknownSync(PackManifest)(raw)
+const readBytes = (path: string, limit: number): Buffer => {
+  const stats = statSync(path, { throwIfNoEntry: false })
 
-  if (!(manifest.fallbackExpression in manifest.expressions)) throw new Error("fallback expression is not declared")
+  if (!stats) throw new CharacterPackError("missing", "pack file does not exist")
 
-  // SAFETY: `manifest.prompts` is the schema's fixed set of prompt keys, so mapping every entry keeps that key set.
-  const resolvedPrompts = Object.fromEntries(
-    Object.entries(manifest.prompts).map(([key, value]) => [key, inside(resolvedRoot, value)]),
-  ) as Record<keyof PackManifest["prompts"], string>
+  if (!stats.isFile()) throw invalid("pack path is not a file")
 
-  const resolveAsset = (relativePath: string) => inside(resolvedRoot, relativePath)
+  if (stats.size > limit) throw new CharacterPackError("too-large", "pack file exceeds its byte bound")
 
-  const readPrompt = (name: keyof PackManifest["prompts"]) => readFileSync(resolvedPrompts[name], "utf8")
+  try {
+    return readFileSync(path)
+  } catch {
+    throw new CharacterPackError("unreadable", "pack file could not be read")
+  }
+}
 
-  return { root: resolvedRoot, manifest, readPrompt, resolveAsset }
+const decodeUtf8 = (bytes: Buffer): string => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+  } catch {
+    throw invalid("pack file is not valid UTF-8")
+  }
 }
 
 /**
- * Discovers character packs under the given roots (directories containing pack folders with manifest.json).
- * Missing roots are ignored.
+ * Reads one pack's manifest and validates its declared paths, without reading prompt documents. Discovery uses this so
+ * listing packs does not touch every prompt file; `loadPack` performs the full check before a pack is used.
  */
-export function discoverCharacterPacks(roots: readonly string[]): Array<{ root: string; manifest: PackManifest }> {
-  const found: Array<{ root: string; manifest: PackManifest }> = []
+export function readPackManifest(root: string): PackHeader {
+  let resolvedRoot: string
+
+  try {
+    resolvedRoot = realpathSync.native(root)
+  } catch {
+    throw new CharacterPackError("missing", "pack root does not exist")
+  }
+
+  const raw = decodeUtf8(readBytes(join(resolvedRoot, "manifest.json"), PACK_MANIFEST_BYTES))
+  let json: unknown
+
+  try {
+    json = JSON.parse(raw)
+  } catch {
+    throw invalid("manifest is not valid JSON")
+  }
+
+  const manifest = Schema.decodeUnknownOption(PackManifest)(json)
+
+  if (Option.isNone(manifest)) throw invalid("manifest does not match the pack schema")
+
+  const value = manifest.value
+
+  if (!(value.fallbackExpression in value.expressions)) throw invalid("fallback expression is not declared")
+
+  for (const name of PromptNames) lexicalInside(resolvedRoot, value.prompts[name])
+
+  return { root: resolvedRoot, manifest: value }
+}
+
+/**
+ * Loads and validates a character pack from `root`: the manifest, every declared prompt path, and the four prompt
+ * documents. `core` and `chat` must be non-empty because Conversation mode cannot run without them; `live` and `final`
+ * may be empty until their modes are implemented. Assets are not read here; `resolveAsset` checks them on demand.
+ */
+export function loadPack(root: string): LoadedPack {
+  const header = readPackManifest(root)
+
+  const prompts = {
+    core: readPrompt(header.root, header.manifest.prompts.core),
+    chat: readPrompt(header.root, header.manifest.prompts.chat),
+    live: readPrompt(header.root, header.manifest.prompts.live),
+    final: readPrompt(header.root, header.manifest.prompts.final),
+  }
+
+  const total = PromptNames.reduce((sum, name) => sum + Buffer.byteLength(prompts[name], "utf8"), 0)
+
+  if (total > PACK_PROMPTS_BYTES) throw new CharacterPackError("too-large", "pack prompts exceed their byte bound")
+
+  if (prompts.core.trim().length === 0) throw invalid("core prompt is empty")
+
+  if (prompts.chat.trim().length === 0) throw invalid("chat prompt is empty")
+
+  return { root: header.root, manifest: header.manifest, prompts }
+}
+
+/** Resolves a pack-relative asset path, rejecting anything that leaves the pack after junctions and symlinks. */
+export function resolveAsset(root: string, relativePath: string): string {
+  return inside(root, relativePath)
+}
+
+const readPrompt = (root: string, relativePath: string) => {
+  const text = decodeUtf8(readBytes(inside(root, relativePath), PACK_PROMPT_BYTES))
+
+  return text.endsWith("\n") ? text.slice(0, -1) : text
+}
+
+/**
+ * Discovers character packs under the given roots (directories containing pack folders with manifest.json). Missing
+ * roots and invalid packs are skipped. Results are ordered by id, then version, then root, so listing is deterministic.
+ */
+export function discoverCharacterPacks(roots: readonly string[]): PackHeader[] {
+  const seen = new Set<string>()
+  const found: PackHeader[] = []
 
   for (const root of roots) {
     let entries: string[]
@@ -85,13 +225,21 @@ export function discoverCharacterPacks(roots: readonly string[]): Array<{ root: 
 
       try {
         if (!statSync(candidate).isDirectory()) continue
-        const pack = loadPack(candidate)
-        found.push({ root: pack.root, manifest: pack.manifest })
+        const header = readPackManifest(candidate)
+
+        if (seen.has(header.root)) continue
+        seen.add(header.root)
+        found.push(header)
       } catch {
         continue
       }
     }
   }
 
-  return found
+  return found.toSorted(
+    (a, b) =>
+      a.manifest.id.localeCompare(b.manifest.id) ||
+      a.manifest.version.localeCompare(b.manifest.version) ||
+      a.root.localeCompare(b.root),
+  )
 }

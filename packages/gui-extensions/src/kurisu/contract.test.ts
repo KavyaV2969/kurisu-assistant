@@ -6,8 +6,10 @@ import {
   ExecutionSnapshot,
   Interaction,
   Kurisu,
+  ListCharacterPacksReply,
   Observation,
   Report,
+  SelectCharacterPackReply,
   SubmitReply,
   SubmitRequest,
 } from "./contract"
@@ -504,6 +506,35 @@ test("the lifecycle example in execution-contract.md is representable", () => {
 
   const decoded = steps.map((step) => roundTrip(ExecutionSnapshot, step))
   expect(decoded.map((step) => step.execution.state)).toEqual(["running", "unknown", "ended"])
+})
+
+test("character pack selection round-trips as a tagged reply", () => {
+  expect(
+    roundTrip(SelectCharacterPackReply, {
+      result: "selected",
+      config: {
+        providerID: "luna",
+        modelID: "luna-chat",
+        pack: { id: "kurisu", version: "0.1.0" },
+        revision: 2,
+      },
+    }),
+  ).toMatchObject({ result: "selected", config: { pack: { id: "kurisu", version: "0.1.0" } } })
+
+  expect(roundTrip(SelectCharacterPackReply, { result: "rejected", reason: "pack-ambiguous" })).toEqual({
+    result: "rejected",
+    reason: "pack-ambiguous",
+  })
+})
+
+test("character pack listing carries the selection and availability", () => {
+  const listed = roundTrip(ListCharacterPacksReply, {
+    packs: [{ id: "kurisu", name: "Kurisu", version: "0.1.0", available: true }],
+    selected: { id: "kurisu", version: "0.1.0" },
+  })
+
+  expect(listed.packs[0]?.available).toBe(true)
+  expect(listed.selected).toEqual({ id: "kurisu", version: "0.1.0" })
 })
 
 test("the live Kurisu Ipc exposes only its working operations", () => {

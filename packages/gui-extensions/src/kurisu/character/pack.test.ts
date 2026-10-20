@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  CharacterPackError,
+  PACK_PROMPT_BYTES,
+  PACK_PROMPTS_BYTES,
+  PromptNames,
+  discoverCharacterPacks,
+  loadPack,
+  readPackManifest,
+  resolveAsset,
+} from "./pack"
+import type { PackManifest, PromptName } from "./pack"
+
+const roots: string[] = []
+
+afterEach(() => {
+  roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }))
+})
+
+const temp = () => {
+  const root = mkdtempSync(join(tmpdir(), "kurisu-pack-"))
+  roots.push(root)
+
+  return root
+}
+
+const manifest = (overrides: Partial<PackManifest> = {}): PackManifest => ({
+  schemaVersion: 1,
+  id: "fixture",
+  name: "Fixture",
+  version: "1.0.0",
+  expressions: { neutral: "expressions/neutral.png" },
+  fallbackExpression: "neutral",
+  prompts: { core: "core.md", chat: "chat.md", live: "live.md", final: "final.md" },
+  ...overrides,
+})
+
+type PromptFiles = Partial<Record<PromptName, string | Buffer | undefined>>
+
+const writePack = (
+  root: string,
+  options: { manifest?: PackManifest; manifestText?: string; prompts?: PromptFiles } = {},
+) => {
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, "manifest.json"), options.manifestText ?? JSON.stringify(options.manifest ?? manifest()))
+  const files: PromptFiles = { core: "CORE", chat: "CHAT", live: "LIVE", final: "FINAL", ...options.prompts }
+
+  for (const name of PromptNames) {
+    const content = files[name]
+
+    if (content === undefined) continue
+
+    writeFileSync(join(root, `${name}.md`), content)
+  }
+
+  return root
+}
+
+const kindOf = (run: () => void) => {
+  try {
+    run()
+
+    return "ok"
+  } catch (error) {
+    return error instanceof CharacterPackError ? error.kind : "unknown"
+  }
+}
+
+describe("character pack", () => {
+  test("loads the manifest and all four prompts", () => {
+    const pack = loadPack(writePack(join(temp(), "pack")))
+
+    expect(pack.manifest.id).toBe("fixture")
+    expect(pack.prompts).toEqual({ core: "CORE", chat: "CHAT", live: "LIVE", final: "FINAL" })
+  })
+
+  test("strips one trailing newline from each prompt", () => {
+    const pack = loadPack(writePack(join(temp(), "pack"), { prompts: { core: "CORE\n", chat: "CHAT\n\n" } }))
+
+    expect(pack.prompts.core).toBe("CORE")
+    expect(pack.prompts.chat).toBe("CHAT\n")
+  })
+
+  test("reads a manifest without touching prompt files, while loading requires them", () => {
+    const root = writePack(join(temp(), "pack"), {
+      prompts: { core: undefined, chat: undefined, live: undefined, final: undefined },
+    })
+
+    expect(readPackManifest(root).manifest.id).toBe("fixture")
+    expect(kindOf(() => loadPack(root))).toBe("missing")
+  })
+
+  test("reports a missing root or manifest", () => {
+    expect(kindOf(() => loadPack(join(temp(), "absent")))).toBe("missing")
+    expect(kindOf(() => loadPack(temp()))).toBe("missing")
+  })
+
+  test("rejects a manifest that does not match the schema", () => {
+    expect(kindOf(() => loadPack(writePack(join(temp(), "pack"), { manifestText: "{}" })))).toBe("invalid")
+    expect(kindOf(() => loadPack(writePack(join(temp(), "pack"), { manifestText: "not json" })))).toBe("invalid")
+  })
+
+  test("rejects a fallback expression that is not declared", () => {
+    const root = writePack(join(temp(), "pack"), { manifest: manifest({ fallbackExpression: "smug" }) })
+
+    expect(kindOf(() => loadPack(root))).toBe("invalid")
+  })
+
+  test("rejects empty core and chat prompts but allows empty narration prompts", () => {
+    expect(kindOf(() => loadPack(writePack(join(temp(), "a"), { prompts: { core: "  " } })))).toBe("invalid")
+    expect(kindOf(() => loadPack(writePack(join(temp(), "b"), { prompts: { chat: "" } })))).toBe("invalid")
+
+    const pack = loadPack(writePack(join(temp(), "c"), { prompts: { live: "", final: "" } }))
+    expect(pack.prompts.live).toBe("")
+    expect(pack.prompts.final).toBe("")
+  })
+
+  test("rejects every declared path that escapes the pack", () => {
+    const root = writePack(join(temp(), "pack"), {
+      manifest: manifest({
+        prompts: { core: "../outside.md", chat: "chat.md", live: "live.md", final: "final.md" },
+      }),
+    })
+
+    expect(kindOf(() => loadPack(root))).toBe("invalid")
+    expect(kindOf(() => resolveAsset(root, "../outside.png"))).toBe("invalid")
+    expect(kindOf(() => resolveAsset(root, join(temp(), "absolute.png")))).toBe("invalid")
+    expect(kindOf(() => resolveAsset(root, "C:outside.png"))).toBe("invalid")
+    expect(kindOf(() => resolveAsset(root, ""))).toBe("invalid")
+  })
+
+  test("rejects a junction that leaves the pack even though its lexical path stays inside", () => {
+    const base = temp()
+    const outside = join(base, "outside")
+    mkdirSync(outside)
+    writeFileSync(join(outside, "secret.md"), "SECRET")
+
+    const root = writePack(join(base, "pack"), {
+      manifest: manifest({
+        prompts: { core: "linked/secret.md", chat: "chat.md", live: "live.md", final: "final.md" },
+      }),
+    })
+
+    symlinkSync(outside, join(root, "linked"), "junction")
+
+    expect(kindOf(() => loadPack(root))).toBe("invalid")
+    expect(kindOf(() => resolveAsset(root, "linked/secret.md"))).toBe("invalid")
+  })
+
+  test("rejects an oversized prompt instead of truncating it", () => {
+    const root = writePack(join(temp(), "pack"), { prompts: { core: "x".repeat(PACK_PROMPT_BYTES + 1) } })
+
+    expect(kindOf(() => loadPack(root))).toBe("too-large")
+  })
+
+  test("rejects prompts that are individually valid but exceed the total bound", () => {
+    const chunk = "x".repeat(PACK_PROMPTS_BYTES / 4 + 1)
+
+    const root = writePack(join(temp(), "pack"), {
+      prompts: { core: chunk, chat: chunk, live: chunk, final: chunk },
+    })
+
+    expect(kindOf(() => loadPack(root))).toBe("too-large")
+  })
+
+  test("rejects invalid UTF-8", () => {
+    const root = writePack(join(temp(), "pack"), { prompts: { core: Buffer.from([0xff, 0xfe, 0x00]) } })
+
+    expect(kindOf(() => loadPack(root))).toBe("invalid")
+  })
+
+  test("resolves an asset that really exists inside the pack", () => {
+    const root = writePack(join(temp(), "pack"))
+    mkdirSync(join(root, "expressions"))
+    writeFileSync(join(root, "expressions", "neutral.png"), "png")
+
+    expect(resolveAsset(root, "expressions/neutral.png")).toBe(join(root, "expressions", "neutral.png"))
+  })
+
+  test("discovers valid packs, skips invalid ones and orders the result", () => {
+    const base = temp()
+    writePack(join(base, "b"), { manifest: manifest({ id: "b" }) })
+    writePack(join(base, "a"), { manifest: manifest({ id: "a" }) })
+    writePack(join(base, "bad"), { manifestText: "{}" })
+    mkdirSync(join(base, "empty"))
+    writeFileSync(join(base, "file"), "")
+
+    expect(discoverCharacterPacks([base, base]).map((entry) => entry.manifest.id)).toEqual(["a", "b"])
+    expect(discoverCharacterPacks([join(base, "absent")])).toEqual([])
+  })
+})

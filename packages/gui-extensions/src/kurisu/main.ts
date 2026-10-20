@@ -6,10 +6,13 @@ import type {
   CharacterConversation,
   CharacterGenerationStatus,
   CharacterMessage,
+  CharacterPackRef,
 } from "./contract"
 import { createExecution } from "./execution/execution"
 import { capabilitiesFor } from "./character/capabilities"
-import { discoverCharacterPacks, loadPack } from "./character/pack"
+import { CharacterPackError, discoverCharacterPacks, loadPack } from "./character/pack"
+import type { LoadedPack } from "./character/pack"
+import { assembleCharacterPrompt } from "./character/prompts"
 import { CharacterGenerationError, generateCharacterText } from "./character/provider"
 import type { CharacterGenerationErrorKind } from "./character/provider"
 import type definition from "./index"
@@ -17,36 +20,35 @@ import type definition from "./index"
 /** The desktop's canonical local server id, as `ServerRef.id` and `ServerEndpoints.get` use it. */
 const LocalServer = ServerId.make("sidecar")
 
-const packRoots = () => {
-  const roots = [path.join(process.cwd(), "characters")]
+/**
+ * Where packs may live, most explicit first. `KURISU_CHARACTERS_DIR` overrides the bundled roots for development and
+ * diagnostics; `cwd` is only a development fallback and has no meaning in a packaged app.
+ */
+const packRoots = () =>
+  [
+    process.env.KURISU_CHARACTERS_DIR,
+    process.resourcesPath ? path.join(process.resourcesPath, "characters") : undefined,
+    path.join(process.cwd(), "characters"),
+  ].flatMap((root) => (root ? [path.resolve(root)] : []))
 
-  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, "characters"))
-
-  if (process.env.KURISU_CHARACTERS_DIR) roots.push(process.env.KURISU_CHARACTERS_DIR)
-
-  return roots
-}
-
-const findPack = (id: string, version?: string) =>
-  discoverCharacterPacks(packRoots()).find(
-    (pack) => pack.manifest.id === id && (!version || pack.manifest.version === version),
+const matchingPacks = (id: string, version?: string) =>
+  discoverCharacterPacks(packRoots()).filter(
+    (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
   )
 
-const buildPrompt = (
-  config: { providerID: string; modelID: string; pack: { id: string; version: string } },
-  conversation: { messages: readonly { role: string; text: string }[] } | undefined,
-  text: string,
-) => {
-  const found = findPack(config.pack.id, config.pack.version)
+/** Resolves one configured pack, requiring a unique match and a fully valid pack. */
+const resolvePack = (reference: CharacterPackRef): LoadedPack => {
+  const found = matchingPacks(reference.id, reference.version)
 
-  if (!found) throw new Error("character pack not found")
-  const pack = loadPack(found.root)
-  const core = pack.readPrompt("core")
-  const chat = pack.readPrompt("chat")
-  const history = (conversation?.messages ?? []).slice(-8).map((message) => `${message.role}: ${message.text}`).join("\n")
+  if (found.length === 0) throw new CharacterPackError("missing", "character pack not found")
 
-  return `${core}\n\n${chat}\n\nConversation:\n${history}\n\nUser: ${text}\nCharacter:`
+  if (found.length > 1) throw new CharacterPackError("ambiguous", "character pack id is ambiguous")
+
+  return loadPack(found[0].root)
 }
+
+const buildPrompt = (pack: LoadedPack, history: readonly CharacterMessage[], text: string) =>
+  assembleCharacterPrompt({ prompts: pack.prompts, mode: "chat", history, text })
 
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
@@ -166,29 +168,59 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     getCharacterCapabilities: () => characterCapabilities.value,
 
     listCharacterPacks: () => ({
-      packs: discoverCharacterPacks(packRoots()).map((pack) => ({
-        id: pack.manifest.id,
-        name: pack.manifest.name,
-        version: pack.manifest.version,
-      })),
+      packs: discoverCharacterPacks(packRoots()).map((entry) => {
+        let available = true
+
+        try {
+          loadPack(entry.root)
+        } catch {
+          available = false
+        }
+
+        return {
+          id: entry.manifest.id,
+          name: entry.manifest.name,
+          version: entry.manifest.version,
+          available,
+        }
+      }),
+      selected: characterConfig.value.pack,
     }),
 
     selectCharacterPack: (request) => {
-      const found = findPack(request.id)
+      const found = matchingPacks(request.id, request.version)
 
-      if (!found) throw new Error("character pack not found")
+      if (found.length === 0) return { result: "rejected", reason: "pack-not-found" }
+
+      if (found.length > 1) return { result: "rejected", reason: "pack-ambiguous" }
+
+      try {
+        // Validate the whole pack before persisting it, so a broken prompt is rejected here rather than at generation.
+        loadPack(found[0].root)
+      } catch (error) {
+        ctx.log.write("warn", "kurisu character pack rejected", {
+          id: request.id,
+          version: request.version,
+          kind: error instanceof CharacterPackError ? error.kind : "invalid",
+        })
+
+        return { result: "rejected", reason: "pack-invalid" }
+      }
+
+      // A pack change invalidates every in-flight generation: a reply written for the old persona must not be published.
+      for (const controller of activeGenerations.values()) controller.abort()
 
       const next = {
         providerID: characterConfig.value.providerID,
         modelID: characterConfig.value.modelID,
-        pack: { id: found.manifest.id, version: found.manifest.version },
+        pack: { id: found[0].manifest.id, version: found[0].manifest.version },
         revision: characterConfig.value.revision + 1,
       }
 
       characterConfig.set(next)
       characterCapabilities.set(capabilitiesFor(next))
 
-      return next
+      return { result: "selected", config: next }
     },
 
     listCharacterConversations: () => conversations.value,
@@ -243,6 +275,21 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         return { result: "duplicate", requestId, conversation: existing.id, revision: config.revision }
       }
 
+      let pack: LoadedPack
+
+      try {
+        pack = resolvePack(config.pack)
+      } catch (error) {
+        ctx.log.write("warn", "kurisu character pack unavailable", {
+          id: config.pack.id,
+          version: config.pack.version,
+          kind: error instanceof CharacterPackError ? error.kind : "invalid",
+        })
+        emitStatus(requestId, "unavailable", config.revision, "pack-unavailable")
+
+        return { result: "rejected", reason: "pack-unavailable" }
+      }
+
       const conversation = ensureConversation(request.conversation)
 
       if (conversationInFlight.has(conversation.id)) {
@@ -265,12 +312,15 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         status: "complete",
       }
 
+      // Capture history before appending this turn: the prompt supplies the new user text itself.
+      const history = (getConversation(conversation.id)?.messages ?? []).slice()
+
       appendMessage(conversation.id, userMessage)
 
       emitStatus(requestId, "generating", config.revision)
 
       try {
-        const prompt = buildPrompt(config, getConversation(conversation.id), request.text)
+        const prompt = buildPrompt(pack, history, request.text)
 
         const generated = await generateCharacterText({
           endpoints: ctx.serverEndpoints,
@@ -323,7 +373,15 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
         return { result: "accepted", requestId, conversation: conversation.id, revision: config.revision }
       } catch (error) {
-        const kind = error instanceof CharacterGenerationError ? error.kind : "provider-error"
+        const kind =
+          error instanceof CharacterPackError
+            ? error.kind === "too-large"
+              ? "oversized-input"
+              : "pack-invalid"
+            : error instanceof CharacterGenerationError
+              ? error.kind
+              : "provider-error"
+
         appendMessage(conversation.id, {
           id: `ccm_${crypto.randomUUID()}`,
           role: "character",

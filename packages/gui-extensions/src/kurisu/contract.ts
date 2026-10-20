@@ -1198,21 +1198,44 @@ export const CharacterPackSummary = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** False when the pack is listed but cannot be loaded: its manifest, paths or prompts are invalid. */
+  available: Schema.Boolean,
 })
 
 export type CharacterPackSummary = typeof CharacterPackSummary.Type
 
 export const ListCharacterPacksReply = Schema.Struct({
   packs: Schema.Array(CharacterPackSummary).check(Schema.isMaxLength(64)),
+  /** The pack the character configuration currently selects, whether or not it is available. */
+  selected: CharacterPackRef,
 })
 
 export type ListCharacterPacksReply = typeof ListCharacterPacksReply.Type
 
 export const SelectCharacterPackRequest = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** Pins one version; omitted when the id names a single pack. */
+  version: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
 }).check(WithinPayload)
 
 export type SelectCharacterPackRequest = typeof SelectCharacterPackRequest.Type
+
+/**
+ * `selected` carries the configuration after the revision bump. `pack-not-found`: no discovered pack matches.
+ * `pack-ambiguous`: several discovered packs match the id or the pinned id/version. `pack-invalid`: the pack failed
+ * validation before anything was persisted.
+ */
+export const SelectCharacterPackReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("selected"), config: CharacterProviderConfig }),
+  Schema.Struct({
+    result: Schema.Literal("rejected"),
+    reason: Schema.Literals(["pack-not-found", "pack-ambiguous", "pack-invalid"]),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type SelectCharacterPackReply = typeof SelectCharacterPackReply.Type
 
 // Character chat (B2) -----------------------------------------------------------------------------------------------
 export const SubmitCharacterChatRequest = Schema.Struct({
@@ -1332,10 +1355,10 @@ export const Kurisu = Ipc.define({
     },
     /** Reads the current character capability record. */
     getCharacterCapabilities: { output: CharacterCapabilities },
-    /** Lists available character packs. */
+    /** Lists available character packs with the current selection and whether each one can be loaded. */
     listCharacterPacks: { output: ListCharacterPacksReply },
-    /** Selects a character pack and increments configuration revision. */
-    selectCharacterPack: { input: SelectCharacterPackRequest, output: CharacterProviderConfig },
+    /** Validates and selects a character pack, then increments the configuration revision. */
+    selectCharacterPack: { input: SelectCharacterPackRequest, output: SelectCharacterPackReply },
     /** Reads all character conversations. */
     listCharacterConversations: { output: CharacterConversationState },
     /** Creates a new character conversation. */

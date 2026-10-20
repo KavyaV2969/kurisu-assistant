@@ -13,7 +13,8 @@ export default Extension.define({
     // Run/session associations as a versioned JSON envelope, decoded by execution/execution.ts. Raw JSON here keeps a
     // record this build cannot read instead of letting the store's decode fallback turn it into an empty list.
     executionReferences: Store.main(Schema.Unknown, null),
-    // Selected character provider/model configuration, independent of execution configuration.
+    // Selected character provider/model and pack configuration, independent of execution configuration. The pack ref
+    // lives here so one revision invalidates both model and persona; `selectCharacterPack` increments it.
     characterConfig: Store.main(CharacterProviderConfig, {
       providerID: "",
       modelID: "",

@@ -291,3 +291,29 @@ instance shutdown abort in-flight work; one runtime serves every caller.
 **Not verified:** upstream-generation cancellation (needs the isolated service plus a slow fake provider) and the
 real-provider smoke (one bounded request, one abort, one bad model) — both require `bun run kurisu:dev` and stay out of
 the repository. A's interface and B3 dialogue validation remain outside B1.
+
+## Milestone B5: data-only pack runtime
+
+Fixture-verified on 20 October 2026. The pack is read as data: a manifest plus four plain UTF-8 prompt documents. No
+template language, script, remote URL or approval rule is loaded. The runtime contract is in
+[character-packs.md](character-packs.md). Dialogue validation (B3), live/final narration (B6), memory (B8) and speech
+(B9) remain outside this milestone, and `view.tsx` still has no pack picker.
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Load manifest and all four prompts | Verified: `core.md`, `chat.md`, `live.md`, `final.md` read through `loadPack` | `character/pack.test.ts` |
+| Path containment | Verified: relative, absolute, drive-relative and junction escapes rejected; test passes on Windows | `character/pack.test.ts` |
+| Prompt bounds and encoding | Verified: 32 KiB per file, 64 KiB total, invalid UTF-8 rejected, never truncated | `character/pack.test.ts` |
+| Required content | Verified: empty `core`/`chat` rejected; empty `live`/`final` allowed until B6 | `character/pack.test.ts` |
+| Discovery is cheap | Verified: `readPackManifest` succeeds without prompt files; `loadPack` then reports them missing | `character/pack.test.ts` |
+| Listing availability | Verified: an invalid pack is listed with `available: false` and the stored selection is returned | `character/character.test.ts` |
+| Selection validated before persistence | Verified: `pack-not-found`, `pack-ambiguous`, `pack-invalid` leave the stored config and revision untouched | `character/character.test.ts` |
+| Selection invalidates in-flight output | Verified: a reply started under the old pack settles `cancelled` | `character/character.test.ts` |
+| No silent fallback | Verified: an unavailable stored pack rejects chat with `pack-unavailable` before any provider request | `character/character.test.ts` |
+| Prompt assembly | Verified: core + mode + newest history, oldest dropped first, new user turn appears once | `character/prompts.test.ts`, `character/character.test.ts` |
+| Wire replies | Verified: tagged selection and listing replies round-trip through JSON | `contract.test.ts` |
+
+**Not verified:** the pack picker and expression rendering (no window consumer yet), `live`/`final` narration use (B6),
+and a real provider with the shipped prompts. `characters/kurisu/expressions/` still contains only `.gitkeep`; the
+manifest declares the seven expected files and `resolveAsset` rejects paths that leave the pack, but nothing renders them
+yet.
