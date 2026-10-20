@@ -264,3 +264,76 @@ approval/stop observations were rechecked with explicit awaited Ipc polling. A p
 C's execution module is complete for this pinned local integration and accepted browser policy. A's product interface,
 B's runtime, physical mouse input, real models and remote servers remain outside this acceptance. The native atomic
 admission/interrupt precondition and denial/restart limitations documented in compatibility.md still apply.
+
+## Developer C interface closeout (20 October 2026)
+
+Branch `developer-a1-v1`, base `39470e4b28` plus the working changes. Sanitised identities, source-diff fingerprint and
+report hashes: [interface-closeout/smoke.json](evidence/interface-closeout/smoke.json).
+
+- **Question projection:** the production question tool's short `title` and full `description` are distinct in the
+  fixture; live and reconciled projections retain the full question, with title/key fallbacks and explicit bounds.
+  The isolated UI showed “Which branch should I use?” in both activity and the pending request card.
+- **Tool activity:** optional 512-character command/path summary, same projection live and recovered; output/errors
+  remain separate. The companion submitted a harmless mock echo through A's normal submitter. Its pending permission
+  and `shell echo kurisu-mock-ok` summary appeared before output; a native allowed-once event and the completed,
+  unassessed report were observed. The allowance was not driven by this script, so this is not a new Allow once
+  button-action acceptance claim.
+- **Denial recovery:** integrated `cb35924026`'s typed-decline fix. Native Deny and question Dismiss controls were
+  pressed with agent-browser input, not reply APIs. Both emitted `interrupted(user)` and released their claims. After
+  a full isolated launcher/service restart, both retained three native messages, zero resume attempts and no claim;
+  no restart continuation appeared. Both reports remained version 1 and byte-identical by SHA-256, including after a
+  renderer reload. Real shutdown recovery remains covered by the existing Core teardown regression, not a new live run.
+- **Integration identities:** tool call ids are scoped by server/session/message; request ids by owning server/session
+  and kind; commentary by native source/message/ordinal. Collision tests protect the activity and companion adapters.
+  Existing late-result, terminal-before-report, versioning/reload and report-binding tests still pass.
+- **Live defect corrected:** a reconciled idle snapshot discarded a known terminal's reason/reference. Projection now
+  reuses that fact only when the idle message id matches the stored terminal event. Reload retains `user` and its
+  exact reference; a different terminal without a reason remains `unknown`. The regression checks both cases.
+- **Checks:** full GUI-extension suite **479 pass, 0 fail**; focused Core suites **477 pass, 1 skip, 0 fail** across nine
+  files; pure contract/adapter suites 10 repetitions (**440 pass**), projection cases 10 repetitions (**20 pass**),
+  terminal/reload case 10 repetitions (**10 pass**), Core decline/teardown cases 10 repetitions (**20 pass**). Root
+  `bun run check` passes all 35 tasks; changed-file lint and `git diff --check` pass. Repository-wide warnings include
+  the existing untracked `.tmp` preview tree; it was not edited or deleted. No generated client or public HTTP API changed.
+
+The mock phase above used no real provider credential. The approved real-model follow-up is recorded below.
+B's integration, voice, remote servers and physical-input/packaging verification remain outside this closeout. Optional
+`koffi` was missing in the local install and used its existing fallback; no native OS-awareness acceptance is claimed.
+The companion screenshot timed out; the main-window screenshots and surface accessibility snapshots are retained as
+described in the evidence. The disposable profile was kept for inspection; only its own launcher process tree was stopped.
+
+### Approved real-model follow-up
+
+The controlled task in [`dev-isolation.md`](dev-isolation.md#controlled-real-model-ui-task-developer-c) passed with
+`openai/gpt-6-luna` on the same source fingerprint as the mock closeout. The user approved the supplied credential and
+a $10 ceiling (reported as platform-capped; billing settings were not inspected). The native session recorded
+**$0.00195289**, including title usage; this is a runtime cost estimate, not an invoice.
+Sanitised identities, revisions and hashes: [real-model.json](evidence/interface-closeout/real-model.json).
+
+- Submitted once through the companion in Agent mode, with the disposable `workspace` and approved model visible.
+  An empty native setup session selected that workspace; it received no prompt. Profile draft state was seeded during
+  setup because the OS folder picker is outside the browser driver. No production code was changed for this setup.
+- The full question appeared in both activity and the request card. Hide/resummon retained it. Each request's
+  Open in OpenCode control opened `ses_ea880bb7effekDYxmFZkKxCjBJ`; native radio/Submit selected `alpha`, then native
+  Allow once approved only `smoke.txt`. These were synthetic DOM clicks on native controls, not reply APIs or physical input.
+- The model used `question`, `patch` and `read`. Activity showed `read smoke.txt` separately from output. `patch`
+  retained its name without exposing patch source; it has no supported command/path input field. The fast read's
+  observation was coalesced with its result, so pre-output command-summary coverage remains the earlier mock check.
+- Execution ended `completed`. The independent disk check found only `smoke.txt`, exactly six bytes `616c7068610a`
+  (`alpha` plus newline). KURISU's report correctly remained `unassessed`; this external check did not rewrite it.
+- The full UI showed the same task and report version 1. Reload retained the run/submission/original key, exact
+  terminal reference and identical report hash; no fresh tool/commentary observation or conversation narration appeared.
+  Screenshots: [completed](evidence/interface-closeout/real-model-completed.png),
+  [reloaded report](evidence/interface-closeout/real-model-report-reloaded.png).
+- The key was passed only through process environment. A text-file scan of the isolated profile found no API-key
+  prefix; no credential entered repository files. Installed app PIDs and protocol registration stayed unchanged;
+  installed state/config timestamps were not remeasured. Only the verified isolated launcher tree was stopped after
+  completion, and the browser driver was closed. The profile remains for inspection.
+- Continuation checks passed: **479 GUI-extension tests**, **350 focused Core tests** across seven suites, both package
+  typechecks, root check (35 tasks), changed-file lint and `git diff --check`. The sandboxed GUI attempt could not reach
+  localhost fixtures. With localhost access, the unrelated Office worker cancellation timing case failed once; its file
+  then passed ten repetitions (60 tests), followed by the successful full suite. That implementation was untouched.
+
+This completes the controlled Agent-path check. B's character integration, voice, remote servers, physical input and
+packaging remain unverified. One existing UI count issue was observed while the write permission waited: a resolved
+question caused the card to say more requests were waiting despite only one pending permission. It did not affect
+ownership or the native decision and was left outside C's projection/recovery change.

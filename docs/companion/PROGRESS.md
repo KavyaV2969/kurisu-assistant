@@ -17,6 +17,26 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 - Foundation (done): [x] state machine and placeholder renderer (phase 1), [x] surface-window host patch (2a),
   [x] `Sessions.open` (4b-2)
 
+### Developer C follow-up (20 October 2026)
+
+Question text now prefers the native full description, and activity shows bounded command/path summaries separately
+from output. C integrated the typed denial-recovery patch and fixed exact terminal reason/source preservation through
+snapshot reloads. Source identities include server/session/message for tools, preventing repeated call ids from ending
+another message's tool. Native denial/question cancellation and isolated restart were checked. The approved GPT-6 Luna
+Agent-path run also passed: companion submission, native question/Allow once controls, exact `alpha\n` file contents,
+and unchanged report version 1 after reload. Native recorded cost: $0.00195289. The key was supplied through process
+environment, outside repository files, and the isolated launcher was stopped. B runtime acceptance remains pending.
+Details and A/B revision handoff rules: [execution contract](../kurisu/execution-contract.md#interface-integration-follow-up-developer-c-20-october-2026),
+[acceptance](../kurisu/acceptance.md#developer-c-interface-closeout-20-october-2026).
+
+Continuation checks: 479 GUI-extension tests and 350 focused Core tests pass; affected package typechecks, root check
+(35 tasks), changed-file lint and diff whitespace check pass. The unrelated Office worker timing case failed once,
+then its file passed ten repetitions and the full package suite passed. No commit or push was made.
+
+Reviewed local `origin/dev2` at `180bbcf739`: its character contracts/configuration revisions and `main.ts` wiring need
+an intentional M3 merge that retains the companion and execution owner. C's optional summary field is additive; B's
+configuration revision does not supply execution/run/submission/report identity. No B files were merged here.
+
 Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) for history.
 
 ## M2 result (uncommitted)
@@ -45,7 +65,7 @@ Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) fo
   - A deliberately summoned companion read "hidden" during a fullscreen app. The machine now also publishes `revealed`
     (the same facts without ambient fullscreen/DND suppression), which the summoned companion uses; the taskbar keeps
     the suppressed state (+2 tests).
-- **Request to C:** questions lose their text. `execution/observer.ts` (around line 1308) builds the question as
+- **Request to C (resolved in the follow-up above):** questions lose their text. `execution/observer.ts` (around line 1308) builds the question as
   `field.title ?? field.description ?? field.key`; OpenCode's question tool puts the short header in `title`
   ("Branch") and the question in `description` ("Which branch should I use?"), so rows read "Question: Questions |
   Branch". Prefer `description`, or keep both.
@@ -60,7 +80,7 @@ Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) fo
 | A2 Data-only character assets | Done for the current pack; manifest alignment with B's schema in M3 |
 | A3 Explicit input routing | Done for Agent (one submitter, forwarding from the companion); Chat routing in M3 |
 | A4 Dialogue and factual task information separate | Done (task card independent of narration); dialogue content in M3 |
-| A5 Approvals and questions unavoidable but accurate | Done and verified live (M2), incl. child sessions; question text needs C's fix |
+| A5 Approvals and questions unavoidable but accurate | Done and verified live (M2), incl. child sessions; question text corrected in C's follow-up |
 | A6 One dialogue renderer, three presentation modes | Silent/VN done; Full Voice in M6 |
 | A7 Voice playback and microphone | M6 |
 | A8 Compact desktop behaviour | Done: summonable companion, tray, shortcut, taskbar character (optional) |

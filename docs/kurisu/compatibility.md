@@ -39,7 +39,10 @@ Observed on 18 October 2026; evidence in [`evidence/execution-recovery/`](eviden
 
 - A permission rejection without a message, and (by source) a cancelled question, settle as
   `session.execution.interrupted` with `reason: "shutdown"`. The recovery claim is kept and the service resumes the
-  session at its next start. Upstream defect; follow-up in [`execution-trace.md`](execution-trace.md#blockers-and-follow-up).
+  session at its next start **on the unpatched baseline**. KURISU now integrates the narrow `StepDeclinedError` fix
+  from `decline-interrupt-reason` (`cb35924026`): these user-caused ends settle as `interrupted(user)` and release
+  the claim. Actual shutdown/process death still preserves recovery. See
+  [`execution-trace.md`](execution-trace.md#fix-integrated-in-kurisu).
 - The managed service does not persist durable event payloads, so `session.log` replays nothing before `log.synced`.
 - Pending permissions and forms are process memory. Interrupt and process death remove them without a
   `permission.replied` event.

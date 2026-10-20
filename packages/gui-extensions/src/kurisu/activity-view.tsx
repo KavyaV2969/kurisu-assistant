@@ -46,6 +46,13 @@ export function ActivityList(props: {
                         <span class="shrink-0" dir="ltr">
                           {tool().name}
                         </span>
+                        <Show when={tool().summary}>
+                          {(summary) => (
+                            <span class="truncate" dir="ltr" title={summary()}>
+                              {summary()}
+                            </span>
+                          )}
+                        </Show>
                         <Show when={tool().error ?? tool().output}>
                           {(detail) => (
                             <span
@@ -75,7 +82,10 @@ export function ActivityList(props: {
                   </Match>
                   <Match when={item.kind === "request" ? item : undefined}>
                     {(request) => (
-                      <span class="min-w-0 truncate font-sans" classList={{ "text-v2-text-text-muted": !request().pending }}>
+                      <span
+                        class="min-w-0 truncate font-sans"
+                        classList={{ "text-v2-text-text-muted": !request().pending }}
+                      >
                         <span aria-hidden="true">{request().pending ? "! " : "· "}</span>
                         {ctx.t(`activity.request.${request().request}`)}: {request().summary}
                         <Show when={!request().pending}> {ctx.t("activity.request.settled")}</Show>

@@ -295,6 +295,31 @@ describe("execution snapshot", () => {
 })
 
 describe("observations", () => {
+  test("tool summaries are optional, bounded and preserve truncation across IPC", () => {
+    const tool = {
+      ...observationBase,
+      kind: "tool",
+      id: "kob_summary",
+      tool: { server, session, message: assistant, call: "call_1" },
+      name: "shell",
+      phase: "called",
+    } as const
+
+    expect(roundTrip(Observation, tool).kind).toBe("tool")
+    expect(
+      roundTrip(Observation, {
+        ...tool,
+        summary: { text: "x".repeat(ExecutionLimits.label), complete: false, total: 600 },
+      }),
+    ).toMatchObject({ summary: { complete: false, total: 600 } })
+    expect(
+      Schema.decodeUnknownExit(Observation)({
+        ...tool,
+        summary: { text: "x".repeat(ExecutionLimits.label + 1), complete: true },
+      })._tag,
+    ).toBe("Failure")
+  })
+
   test("parent and child activity stay distinguishable", () => {
     const parent = roundTrip(Observation, {
       kind: "tool",

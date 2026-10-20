@@ -9,6 +9,8 @@ const server = "sidecar"
 
 const session = "ses_2f0c1a9e3ffeRun0000000001"
 
+const message = "msg_14e222f82001ffbcuz4MEPUF"
+
 const turn = `${server}:${session}`
 
 const base = (delivery: "live" | "recovered" = "live") =>
@@ -33,7 +35,7 @@ const tool = (phase: "called" | "progress" | "succeeded" | "failed", call = "cal
   decode({
     ...base(),
     kind: "tool",
-    tool: { server, session, message: "msg_14e222f82001ffbcuz4MEPUF", call },
+    tool: { server, session, message, call },
     name: "shell",
     phase,
   })
@@ -88,7 +90,7 @@ describe("fromObservation", () => {
   })
 
   test("tool phases start and end one call", () => {
-    const id = `${turn}:call_1`
+    const id = JSON.stringify([server, session, message, "call_1"])
 
     expect(fromObservation(tool("called"))).toEqual([{ type: "TOOL_START", id }])
     expect(fromObservation(tool("progress"))).toEqual([{ type: "TOOL_START", id }])
@@ -97,7 +99,7 @@ describe("fromObservation", () => {
   })
 
   test("a pending interaction waits; any resolution leaves the pending set", () => {
-    const id = "per_14e222fcf001EHH1cUd8sGaLDh"
+    const id = JSON.stringify([server, session, "permission", "per_14e222fcf001EHH1cUd8sGaLDh"])
 
     expect(fromObservation(permission(pending))).toEqual([{ type: "PERMISSION_REQUESTED", id }])
     expect(fromObservation(permission({ state: "resolved", at: 2, source: "event", disposition: "denied" }))).toEqual([
@@ -114,12 +116,52 @@ describe("fromObservation", () => {
       summary: { text: "Which branch?", complete: true },
     })
 
-    expect(fromObservation(question)).toEqual([{ type: "PERMISSION_REQUESTED", id: "frm_01" }])
+    expect(fromObservation(question)).toEqual([
+      { type: "PERMISSION_REQUESTED", id: JSON.stringify([server, session, "question", "frm_01"]) },
+    ])
+  })
+
+  test("resolving a request on one server never clears the same id on another", () => {
+    const machine = createStateMachine(defaults, 0)
+    const original = permission(pending)
+
+    if (original.kind !== "interaction") throw new Error("expected interaction")
+
+    const other = { ...original, source: { ...original.source, server: "another" } }
+
+    const feed = (observation: typeof Observation.Encoded, at: number) =>
+      fromObservation(decode(observation)).forEach((event) => machine.dispatch(event, at))
+
+    feed(original, 1)
+    feed(other, 2)
+    feed(permission({ state: "resolved", at: 3, source: "event", disposition: "denied" }), 3)
+    expect(machine.view().state).toBe("needs_permission")
+    feed({ ...other, status: { state: "gone", at: 4, disposition: "unknown" } }, 4)
+    expect(machine.view().state).not.toBe("needs_permission")
   })
 
   test("recovered history and connection notices change nothing", () => {
     expect(fromObservation(decode({ ...base("recovered"), kind: "execution", change: "started" }))).toEqual([])
     expect(fromObservation(decode({ ...base(), kind: "connection", change: "reconnecting" }))).toEqual([])
+  })
+
+  test("ending a reused call id in one message does not end another message's tool", () => {
+    const machine = createStateMachine({ ...defaults, minThinkingMs: 0 }, 0)
+    const original = tool("called")
+
+    if (original.kind !== "tool") throw new Error("expected tool")
+
+    const other = { ...original, tool: { ...original.tool, message: "msg_another" } }
+
+    const feed = (observation: typeof Observation.Encoded, at: number) =>
+      fromObservation(decode(observation)).forEach((event) => machine.dispatch(event, at))
+
+    feed(original, 1)
+    feed(other, 2)
+    feed(tool("succeeded"), 3)
+    expect(machine.view().state).toBe("working")
+    feed({ ...other, phase: "succeeded" }, 4)
+    expect(machine.view().state).not.toBe("working")
   })
 
   test("driving the machine: a tool run ends in finished, a pending request takes priority", () => {
@@ -189,7 +231,11 @@ const snapshot = (fields: Partial<typeof ExecutionSnapshot.Encoded> = {}) =>
 
 const queued = snapshot({
   execution: { state: "not-started", lastObservedAt: 1_000 },
-  submission: { ...submission, admission: { state: "dispatching", at: 900 }, delivery: { state: "pending", source: "reply" } },
+  submission: {
+    ...submission,
+    admission: { state: "dispatching", at: 900 },
+    delivery: { state: "pending", source: "reply" },
+  },
 })
 
 // The first event of a snapshot: the preparation turn.
@@ -208,7 +254,9 @@ describe("fromSnapshot", () => {
   })
 
   test("a run with nothing submitted never looks busy", () => {
-    expect(turnOf(snapshot({ submission: undefined, execution: { state: "not-started", lastObservedAt: 1_000 } }))).toEqual({
+    expect(
+      turnOf(snapshot({ submission: undefined, execution: { state: "not-started", lastObservedAt: 1_000 } })),
+    ).toEqual({
       type: "GEN_END",
       id: "prep:krn_01",
       ok: false,
@@ -217,7 +265,9 @@ describe("fromSnapshot", () => {
 
   test("preparation shows thinking before any observation, then hands over to the turn", () => {
     const machine = createStateMachine(defaults, 0)
-    const feed = (value: ExecutionSnapshot, at: number) => fromSnapshot(value).forEach((event) => machine.dispatch(event, at))
+
+    const feed = (value: ExecutionSnapshot, at: number) =>
+      fromSnapshot(value).forEach((event) => machine.dispatch(event, at))
 
     feed(queued, 10)
     expect(machine.view().state).toBe("thinking")
@@ -237,11 +287,15 @@ describe("fromSnapshot", () => {
   })
 
   test("an unknown or suspended task shows unsure; an ended one never shows a problem", () => {
-    expect(problemOf(snapshot({ execution: { state: "unknown", since: 1_000, reason: "disconnected" } }))).toMatchObject({
+    expect(
+      problemOf(snapshot({ execution: { state: "unknown", since: 1_000, reason: "disconnected" } })),
+    ).toMatchObject({
       problem: "unsure",
     })
     expect(
-      problemOf(snapshot({ execution: { state: "suspended", since: 1_000, lastObservedAt: 1_000, cause: "process-lost" } })),
+      problemOf(
+        snapshot({ execution: { state: "suspended", since: 1_000, lastObservedAt: 1_000, cause: "process-lost" } }),
+      ),
     ).toMatchObject({ problem: "unsure" })
     expect(
       problemOf(

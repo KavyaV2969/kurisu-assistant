@@ -84,6 +84,8 @@ export const layer = Layer.effect(
     const releaseOnCommit = (sessionID: SessionSchema.ID) => ({
       commit: () => store.release(sessionID),
     })
+    // Preserve interrupt-only exits for joiners while distinguishing user declines from shutdown recovery.
+    const declined = new Set<SessionSchema.ID>()
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       force: boolean,
@@ -96,6 +98,9 @@ export const layer = Layer.effect(
         runner.drain({ sessionID, force, continuation, promotable }),
       ).pipe(
         instances.provide(session),
+        Effect.catchTag("Session.StepDeclinedError", () =>
+          Effect.sync(() => declined.add(sessionID)).pipe(Effect.andThen(Effect.interrupt)),
+        ),
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
@@ -120,7 +125,8 @@ export const layer = Layer.effect(
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
-            const outcome = terminal(exit, reason)
+            const userDeclined = declined.delete(sessionID)
+            const outcome = terminal(exit, reason ?? (userDeclined ? "user" : undefined))
             if (outcome.type === "succeeded") {
               yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
               return

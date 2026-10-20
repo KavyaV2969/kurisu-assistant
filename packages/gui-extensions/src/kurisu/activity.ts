@@ -22,6 +22,7 @@ export type ActivityLine =
       readonly at: number
       readonly name: string
       readonly phase: "running" | "done" | "failed"
+      readonly summary: string | undefined
       readonly output: string | undefined
       readonly error: string | undefined
     }
@@ -68,10 +69,19 @@ export function line(observation: Observation): ActivityLine | undefined {
   if (observation.kind === "tool")
     return {
       kind: "tool",
-      key: `tool:${observation.tool.call}`,
+      key: JSON.stringify([
+        "tool",
+        observation.tool.server,
+        observation.tool.session,
+        observation.tool.message,
+        observation.tool.call,
+      ]),
       at,
       name: observation.name,
       phase: phases[observation.phase],
+      summary: firstLine(
+        observation.summary && `${observation.summary.text}${observation.summary.complete ? "" : "…"}`,
+      ),
       output: observation.phase === "succeeded" ? firstLine(observation.content?.text) : undefined,
       error: observation.error?.message,
     }
@@ -79,18 +89,31 @@ export function line(observation: Observation): ActivityLine | undefined {
   if (observation.kind === "commentary")
     return {
       kind: "agent",
-      key: `agent:${observation.message}:${observation.ordinal}`,
+      key: JSON.stringify([
+        "agent",
+        observation.source.server,
+        observation.source.session,
+        observation.message,
+        observation.ordinal,
+      ]),
       at,
       text: observation.content.text,
       final: observation.phase === "final",
     }
 
   if (observation.kind === "interaction") {
-    const id = observation.interaction.kind === "permission" ? observation.interaction.request : observation.interaction.form
+    const id =
+      observation.interaction.kind === "permission" ? observation.interaction.request : observation.interaction.form
 
     return {
       kind: "request",
-      key: `request:${id}`,
+      key: JSON.stringify([
+        "request",
+        observation.source.server,
+        observation.source.session,
+        observation.interaction.kind,
+        id,
+      ]),
       at,
       request: observation.interaction.kind,
       summary: observation.summary.text,

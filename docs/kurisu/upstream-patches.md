@@ -30,6 +30,19 @@ New files under `docs/kurisu`, `script/kurisu`, `characters` and `packages/gui-e
 | `packages/app/src/runtime/extension/host-apis.tsx` | Implements `Sessions.open` as the app's own session picking does (`tabs.addSessionTab` + `tabs.select`), queued until the interface mounts; throws for an unlisted server | Sessions | `extension-host.spec.ts` |
 | `packages/app/component-tests/extension-host.fixture.tsx`, `extension-host.spec.ts` | Stand-in interface and fake host APIs gain `open`; the host-writes story calls `ctx.sessions.open` before mount and expects it applied in order | Sessions | the story itself |
 
+## Denial recovery (Developer C)
+
+Integrated from local branch `decline-interrupt-reason`, patch `cb35924026`, into `developer-a1-v1` on 20 October 2026.
+This is a Core fix, not an extension-side reinterpretation of shutdown. No public Protocol/Server API changed.
+
+| Files | Purpose | Regression test |
+|---|---|---|
+| `packages/core/src/session/error.ts`, `runner/step.ts`, `runner/index.ts` | Surface tool declines and question dismissal as typed `StepDeclinedError`; leave Location closure and feedback unchanged | `session-runner.test.ts` decline, cancelled-question and permission-feedback scenarios |
+| `packages/core/src/session/execution.ts` | Convert the typed decline to an interrupt-only exit, settle as user interruption and release the claim; preserve shutdown recovery | `session-execution.test.ts`: declined claim release/listSuspended and existing scope teardown cases |
+| `packages/core/test/session-execution.test.ts`, `session-runner.test.ts`, `session-runner-recorded.test.ts` | Add the claim regression and adapt direct runner callers to the typed decline | the suites themselves |
+
+Drop this patch when an equivalent upstream fix is integrated. Historical baseline recovery evidence is unchanged.
+
 ## Branches
 
 `main` is this fork's integration branch. `upstream/dev` is upstream's branch and is fetched only to merge from; the

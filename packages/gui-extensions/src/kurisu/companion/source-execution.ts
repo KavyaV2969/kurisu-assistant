@@ -28,7 +28,12 @@ export function fromObservation(observation: Observation): readonly CompanionEve
     case "commentary":
       return [{ type: "FIRST_TOKEN", id: turn }]
     case "tool": {
-      const id = `${observation.tool.server}:${observation.tool.session}:${observation.tool.call}`
+      const id = JSON.stringify([
+        observation.tool.server,
+        observation.tool.session,
+        observation.tool.message,
+        observation.tool.call,
+      ])
 
       if (observation.phase === "called" || observation.phase === "progress") return [{ type: "TOOL_START", id }]
 
@@ -36,8 +41,12 @@ export function fromObservation(observation: Observation): readonly CompanionEve
     }
 
     case "interaction": {
-      const id =
-        observation.interaction.kind === "permission" ? observation.interaction.request : observation.interaction.form
+      const id = JSON.stringify([
+        observation.source.server,
+        observation.source.session,
+        observation.interaction.kind,
+        observation.interaction.kind === "permission" ? observation.interaction.request : observation.interaction.form,
+      ])
 
       return observation.status.state === "pending"
         ? [{ type: "PERMISSION_REQUESTED", id }]

@@ -7,6 +7,8 @@ const server = "sidecar"
 
 const session = "ses_2f0c1a9e3ffeRun0000000001"
 
+const message = "msg_14e222f82001ffbcuz4MEPUF"
+
 const base = (id: string, at: number) => ({
   id,
   revision: 1,
@@ -23,7 +25,7 @@ const tool = (id: string, call: string, phase: "called" | "succeeded" | "failed"
   Schema.decodeUnknownSync(Observation)({
     ...base(id, at),
     kind: "tool",
-    tool: { server, session, message: "msg_14e222f82001ffbcuz4MEPUF", call },
+    tool: { server, session, message, call },
     name: "shell",
     phase,
     content: output === undefined ? undefined : { text: output, complete: true },
@@ -59,17 +61,54 @@ describe("activity", () => {
 
   test("older history goes before live lines and never overwrites a line live observation advanced", () => {
     const live = merge([], [tool("kob_3", "call_2", "succeeded", 3, "ok")])
-    const history = merge(live, [tool("kob_1", "call_1", "succeeded", 1, "old"), tool("kob_2", "call_2", "called", 2)], "start")
 
-    expect(history.map((item) => item.key)).toEqual(["tool:call_1", "tool:call_2"])
+    const history = merge(
+      live,
+      [tool("kob_1", "call_1", "succeeded", 1, "old"), tool("kob_2", "call_2", "called", 2)],
+      "start",
+    )
+
+    expect(history.map((item) => item.key)).toEqual([
+      JSON.stringify(["tool", server, session, message, "call_1"]),
+      JSON.stringify(["tool", server, session, message, "call_2"]),
+    ])
     expect(history[1]).toMatchObject({ phase: "done", output: "ok" })
   })
 
   test("the list keeps only the newest lines", () => {
-    const many = Array.from({ length: limit + 15 }, (_, index) => tool(`kob_${index}`, `call_${index}`, "called", index))
+    const many = Array.from({ length: limit + 15 }, (_, index) =>
+      tool(`kob_${index}`, `call_${index}`, "called", index),
+    )
+
     const lines = merge([], many)
 
     expect(lines).toHaveLength(limit)
-    expect(lines.at(-1)?.key).toBe(`tool:call_${limit + 14}`)
+    expect(lines.at(-1)?.key).toBe(JSON.stringify(["tool", server, session, message, `call_${limit + 14}`]))
+  })
+
+  test("identical call ids from different native sources stay separate", () => {
+    const original = tool("kob_1", "call_1", "called", 1)
+
+    if (original.kind !== "tool") throw new Error("expected tool")
+
+    const others = [
+      { ...original.tool, message: "msg_another" },
+      { ...original.tool, session: "ses_another" },
+      { ...original.tool, server: "another" },
+    ].map((ref, index) => Schema.decodeUnknownSync(Observation)({ ...original, id: `kob_${index + 2}`, tool: ref }))
+
+    expect(merge([], [original, ...others])).toHaveLength(4)
+    expect(merge(merge([], [original, ...others]), [tool("kob_end", "call_1", "succeeded", 5)])[0]).toMatchObject({
+      phase: "done",
+    })
+  })
+
+  test("a bounded input summary stays separate from tool output and marks truncation", () => {
+    const observation = Schema.decodeUnknownSync(Observation)({
+      ...tool("kob_1", "call_1", "succeeded", 1, "ok"),
+      summary: { text: "a long command", complete: false, total: 1_000 },
+    })
+
+    expect(merge([], [observation])[0]).toMatchObject({ summary: "a long command…", output: "ok" })
   })
 })

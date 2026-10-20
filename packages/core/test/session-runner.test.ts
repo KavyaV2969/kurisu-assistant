@@ -39,6 +39,7 @@ import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
+import { StepDeclinedError } from "@opencode/core/session/error"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
@@ -439,13 +440,12 @@ const layer = Layer.unwrap(
           force: boolean,
           continuation?: SessionRunner.Continuation,
         ): Effect.Effect<void, SessionRunner.RunError> {
-          return sessionRunner
-            .drain({ sessionID, force, continuation })
-            .pipe(
-              Effect.flatMap((result) =>
-                result._tag === "Complete" ? Effect.void : drain(sessionID, false, result.continuation),
-              ),
-            )
+          return sessionRunner.drain({ sessionID, force, continuation }).pipe(
+            Effect.catchTag("Session.StepDeclinedError", () => Effect.interrupt),
+            Effect.flatMap((result) =>
+              result._tag === "Complete" ? Effect.void : drain(sessionID, false, result.continuation),
+            ),
+          )
         }
         const coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError>({
           drain: (sessionID, force) => drain(sessionID, force),
@@ -4981,10 +4981,10 @@ describe("SessionRunnerLLM", () => {
       ),
     )
 
-    const exit = yield* s.resume.pipe(Effect.exit)
+    const runner = yield* SessionRunner.Service
+    const exit = yield* runner.drain({ sessionID, force: false }).pipe(Effect.exit)
 
-    expect(exit._tag).toBe("Failure")
-    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause) instanceof StepDeclinedError).toBe(true)
     expect(s.requests).toHaveLength(1)
     expect(yield* s.context).toMatchObject([
       Expected.user("Call declined"),
