@@ -527,14 +527,27 @@ test("character pack selection round-trips as a tagged reply", () => {
   })
 })
 
-test("character pack listing carries the selection and availability", () => {
+test("character pack listing carries the selection, availability and truncation", () => {
   const listed = roundTrip(ListCharacterPacksReply, {
-    packs: [{ id: "kurisu", name: "Kurisu", version: "0.1.0", available: true }],
+    packs: [
+      {
+        id: "kurisu",
+        name: "Kurisu",
+        version: "0.1.0",
+        available: true,
+        expressions: ["neutral", "smile"],
+        fallbackExpression: "neutral",
+      },
+    ],
     selected: { id: "kurisu", version: "0.1.0" },
+    truncated: false,
   })
 
   expect(listed.packs[0]?.available).toBe(true)
+  expect(listed.packs[0]?.expressions).toEqual(["neutral", "smile"])
+  expect(listed.packs[0]?.fallbackExpression).toBe("neutral")
   expect(listed.selected).toEqual({ id: "kurisu", version: "0.1.0" })
+  expect(listed.truncated).toBe(false)
 })
 
 test("the live Kurisu Ipc exposes only its working operations", () => {
@@ -550,10 +563,11 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "listCharacterPacks",
     "selectCharacterPack",
     "listCharacterConversations",
+    "getCharacterConversation",
     "createCharacterConversation",
     "selectCharacterConversation",
+    "deleteCharacterConversation",
     "submitCharacterChat",
-    "generateCharacter",
     "cancelCharacterGeneration",
     "inspectServer",
     "listRuns",

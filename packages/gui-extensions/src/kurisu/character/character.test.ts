@@ -5,19 +5,21 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
-import type { IpcImpl, Mutable, Persisted } from "../../sdk/core"
+import type { IpcImpl, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
 import type { Scope as ScopeType } from "../../sdk/main"
 import {
-  CharacterConversationState,
+  CharacterFailure,
   CharacterGenerationStatus,
   CharacterProviderConfig,
+  CharacterStore,
+  Dialogue,
   Kurisu,
   RunId,
   SubmissionKey,
-  type CharacterCapabilities,
+  type CharacterMessage,
+  type SubmitCharacterChatReply,
 } from "../contract"
-import { defaultCapabilities } from "./capabilities"
 import setup from "../main"
 
 // Main-process code runs on the runtime's own fetch, Response and AbortSignal, as Electron's main process does.
@@ -42,7 +44,7 @@ afterEach(() => {
 type GeneratedBody = { readonly prompt: string; readonly model?: { readonly providerID: string; readonly id: string } }
 
 /** A loopback OpenCode service exposing only the generate route, recording what the client actually sent. */
-const standFor = (answer: (body: GeneratedBody) => Response | Promise<Response>) => {
+const standFor = (answer: (body: GeneratedBody, call: number) => Response | Promise<Response>) => {
   const requests: GeneratedBody[] = []
 
   const server = Bun.serve({
@@ -56,7 +58,7 @@ const standFor = (answer: (body: GeneratedBody) => Response | Promise<Response>)
       const body = (await incoming.json()) as GeneratedBody
       requests.push(body)
 
-      return answer(body)
+      return answer(body, requests.length)
     },
   })
 
@@ -71,6 +73,8 @@ const generated = (text: string) =>
     headers: { "content-type": "application/json" },
   })
 
+const dialogue = (segments = [{ text: "hello", expression: "neutral" }]) => generated(JSON.stringify({ segments }))
+
 const unavailable = (message: string) =>
   new Response(JSON.stringify(ServiceUnavailableError.make({ message, service: "provider" })), {
     status: 503,
@@ -79,24 +83,22 @@ const unavailable = (message: string) =>
 
 type Event = { readonly name: string; readonly payload: unknown }
 
-type GenerationEvent = {
-  readonly requestId: string
-  readonly status: CharacterGenerationStatus
-  readonly revision: number
-  readonly reason?: string
-}
-
 const GenerationStatusEvent = Schema.Struct({
   requestId: Schema.String,
   status: CharacterGenerationStatus,
   revision: Schema.Number,
-  reason: Schema.optional(Schema.String),
+  reason: Schema.optional(CharacterFailure),
+})
+
+const DialogueEvent = Schema.Struct({
+  requestId: Schema.String,
+  conversation: Schema.String,
+  revision: Schema.Number,
+  pack: Schema.Struct({ id: Schema.String, version: Schema.String }),
+  dialogue: Dialogue,
 })
 
 type LogEntry = { readonly level: string; readonly message: string; readonly data: unknown }
-
-/** What the execution owner seeds its reference store with: nothing, or an envelope this build may not read. */
-type Seed = null | { readonly version: number; readonly runs: string }
 
 const unused = (): never => {
   throw new Error("unexpected host capability")
@@ -115,6 +117,8 @@ const writePack = (
   root: string,
   pack: { id: string; version?: string; name?: string },
   prompts: Partial<Record<"core" | "chat" | "live" | "final", string>> = {},
+  expressions: Record<string, string> = { neutral: "expressions/neutral.png" },
+  fallback = "neutral",
 ) => {
   mkdirSync(root, { recursive: true })
   writeFileSync(
@@ -124,8 +128,8 @@ const writePack = (
       id: pack.id,
       name: pack.name ?? pack.id,
       version: pack.version ?? "1.0.0",
-      expressions: { neutral: "expressions/neutral.png" },
-      fallbackExpression: "neutral",
+      expressions,
+      fallbackExpression: fallback,
       prompts: { core: "core.md", chat: "chat.md", live: "live.md", final: "final.md" },
     }),
   )
@@ -141,8 +145,26 @@ const writePack = (
   for (const [name, text] of Object.entries(files)) writeFileSync(join(root, `${name}.md`), text)
 }
 
+const configuration = (pack = { id: "kurisu", version: "0.1.0" }, revision = 0): CharacterProviderConfig => ({
+  providerID: "luna",
+  modelID: "luna-chat",
+  pack,
+  revision,
+})
+
+/** A store as it may arrive from disk: a current envelope or JSON the loader must leave untouched. */
+type ConversationSeed = CharacterStore | { readonly version: number; readonly conversations: string }
+
 /** Starts the real main entry against `standUrl` and returns the registered Ipc plus what it logged, emitted and stored. */
-const start = async (standUrl: string, options: { pack?: { id: string; version: string } } = {}) => {
+const start = async (
+  standUrl: string,
+  options: {
+    readonly pack?: { readonly id: string; readonly version: string }
+    readonly config?: CharacterProviderConfig
+    readonly seed?: ConversationSeed
+    readonly failWrites?: boolean
+  } = {},
+) => {
   const registered = Promise.withResolvers<IpcImpl<typeof Kurisu.spec>>()
   const events: Event[] = []
   const logs: LogEntry[] = []
@@ -150,16 +172,17 @@ const start = async (standUrl: string, options: { pack?: { id: string; version: 
 
   let mode: "chat" | "agent" = "chat"
 
-  let characterConfig: CharacterProviderConfig = {
-    providerID: "",
-    modelID: "",
-    pack: options.pack ?? { id: "kurisu", version: "0.1.0" },
-    revision: 0,
-  }
+  let characterConfig: CharacterProviderConfig =
+    options.config ??
+    ({
+      providerID: "",
+      modelID: "",
+      pack: options.pack ?? { id: "kurisu", version: "0.1.0" },
+      revision: 0,
+    } satisfies CharacterProviderConfig)
 
-  let conversations: Mutable<CharacterConversationState> = { conversations: [] }
-  let capabilities: CharacterCapabilities = defaultCapabilities
-  const references: Seed = null
+  let conversations: ConversationSeed | null = options.seed ?? null
+  const references = null
 
   await setup({
     id: "kurisu",
@@ -201,21 +224,12 @@ const start = async (standUrl: string, options: { pack?: { id: string; version: 
           return conversations
         },
         ready: () => true,
-        update: (mutate) => {
-          mutate(conversations)
-        },
-        set: unused,
-      },
-      characterCapabilities: {
-        get value() {
-          return capabilities
-        },
-        ready: () => true,
         update: unused,
-        set: (value) => {
-          capabilities = value
+        set: (value: CharacterStore) => {
+          if (options.failWrites) throw new Error("disk full")
+          conversations = value
         },
-      },
+      } satisfies Persisted<unknown, unknown>,
     },
     scope,
     storage: { store: unused, remove: unused },
@@ -255,14 +269,20 @@ const start = async (standUrl: string, options: { pack?: { id: string; version: 
     events,
     logs,
     scope,
-    capabilities: () => capabilities,
-    closeConfiguration: () => characterConfig,
+    configuration: () => characterConfig,
+    conversations: () => conversations,
   }
+}
+
+/** The conversation envelope this harness captured; the store tests cover its shape and migration. */
+const storedConversations = (host: Awaited<ReturnType<typeof start>>): CharacterStore => {
+  // SAFETY: the harness records exactly what main wrote through the real store, which validates every save.
+  return host.conversations() as CharacterStore
 }
 
 const caller = (signal: AbortSignal = new AbortController().signal) => ({ window: 1, signal })
 
-const chatKey = Schema.decodeSync(SubmissionKey)("chat-1")
+const key = (value: string) => Schema.decodeSync(SubmissionKey)(value)
 
 const until = async (condition: () => boolean, ms = 2_000) => {
   const deadline = Date.now() + ms
@@ -273,7 +293,7 @@ const until = async (condition: () => boolean, ms = 2_000) => {
   }
 }
 
-const generationEvents = (events: ReadonlyArray<Event>): ReadonlyArray<GenerationEvent> =>
+const generationEvents = (events: ReadonlyArray<Event>) =>
   events.flatMap((event) => {
     if (event.name !== "characterGenerationChanged") return []
     const decoded = Schema.decodeUnknownOption(GenerationStatusEvent)(event.payload)
@@ -281,267 +301,506 @@ const generationEvents = (events: ReadonlyArray<Event>): ReadonlyArray<Generatio
     return Option.isSome(decoded) ? [decoded.value] : []
   })
 
-describe("character generation boundary", () => {
-  test("generates a response for the configured model and reports measured capabilities", async () => {
-    const stand = standFor(() => generated("hello"))
-    const host = await start(stand.url)
+const dialogueEvents = (events: ReadonlyArray<Event>) =>
+  events.flatMap((event) => {
+    if (event.name !== "characterDialogue") return []
+    const decoded = Schema.decodeUnknownOption(DialogueEvent)(event.payload)
 
-    // The provider hooks the entry's `emit` through the Ipc provider, which the narrow host does not wire; drive the
-    // methods directly and read the returned replies instead.
-    const configured = await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-    expect(configured).toEqual({
-      providerID: "luna",
-      modelID: "luna-chat",
-      pack: { id: "kurisu", version: "0.1.0" },
-      revision: 1,
+    return Option.isSome(decoded) ? [decoded.value] : []
+  })
+
+const settleEvent = (events: ReadonlyArray<Event>, status: CharacterGenerationStatus) =>
+  generationEvents(events).find((event) => event.status === status)
+
+const reservation = (reply: SubmitCharacterChatReply) => {
+  if (reply.result !== "accepted" && reply.result !== "joined") throw new Error("expected a reservation")
+
+  return reply
+}
+
+const message = (text: string, requestId = "ccr_seed"): CharacterMessage => ({
+  id: `ccm_${crypto.randomUUID()}`,
+  role: "user",
+  createdAt: Date.now(),
+  status: "complete",
+  text,
+  requestId,
+})
+
+const pendingExchange = (requestId: string, requestKey: string, text: string, config: CharacterProviderConfig) => ({
+  user: {
+    id: `ccm_${crypto.randomUUID()}`,
+    role: "user" as const,
+    createdAt: Date.now(),
+    status: "complete" as const,
+    text,
+    requestId,
+    requestKey: key(requestKey),
+    config,
+  },
+  character: {
+    id: `ccm_${crypto.randomUUID()}`,
+    role: "character" as const,
+    createdAt: Date.now(),
+    status: "pending" as const,
+    requestId,
+  },
+})
+
+describe("character chat boundary", () => {
+  test("reserves once, validates JSON, persists stable segment ids and reports derived capabilities", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" }, {}, { neutral: "expressions/neutral.png", smile: "expressions/smile.png" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() =>
+      dialogue([
+        { text: " hello ", expression: "smile" },
+        { text: "again", expression: "unknown" },
+      ]),
+    )
+
+    const host = await start(stand.url)
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    const reply = await host.methods.submitCharacterChat({ requestKey: key("chat-1"), text: "hi" }, caller())
+
+    expect(reply).toMatchObject({
+      result: "accepted",
+      revision: 2,
     })
 
-    const reply = await host.methods.generateCharacter({ conversation: "c1", text: "hi" }, caller())
+    if (reply.result !== "accepted") throw new Error("expected an accepted reservation")
+    const conversation = reply.conversation
 
-    expect(reply).toMatchObject({ result: "ready", text: "hello", revision: 1 })
-    expect(stand.requests).toEqual([{ prompt: "hi", model: { providerID: "luna", id: "luna-chat" } }])
-    expect(host.logs).toEqual([])
-    expect(host.capabilities()).toEqual({
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    const requestId = generationEvents(host.events)[0]?.requestId
+    const event = dialogueEvents(host.events)[0]
+
+    expect(event).toMatchObject({
+      requestId,
+      conversation,
+      revision: 2,
+      pack: { id: "alpha", version: "1.0.0" },
+      dialogue: {
+        segments: [
+          { id: `${requestId}_1`, text: "hello", expression: "smile" },
+          { id: `${requestId}_2`, text: "again", expression: "neutral" },
+        ],
+      },
+    })
+
+    const stored = storedConversations(host)
+
+    expect(stored.version).toBe(2)
+    expect(stored.conversations[0]?.messages).toMatchObject([
+      { role: "user", text: "hi", requestKey: "chat-1", requestId },
+      {
+        role: "character",
+        status: "complete",
+        requestId,
+        segments: [
+          { id: `${requestId}_1`, text: "hello", expression: "smile" },
+          { id: `${requestId}_2`, text: "again", expression: "neutral" },
+        ],
+      },
+    ])
+
+    const page = await host.methods.getCharacterConversation({ conversation }, caller())
+
+    expect(page).toMatchObject({ result: "available", page: { messages: stored.conversations[0]?.messages } })
+    expect(await host.methods.getCharacterCapabilities(undefined, caller())).toEqual({
       structuredOutput: "unavailable",
       usageAccounting: "unavailable",
       outputTokenLimit: "unavailable",
       cancellation: "verified",
       toolsExposed: "verified",
     })
+
+    const prompt = stand.requests[0]?.prompt ?? ""
+    expect(prompt).toContain("## Response format")
+    expect(prompt).toContain('"message":"hi"')
+    expect(prompt).toContain("Allowed expressions: neutral, smile")
+    expect(prompt).not.toContain("User: hi")
   })
 
-  test("cancelling an in-flight generation settles it as cancelled", async () => {
-    const stand = standFor(async () => {
-      await Bun.sleep(200)
+  test("simultaneous identical retries, including an omitted conversation, join one operation", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
 
-      return generated("late")
-    })
-
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    const pending = host.methods.generateCharacter({ conversation: "c1", text: "hi" }, caller())
-    await until(() => stand.requests.length === 1)
-
-    const requestId = generationEvents(host.events)[0]?.requestId
-
-    if (!requestId) throw new Error("expected a generating event")
-
-    await host.methods.cancelCharacterGeneration({ requestId }, caller())
-
-    expect(await pending).toMatchObject({ result: "failed", reason: "cancelled" })
-    expect(host.logs[0]).toMatchObject({ message: "kurisu character generation failed", data: { kind: "cancelled" } })
-  })
-
-  test("a configuration change discards a late response instead of publishing it", async () => {
     const stand = standFor(async () => {
       await Bun.sleep(100)
 
-      return generated("late")
+      return dialogue([{ text: "once", expression: "neutral" }])
     })
 
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
 
-    const pending = host.methods.generateCharacter({ conversation: "c1", text: "hi" }, caller())
-    await until(() => stand.requests.length === 1)
+    const [first, second] = await Promise.all([
+      host.methods.submitCharacterChat({ requestKey: key("same"), text: "hi" }, caller()),
+      host.methods.submitCharacterChat({ requestKey: key("same"), text: "hi", conversation: undefined }, caller()),
+    ])
+
+    expect([first.result, second.result].sort()).toEqual(["accepted", "joined"])
+    expect(reservation(first).requestId).toBe(reservation(second).requestId)
+
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    const stored = storedConversations(host)
+
+    expect(stand.requests).toHaveLength(1)
+    expect(stored.conversations).toHaveLength(1)
+    expect(stored.conversations[0]?.messages.filter((item) => item.role === "user")).toHaveLength(1)
+  })
+
+  test("a completed retry returns the original outcome while changed identity is a conflict", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue([{ text: "done", expression: "neutral" }]))
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    const first = await host.methods.submitCharacterChat({ requestKey: key("retry"), text: "hi" }, caller())
+    const conversation = reservation(first).conversation
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    expect(await host.methods.submitCharacterChat({ requestKey: key("retry"), text: "hi" }, caller())).toMatchObject({
+      result: "settled",
+      conversation,
+      status: "complete",
+    })
+    expect(
+      await host.methods.submitCharacterChat(
+        { requestKey: key("retry"), text: "changed", conversation },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "request-conflict" })
+
+    const created = await host.methods.createCharacterConversation({ title: "Other" }, caller())
+
+    if (created.result !== "created") throw new Error("expected a created conversation")
+
+    expect(
+      await host.methods.submitCharacterChat(
+        { requestKey: key("retry"), text: "hi", conversation: created.conversation },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "request-conflict" })
 
     await host.methods.setCharacterConfig({ providerID: "mika", modelID: "mika-chat" }, caller())
 
-    expect(await pending).toMatchObject({ result: "failed", reason: "cancelled" })
-    expect(host.closeConfiguration().revision).toBe(2)
+    expect(await host.methods.submitCharacterChat({ requestKey: key("retry"), text: "hi" }, caller())).toEqual({
+      result: "rejected",
+      reason: "request-conflict",
+    })
+    expect(stand.requests).toHaveLength(1)
   })
 
-  test("closing the instance scope aborts in-flight generation", async () => {
+  test("an invalid response gets one repair, and a second failure is never published", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const repaired = standFor((_body, call) =>
+      call === 1 ? generated("not json") : dialogue([{ text: "fixed", expression: "neutral" }]),
+    )
+
+    const host = await start(repaired.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    await host.methods.submitCharacterChat({ requestKey: key("repair"), text: "hi" }, caller())
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    expect(repaired.requests).toHaveLength(2)
+    expect(repaired.requests[1]?.prompt).toContain("The previous response did not satisfy")
+
+    const failed = standFor(() => generated("still not json"))
+    const second = await start(failed.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    await second.methods.submitCharacterChat({ requestKey: key("repair"), text: "hi" }, caller())
+    await until(() => settleEvent(second.events, "failed") !== undefined)
+
+    expect(failed.requests).toHaveLength(2)
+    expect(settleEvent(second.events, "failed")?.reason).toBe("invalid-output")
+    expect(dialogueEvents(second.events)).toEqual([])
+    expect(storedConversations(second).conversations[0]?.messages.at(-1)).toMatchObject({
+      role: "character",
+      status: "failed",
+      reason: "invalid-output",
+    })
+  })
+
+  test("a repair prompt does not echo the malformed response", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const canary = "CANARY_MALFORMED_7f3a"
+    const stand = standFor((_body, call) => (call === 1 ? generated(canary) : dialogue()))
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    await host.methods.submitCharacterChat({ requestKey: key("canary"), text: "hi" }, caller())
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    expect(stand.requests[1]?.prompt).not.toContain(canary)
+  })
+
+  test("cancellation settles cancelled, aborts the request and a retry never sends again", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(async () => {
+      await Bun.sleep(500)
+
+      return dialogue([{ text: "late", expression: "neutral" }])
+    })
+
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    const cancelReply = await host.methods.submitCharacterChat({ requestKey: key("cancel"), text: "hi" }, caller())
+    await until(() => stand.requests.length === 1)
+
+    const requestId = reservation(cancelReply).requestId
+    await host.methods.cancelCharacterGeneration({ requestId }, caller())
+    await until(() => settleEvent(host.events, "cancelled") !== undefined)
+
+    expect(await host.methods.submitCharacterChat({ requestKey: key("cancel"), text: "hi" }, caller())).toMatchObject({
+      result: "settled",
+      status: "cancelled",
+    })
+
+    expect(stand.requests).toHaveLength(1)
+    expect(dialogueEvents(host.events)).toEqual([])
+    expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({
+      status: "cancelled",
+      reason: "cancelled",
+    })
+  })
+
+  test("a configuration change discards a late reply without publishing it", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
     const stand = standFor(async () => {
       await Bun.sleep(200)
 
-      return generated("late")
+      return dialogue([{ text: "late", expression: "neutral" }])
     })
 
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
 
-    const pending = host.methods.generateCharacter({ conversation: "c1", text: "hi" }, caller())
+    await host.methods.submitCharacterChat({ requestKey: key("stale"), text: "hi" }, caller())
+    await until(() => stand.requests.length === 1)
+    await host.methods.setCharacterConfig({ providerID: "mika", modelID: "mika-chat" }, caller())
+    await until(() => settleEvent(host.events, "cancelled") !== undefined)
+
+    expect(host.configuration().revision).toBe(1)
+    expect(dialogueEvents(host.events)).toEqual([])
+    expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({
+      status: "cancelled",
+    })
+  })
+
+  test("a pending request from a previous process becomes interrupted and is never re-sent", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const config = configuration({ id: "alpha", version: "1.0.0" })
+    const exchange = pendingExchange("ccr_seed", "seed", "hello", config)
+
+    const seed: CharacterStore = {
+      version: 2,
+      activeConversationId: "ccv_seed",
+      conversations: [{ id: "ccv_seed", messages: [exchange.user, exchange.character], updatedAt: 1 }],
+    }
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url, { config, seed })
+
+    expect(await host.methods.getCharacterConversation({ conversation: "ccv_seed" }, caller())).toMatchObject({
+      result: "available",
+      page: { messages: [{}, { status: "interrupted", reason: "interrupted" }] },
+    })
+
+    expect(await host.methods.submitCharacterChat({ requestKey: key("seed"), text: "hello" }, caller())).toMatchObject({
+      result: "settled",
+      status: "interrupted",
+    })
+    expect(stand.requests).toEqual([])
+  })
+
+  test("an omitted conversation creates one, an explicit unknown one is rejected, and one conversation is busy", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(async () => {
+      await Bun.sleep(200)
+
+      return dialogue()
+    })
+
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    expect(
+      await host.methods.submitCharacterChat(
+        { requestKey: key("missing"), text: "hi", conversation: "ccv_missing" },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "unknown-conversation" })
+
+    const first = await host.methods.submitCharacterChat({ requestKey: key("one"), text: "hi" }, caller())
+    const conversation = reservation(first).conversation
     await until(() => stand.requests.length === 1)
 
-    await host.scope.close()
-
-    expect(await pending).toMatchObject({ result: "failed", reason: "cancelled" })
+    expect(await host.methods.submitCharacterChat({ requestKey: key("two"), text: "again", conversation }, caller())).toEqual({
+      result: "rejected",
+      reason: "busy",
+    })
+    expect(stand.requests).toHaveLength(1)
   })
 
-  test("two concurrent requests share one runtime and both settle", async () => {
-    const stand = standFor(() => generated("pong"))
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+  test("a window leaving never cancels the main-owned request", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
 
-    const [first, second] = await Promise.all([
-      host.methods.generateCharacter({ conversation: "c1", text: "one" }, caller()),
-      host.methods.generateCharacter({ conversation: "c1", text: "two" }, caller()),
-    ])
+    const stand = standFor(async () => {
+      await Bun.sleep(50)
 
-    expect(first).toMatchObject({ result: "ready", text: "pong" })
-    expect(second).toMatchObject({ result: "ready", text: "pong" })
-    expect(stand.requests).toHaveLength(2)
-  })
-
-  test("a failed generation leaves execution reads working", async () => {
-    const stand = standFor(() => unavailable("provider is overloaded"))
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    expect(await host.methods.generateCharacter({ conversation: "c1", text: "hi" }, caller())).toMatchObject({
-      result: "failed",
-      reason: "provider-error",
+      return dialogue()
     })
 
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+    const gone = new AbortController()
+    gone.abort()
+
+    await host.methods.submitCharacterChat({ requestKey: key("window"), text: "hi" }, caller(gone.signal))
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    expect(dialogueEvents(host.events)).toHaveLength(1)
+  })
+
+  test("deleting a conversation cancels its request and releases the selection", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(async () => {
+      await Bun.sleep(500)
+
+      return dialogue()
+    })
+
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    const reply = await host.methods.submitCharacterChat({ requestKey: key("delete"), text: "hi" }, caller())
+    const conversation = reservation(reply).conversation
+    await until(() => stand.requests.length === 1)
+
+    expect(await host.methods.deleteCharacterConversation({ conversation }, caller())).toEqual({ result: "deleted" })
+    await until(() => settleEvent(host.events, "cancelled") !== undefined)
+
+    expect(storedConversations(host).conversations).toEqual([])
+    expect(await host.methods.listCharacterConversations(undefined, caller())).toEqual({
+      result: "available",
+      conversations: [],
+    })
+  })
+
+  test("capacity is reserved before the provider call", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+
+    const full: CharacterStore = {
+      version: 2,
+      conversations: Array.from({ length: 64 }, (_, index) => ({
+        id: `ccv_${index}`,
+        messages: [],
+        updatedAt: 1,
+      })),
+    }
+
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }), seed: full })
+
+    expect(await host.methods.submitCharacterChat({ requestKey: key("full"), text: "hi" }, caller())).toEqual({
+      result: "rejected",
+      reason: "history-full",
+    })
+    expect(stand.requests).toEqual([])
+
+    const nearly: CharacterStore = {
+      version: 2,
+      conversations: [
+        {
+          id: "ccv_1",
+          updatedAt: 1,
+          messages: Array.from({ length: 255 }, (_, index) => message(`m${index}`)),
+        },
+      ],
+    }
+
+    const crowded = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }), seed: nearly })
+
+    expect(
+      await crowded.methods.submitCharacterChat(
+        { requestKey: key("full"), text: "hi", conversation: "ccv_1" },
+        caller(),
+      ),
+    ).toEqual({
+      result: "rejected",
+      reason: "history-full",
+    })
+  })
+
+  test("a storage write failure is explicit and never reaches the provider", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }), failWrites: true })
+
+    expect(await host.methods.submitCharacterChat({ requestKey: key("write"), text: "hi" }, caller())).toEqual({
+      result: "rejected",
+      reason: "storage-failure",
+    })
+    expect(stand.requests).toEqual([])
+  })
+
+  test("an unreadable store is explicit, preserved, and does not disable execution", async () => {
+    const unreadable = { version: 99, conversations: "keep me" }
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url, { seed: unreadable, config: configuration() })
+
+    expect(await host.methods.listCharacterConversations(undefined, caller())).toEqual({
+      result: "rejected",
+      reason: "store-unreadable",
+    })
+    expect(await host.methods.submitCharacterChat({ requestKey: key("unreadable"), text: "hi" }, caller())).toEqual({
+      result: "rejected",
+      reason: "store-unreadable",
+    })
     expect(await host.methods.listRuns({}, caller())).toMatchObject({ result: "available", runs: [] })
-    expect(await host.methods.getExecution({ run: RunId.make("krn_missing") }, caller())).toMatchObject({
-      result: "failed",
-    })
-  })
-
-  test("logs and replies never carry the prompt or a provider credential", async () => {
-    const prompt = "CANARY_PROMPT_7f3a"
-    const credential = "CANARY_CREDENTIAL_91bd"
-    const stand = standFor(() => unavailable(`Generation credentials are unavailable (${credential}) echo ${prompt}`))
-    const host = await start(stand.url)
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    const reply = await host.methods.generateCharacter({ conversation: "c1", text: prompt }, caller())
-
-    expect(reply).toMatchObject({ result: "failed", reason: "authentication-failed" })
-    expect(JSON.stringify(reply)).not.toContain(prompt)
-    expect(JSON.stringify(reply)).not.toContain(credential)
-    expect(JSON.stringify(host.logs)).not.toContain(prompt)
-    expect(JSON.stringify(host.logs)).not.toContain(credential)
-    expect(JSON.stringify(host.events)).not.toContain(prompt)
-    expect(JSON.stringify(host.events)).not.toContain(credential)
-  })
-})
-
-describe("character packs", () => {
-  test("selecting a pack validates it, persists it and feeds its prompts to chat", async () => {
-    const packs = packRoot()
-    writePack(join(packs, "alpha"), { id: "alpha" })
-    process.env.KURISU_CHARACTERS_DIR = packs
-
-    const stand = standFor(() => generated("ok"))
-    const host = await start(stand.url)
-
-    const selected = await host.methods.selectCharacterPack({ id: "alpha" }, caller())
-
-    expect(selected).toMatchObject({
-      result: "selected",
-      config: { pack: { id: "alpha", version: "1.0.0" }, revision: 1 },
-    })
-
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    const listed = await host.methods.listCharacterPacks(undefined, caller())
-
-    expect(listed.selected).toEqual({ id: "alpha", version: "1.0.0" })
-    expect(listed.packs).toEqual([{ id: "alpha", name: "alpha", version: "1.0.0", available: true }])
-
-    const reply = await host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())
-
-    expect(reply).toMatchObject({ result: "accepted" })
-    expect(stand.requests[0]?.prompt).toBe("CORE_alpha\n\nCHAT_alpha\n\nConversation:\n\nUser: hi\nCharacter:")
-  })
-
-  test("an unknown pack is rejected without touching the selection", async () => {
-    process.env.KURISU_CHARACTERS_DIR = packRoot()
-
-    const stand = standFor(() => generated("ok"))
-    const host = await start(stand.url)
-
-    expect(await host.methods.selectCharacterPack({ id: "absent" }, caller())).toEqual({
-      result: "rejected",
-      reason: "pack-not-found",
-    })
-    expect(host.closeConfiguration()).toEqual({
-      providerID: "",
-      modelID: "",
-      pack: { id: "kurisu", version: "0.1.0" },
-      revision: 0,
-    })
-  })
-
-  test("an invalid pack is listed as unavailable and cannot be selected", async () => {
-    const packs = packRoot()
-    writePack(join(packs, "broken"), { id: "broken" }, { chat: "" })
-    process.env.KURISU_CHARACTERS_DIR = packs
-
-    const stand = standFor(() => generated("ok"))
-    const host = await start(stand.url)
-
-    expect(await host.methods.selectCharacterPack({ id: "broken" }, caller())).toEqual({
-      result: "rejected",
-      reason: "pack-invalid",
-    })
-    expect(host.closeConfiguration().pack).toEqual({ id: "kurisu", version: "0.1.0" })
-    expect(host.logs[0]).toMatchObject({ message: "kurisu character pack rejected", data: { kind: "invalid" } })
-
-    const listed = await host.methods.listCharacterPacks(undefined, caller())
-
-    expect(listed.packs).toEqual([{ id: "broken", name: "broken", version: "1.0.0", available: false }])
-  })
-
-  test("an id shared by several versions needs an explicit version", async () => {
-    const packs = packRoot()
-    writePack(join(packs, "dual-1"), { id: "dual", version: "1.0.0" })
-    writePack(join(packs, "dual-2"), { id: "dual", version: "2.0.0" })
-    process.env.KURISU_CHARACTERS_DIR = packs
-
-    const stand = standFor(() => generated("ok"))
-    const host = await start(stand.url)
-
-    expect(await host.methods.selectCharacterPack({ id: "dual" }, caller())).toEqual({
-      result: "rejected",
-      reason: "pack-ambiguous",
-    })
-
-    expect(await host.methods.selectCharacterPack({ id: "dual", version: "2.0.0" }, caller())).toMatchObject({
-      result: "selected",
-      config: { pack: { id: "dual", version: "2.0.0" } },
-    })
-  })
-
-  test("changing the pack aborts an in-flight reply from the old persona", async () => {
-    const packs = packRoot()
-    writePack(join(packs, "alpha"), { id: "alpha" })
-    writePack(join(packs, "beta"), { id: "beta" })
-    process.env.KURISU_CHARACTERS_DIR = packs
-
-    const stand = standFor(async () => {
-      await Bun.sleep(200)
-
-      return generated("late")
-    })
-
-    const host = await start(stand.url)
-
-    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    const pending = host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())
-    await until(() => stand.requests.length === 1)
-
-    expect(await host.methods.selectCharacterPack({ id: "beta" }, caller())).toMatchObject({ result: "selected" })
-
-    expect(await pending).toMatchObject({ result: "rejected", reason: "cancelled" })
-    expect(host.closeConfiguration().revision).toBe(3)
+    expect(host.conversations()).toEqual(unreadable)
   })
 
   test("an unavailable configured pack rejects chat before contacting the provider", async () => {
     process.env.KURISU_CHARACTERS_DIR = packRoot()
 
-    const stand = standFor(() => generated("ok"))
-    const host = await start(stand.url, { pack: { id: "missing", version: "9.9.9" } })
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url, { pack: { id: "missing", version: "9.9.9" }, config: configuration({ id: "missing", version: "9.9.9" }) })
 
-    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
-
-    expect(await host.methods.submitCharacterChat({ requestKey: chatKey, text: "hi" }, caller())).toEqual({
+    expect(await host.methods.submitCharacterChat({ requestKey: key("pack"), text: "hi" }, caller())).toEqual({
       result: "rejected",
       reason: "pack-unavailable",
     })
@@ -549,6 +808,88 @@ describe("character packs", () => {
     expect(host.logs[0]).toMatchObject({
       message: "kurisu character pack unavailable",
       data: { id: "missing", version: "9.9.9", kind: "missing" },
+    })
+  })
+
+  test("KURISU_CHARACTERS_DIR is exclusive and the pack list reports truncation", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    const listed = await host.methods.listCharacterPacks(undefined, caller())
+
+    expect(listed.packs.map((pack) => pack.id)).toEqual(["alpha"])
+    expect(listed.packs[0]).toMatchObject({ expressions: ["neutral"], fallbackExpression: "neutral" })
+    expect(listed.truncated).toBe(false)
+    expect(listed.selected).toEqual({ id: "kurisu", version: "0.1.0" })
+  })
+
+  test("pack chat uses the selected pack's prompts and rejects a pack that fails validation", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    writePack(join(packs, "broken"), { id: "broken" }, { chat: "" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+
+    expect(await host.methods.selectCharacterPack({ id: "absent" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-not-found",
+    })
+    expect(await host.methods.selectCharacterPack({ id: "broken" }, caller())).toEqual({
+      result: "rejected",
+      reason: "pack-invalid",
+    })
+    expect(await host.methods.selectCharacterPack({ id: "alpha" }, caller())).toMatchObject({ result: "selected" })
+
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await host.methods.submitCharacterChat({ requestKey: key("alpha"), text: "hi" }, caller())
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    expect(stand.requests[0]?.prompt).toContain("CORE_alpha")
+    expect(stand.requests[0]?.prompt).toContain("CHAT_alpha")
+  })
+
+  test("the provider error text, prompt and credential never reach logs, replies or events", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const prompt = "CANARY_PROMPT_7f3a"
+    const credential = "CANARY_CREDENTIAL_91bd"
+    const stand = standFor(() => unavailable(`Generation credentials are unavailable (${credential}) echo ${prompt}`))
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    const reply = await host.methods.submitCharacterChat({ requestKey: key("canary"), text: prompt }, caller())
+    await until(() => settleEvent(host.events, "failed") !== undefined)
+
+    expect(reply).toMatchObject({ result: "accepted" })
+    expect(settleEvent(host.events, "failed")?.reason).toBe("provider-unavailable")
+    expect(JSON.stringify(reply)).not.toContain(prompt)
+    expect(JSON.stringify(reply)).not.toContain(credential)
+    expect(JSON.stringify(host.logs)).not.toContain(prompt)
+    expect(JSON.stringify(host.logs)).not.toContain(credential)
+    expect(JSON.stringify(host.events)).not.toContain(prompt)
+    expect(JSON.stringify(host.events)).not.toContain(credential)
+  })
+
+  test("a failed generation leaves execution reads working", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => unavailable("provider is overloaded"))
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    await host.methods.submitCharacterChat({ requestKey: key("fail"), text: "hi" }, caller())
+    await until(() => settleEvent(host.events, "failed") !== undefined)
+
+    expect(await host.methods.listRuns({}, caller())).toMatchObject({ result: "available", runs: [] })
+    expect(await host.methods.getExecution({ run: RunId.make("krn_missing") }, caller())).toMatchObject({
+      result: "failed",
     })
   })
 })

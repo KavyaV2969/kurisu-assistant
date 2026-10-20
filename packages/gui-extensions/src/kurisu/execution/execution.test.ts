@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bu
 import { Option, Schema } from "effect"
 import { MessageNotFoundError, SessionNotFoundError, UnauthorizedError } from "@opencode/protocol/errors"
 import { SessionID } from "@opencode/schema/session-id"
-import type { IpcImpl, Mutable, Persisted } from "../../sdk/core"
+import type { IpcImpl, Persisted } from "../../sdk/core"
 import {
   ContinueRunRequest,
   ExecutionLimits,
@@ -15,9 +15,8 @@ import {
   InterruptRequest,
   GetReportRequest,
   TaskId,
-  type CharacterCapabilities,
-  type CharacterConversationState,
   type CharacterProviderConfig,
+  type CharacterStore,
   type ExecutionSnapshot,
   type Observation,
 } from "../contract"
@@ -1525,15 +1524,7 @@ describe("submission", () => {
       revision: 0,
     }
 
-    let characterConversations: Mutable<CharacterConversationState> = { conversations: [] }
-
-    let characterCapabilities: CharacterCapabilities = {
-      structuredOutput: "unknown",
-      usageAccounting: "unknown",
-      outputTokenLimit: "unknown",
-      cancellation: "unknown",
-      toolsExposed: "unknown",
-    }
+    let characterConversations: CharacterStore | null = null
 
     const unused = (): never => {
       throw new Error("unexpected host capability")
@@ -1572,19 +1563,9 @@ describe("submission", () => {
             return characterConversations
           },
           ready: () => true,
-          update: (mutate) => {
-            mutate(characterConversations)
-          },
-          set: unused,
-        },
-        characterCapabilities: {
-          get value() {
-            return characterCapabilities
-          },
-          ready: () => true,
           update: unused,
-          set: (value) => {
-            characterCapabilities = value
+          set: (value: CharacterStore) => {
+            characterConversations = value
           },
         },
       },

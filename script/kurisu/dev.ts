@@ -108,6 +108,9 @@ const env: Record<string, string | undefined> = {
   XDG_STATE_HOME: paths.state,
   OPENCODE_DB: join(paths.data, "opencode", "opencode.db"),
   OPENCODE_CONFIG_DIR: paths.config,
+  // The repository's content, so a source run sees the same packs a packaged build ships. An explicit override, not
+  // an addition: a bundled copy can never make a development id ambiguous.
+  KURISU_CHARACTERS_DIR: join(repo, "characters"),
   OPENCODE_DESKTOP_TEST_ROOT: paths.desktop,
   OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
   OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT: String(cdpPort),

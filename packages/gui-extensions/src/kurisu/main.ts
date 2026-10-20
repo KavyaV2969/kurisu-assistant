@@ -4,35 +4,58 @@ import type { MainSetup } from "../sdk/main"
 import { Kurisu, ServerId } from "./contract"
 import type {
   CharacterConversation,
+  CharacterFailure,
   CharacterGenerationStatus,
   CharacterMessage,
   CharacterPackRef,
+  CharacterProviderConfig,
 } from "./contract"
 import { createExecution } from "./execution/execution"
 import { capabilitiesFor } from "./character/capabilities"
 import { CharacterPackError, discoverCharacterPacks, loadPack } from "./character/pack"
 import type { LoadedPack } from "./character/pack"
-import { assembleCharacterPrompt } from "./character/prompts"
-import { CharacterGenerationError, generateCharacterText } from "./character/provider"
-import type { CharacterGenerationErrorKind } from "./character/provider"
+import { decodeDialogue } from "./character/dialogue"
+import { assembleCharacterPrompt, repairInstruction } from "./character/prompts"
+import { CharacterGenerationError, DEFAULT_TIMEOUT_MS, generateCharacterText } from "./character/provider"
+import {
+  conversationPage,
+  createCharacterStore,
+  findRequest,
+  promptHistory,
+  settleMessage,
+  summarize,
+  withinCharacterBounds,
+} from "./character/store"
+import type { CharacterStore } from "./contract"
 import type definition from "./index"
 
 /** The desktop's canonical local server id, as `ServerRef.id` and `ServerEndpoints.get` use it. */
 const LocalServer = ServerId.make("sidecar")
 
+/** One chat request may take this long, including the single repair attempt. */
+const CHAT_DEADLINE_MS = DEFAULT_TIMEOUT_MS + 15_000
+
+/** Desktop-wide concurrent generations. A single conversation is always limited to one. */
+const CHAT_CONCURRENCY = 2
+
 /**
- * Where packs may live, most explicit first. `KURISU_CHARACTERS_DIR` overrides the bundled roots for development and
- * diagnostics; `cwd` is only a development fallback and has no meaning in a packaged app.
+ * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive override: when set, a bundled copy is never consulted, so
+ * a development root cannot collide with it. Without the override, a packaged app reads `resources/characters` and a
+ * source run falls back to `cwd/characters` (the development launcher sets the override explicitly).
  */
-const packRoots = () =>
-  [
-    process.env.KURISU_CHARACTERS_DIR,
+const packRoots = () => {
+  const override = process.env.KURISU_CHARACTERS_DIR
+
+  if (override) return [path.resolve(override)]
+
+  return [
     process.resourcesPath ? path.join(process.resourcesPath, "characters") : undefined,
     path.join(process.cwd(), "characters"),
   ].flatMap((root) => (root ? [path.resolve(root)] : []))
+}
 
 const matchingPacks = (id: string, version?: string) =>
-  discoverCharacterPacks(packRoots()).filter(
+  discoverCharacterPacks(packRoots()).packs.filter(
     (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
   )
 
@@ -47,14 +70,27 @@ const resolvePack = (reference: CharacterPackRef): LoadedPack => {
   return loadPack(found[0].root)
 }
 
-const buildPrompt = (pack: LoadedPack, history: readonly CharacterMessage[], text: string) =>
-  assembleCharacterPrompt({ prompts: pack.prompts, mode: "chat", history, text })
+const sameConfiguration = (left: CharacterProviderConfig, right: CharacterProviderConfig) =>
+  left.providerID === right.providerID &&
+  left.modelID === right.modelID &&
+  left.pack.id === right.pack.id &&
+  left.pack.version === right.pack.version &&
+  left.revision === right.revision
+
+const newID = (prefix: string) => `${prefix}_${crypto.randomUUID()}`
+
+/** The validator rejected the model body after the one repair attempt; its summary never contains model output. */
+class InvalidDialogue extends Error {
+  constructor() {
+    super("invalid dialogue")
+    this.name = "InvalidDialogue"
+  }
+}
 
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
   const characterConfig = ctx.stores.characterConfig
-  const conversations = ctx.stores.characterConversations
-  const characterCapabilities = ctx.stores.characterCapabilities
+  const conversations = createCharacterStore(ctx.stores.characterConversations, ctx.log)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
 
   const execution = createExecution({
@@ -69,68 +105,213 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
   })
 
-  const activeGenerations = new Map<string, AbortController>()
+  const activeGenerations = new Map<
+    string,
+    { readonly controller: AbortController; readonly conversation: string; readonly revision: number }
+  >()
+
   const conversationInFlight = new Set<string>()
 
-  characterCapabilities.set(capabilitiesFor(characterConfig.value))
+  conversations.migrate()
+  conversations.recover()
 
   // Losing the instance must not leave a fetch running against a dead Ipc. The scope signal already aborts the
   // combined request signal; this also clears the map so nothing settles against an unloaded extension.
   ctx.scope.addFinalizer(() => {
-    for (const controller of activeGenerations.values()) controller.abort()
+    for (const generation of activeGenerations.values()) generation.controller.abort()
     activeGenerations.clear()
   })
 
-  const emitStatus = (requestId: string, status: CharacterGenerationStatus, revision: number, reason?: string) => {
-    provider?.emit("characterGenerationChanged", { requestId, status, revision, reason })
+  const abortAll = () => {
+    for (const generation of activeGenerations.values()) generation.controller.abort()
   }
 
+  const emitStatus = (
+    requestId: string,
+    status: CharacterGenerationStatus,
+    revision: number,
+    reason?: CharacterFailure,
+  ) => provider?.emit("characterGenerationChanged", { requestId, status, revision, reason })
+
   /** Diagnostics only: never the prompt, the credential or a provider message. */
-  const logGeneration = (requestId: string, kind: CharacterGenerationErrorKind, revision: number, started: number) => {
+  const logFailure = (requestId: string, reason: CharacterFailure, revision: number, started: number) => {
     ctx.log.write("error", "kurisu character generation failed", {
       requestId,
-      kind,
+      reason,
       revision,
       durationMs: Math.round(performance.now() - started),
     })
   }
 
-  const getConversation = (id: string) => conversations.value.conversations.find((item) => item.id === id)
+  const reject = (reason: CharacterFailure) => ({ result: "rejected" as const, reason })
 
-  const appendMessage = (conversationId: string, message: CharacterMessage) => {
-    conversations.update((draft) => {
-      // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates that
-      // shape so the message array can be pushed to.
-      const mutable = draft as { conversations: Array<{ id: string; messages: CharacterMessage[]; updatedAt: number }> }
-      const target = mutable.conversations.find((item) => item.id === conversationId)
+  /** Replaces one request's character outcome in the latest durable store. False when it cannot be written. */
+  const settle = (
+    conversationId: string,
+    requestId: string,
+    status: "complete" | "failed" | "cancelled" | "interrupted",
+    reason?: CharacterFailure,
+    segments?: CharacterMessage["segments"],
+  ) => {
+    const state = conversations.load()
 
-      if (!target) return
-      target.messages.push(message)
-      target.updatedAt = Date.now()
-    })
+    if (!state) return false
+
+    const target = state.conversations.find((conversation) => conversation.id === conversationId)
+
+    if (!target) return false
+
+    if (
+      !target.messages.some(
+        (message) => message.role === "character" && message.requestId === requestId && message.status === "pending",
+      )
+    )
+      return false
+
+    const next: CharacterStore = {
+      ...state,
+      conversations: state.conversations.map((conversation) =>
+        conversation.id === conversationId
+          ? settleMessage(conversation, requestId, (message) => ({
+              id: message.id,
+              role: "character",
+              createdAt: message.createdAt,
+              status,
+              requestId: message.requestId,
+              reason,
+              segments,
+            }))
+          : conversation,
+      ),
+    }
+
+    return withinCharacterBounds(next) && conversations.save(next)
   }
 
-  const ensureConversation = (id?: string) => {
-    if (id) {
-      const existing = getConversation(id)
+  const runChat = async (input: {
+    readonly requestId: string
+    readonly conversationId: string
+    readonly config: CharacterProviderConfig
+    readonly pack: LoadedPack
+    readonly history: ReadonlyArray<{ readonly role: "user" | "character"; readonly text: string }>
+    readonly text: string
+    readonly controller: AbortController
+  }) => {
+    const started = performance.now()
+    const deadline = started + CHAT_DEADLINE_MS
+    const signal = AbortSignal.any([ctx.scope.signal, input.controller.signal])
 
-      if (existing) return existing
+    const owns = () =>
+      activeGenerations.get(input.requestId)?.controller === input.controller &&
+      characterConfig.value.revision === input.config.revision &&
+      !signal.aborted
+
+    const remaining = () => Math.max(1, Math.round(deadline - performance.now()))
+
+    const promptInput = {
+      prompts: input.pack.prompts,
+      mode: "chat" as const,
+      history: input.history,
+      text: input.text,
+      expressions: Object.keys(input.pack.manifest.expressions),
+      fallbackExpression: input.pack.manifest.fallbackExpression,
     }
 
-    const created: CharacterConversation = {
-      id: `ccv_${crypto.randomUUID()}`,
-      messages: [],
-      updatedAt: Date.now(),
+    const generate = (prompt: string) =>
+      generateCharacterText({
+        endpoints: ctx.serverEndpoints,
+        server: LocalServer,
+        prompt,
+        model: { providerID: input.config.providerID, modelID: input.config.modelID },
+        signal,
+        timeoutMs: remaining(),
+        requestId: input.requestId,
+      })
+
+    try {
+      let generated = await generate(assembleCharacterPrompt(promptInput))
+
+      let decoded = decodeDialogue({
+        text: generated.text,
+        expressions: promptInput.expressions,
+        fallbackExpression: promptInput.fallbackExpression,
+        requestId: input.requestId,
+      })
+
+      // One repair attempt, inside the same deadline and ownership. The malformed response is never echoed. A request
+      // that already lost its slot or overall deadline must not spend another provider call.
+      if (decoded.result === "invalid" && owns() && performance.now() < deadline) {
+        generated = await generate(
+          assembleCharacterPrompt({ ...promptInput, repair: repairInstruction(decoded.summary) }),
+        )
+        decoded = decodeDialogue({
+          text: generated.text,
+          expressions: promptInput.expressions,
+          fallbackExpression: promptInput.fallbackExpression,
+          requestId: input.requestId,
+        })
+      }
+
+      if (decoded.result === "invalid") throw new InvalidDialogue()
+
+      // A reply that lost its slot or configuration is historical. It is recorded as cancelled, never published.
+      if (!owns()) {
+        const status = ctx.scope.signal.aborted ? "interrupted" : "cancelled"
+        settle(input.conversationId, input.requestId, status, status)
+        emitStatus(input.requestId, status, input.config.revision, status)
+
+        return
+      }
+
+      if (settle(input.conversationId, input.requestId, "complete", undefined, decoded.dialogue.segments)) {
+        provider?.emit("characterDialogue", {
+          requestId: input.requestId,
+          conversation: input.conversationId,
+          revision: input.config.revision,
+          pack: input.config.pack,
+          dialogue: decoded.dialogue,
+        })
+        emitStatus(input.requestId, "ready", input.config.revision)
+
+        return
+      }
+
+      // The result could not be made durable. Publishing it would claim a history the next reload cannot show.
+      logFailure(input.requestId, "storage-failure", input.config.revision, started)
+      emitStatus(input.requestId, "failed", input.config.revision, "storage-failure")
+    } catch (error) {
+      const reason =
+        error instanceof InvalidDialogue ||
+        error instanceof CharacterPackError ||
+        error instanceof CharacterGenerationError
+          ? classify(error)
+          : "provider-error"
+
+      if (!owns()) {
+        const status = ctx.scope.signal.aborted ? "interrupted" : "cancelled"
+        settle(input.conversationId, input.requestId, status, status)
+        emitStatus(input.requestId, status, input.config.revision, status)
+
+        return
+      }
+
+      const status = reason === "cancelled" || reason === "interrupted" ? reason : "failed"
+
+      if (!settle(input.conversationId, input.requestId, status, reason)) {
+        logFailure(input.requestId, "storage-failure", input.config.revision, started)
+        emitStatus(input.requestId, "failed", input.config.revision, "storage-failure")
+
+        return
+      }
+
+      logFailure(input.requestId, reason, input.config.revision, started)
+      emitStatus(input.requestId, status, input.config.revision, reason)
+    } finally {
+      conversationInFlight.delete(input.conversationId)
+
+      if (activeGenerations.get(input.requestId)?.controller === input.controller)
+        activeGenerations.delete(input.requestId)
     }
-
-    conversations.update((draft) => {
-      // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
-      const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
-      mutable.conversations.push(created)
-      mutable.activeConversationId = created.id
-    })
-
-    return created
   }
 
   provider = ctx.provide(Kurisu, {
@@ -150,7 +331,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     setCharacterConfig: (request) => {
       // A configuration change invalidates every in-flight generation: a late reply must never be published under
       // the new model or pack.
-      for (const controller of activeGenerations.values()) controller.abort()
+      abortAll()
 
       const next = {
         providerID: request.providerID,
@@ -160,32 +341,38 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       characterConfig.set(next)
-      characterCapabilities.set(capabilitiesFor(next))
 
       return next
     },
 
-    getCharacterCapabilities: () => characterCapabilities.value,
+    getCharacterCapabilities: () => capabilitiesFor(characterConfig.value),
 
-    listCharacterPacks: () => ({
-      packs: discoverCharacterPacks(packRoots()).map((entry) => {
-        let available = true
+    listCharacterPacks: () => {
+      const inventory = discoverCharacterPacks(packRoots())
 
-        try {
-          loadPack(entry.root)
-        } catch {
-          available = false
-        }
+      return {
+        packs: inventory.packs.map((entry) => {
+          let available = true
 
-        return {
-          id: entry.manifest.id,
-          name: entry.manifest.name,
-          version: entry.manifest.version,
-          available,
-        }
-      }),
-      selected: characterConfig.value.pack,
-    }),
+          try {
+            loadPack(entry.root)
+          } catch {
+            available = false
+          }
+
+          return {
+            id: entry.manifest.id,
+            name: entry.manifest.name,
+            version: entry.manifest.version,
+            available,
+            expressions: Object.keys(entry.manifest.expressions),
+            fallbackExpression: entry.manifest.fallbackExpression,
+          }
+        }),
+        selected: characterConfig.value.pack,
+        truncated: inventory.truncated,
+      }
+    },
 
     selectCharacterPack: (request) => {
       const found = matchingPacks(request.id, request.version)
@@ -207,72 +394,187 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         return { result: "rejected", reason: "pack-invalid" }
       }
 
+      const selected = { id: found[0].manifest.id, version: found[0].manifest.version }
+      const current = characterConfig.value
+
+      // Re-selecting the same pack changes nothing and must not invalidate in-flight output.
+      if (current.pack.id === selected.id && current.pack.version === selected.version)
+        return { result: "selected", config: current }
+
       // A pack change invalidates every in-flight generation: a reply written for the old persona must not be published.
-      for (const controller of activeGenerations.values()) controller.abort()
+      abortAll()
 
       const next = {
-        providerID: characterConfig.value.providerID,
-        modelID: characterConfig.value.modelID,
-        pack: { id: found[0].manifest.id, version: found[0].manifest.version },
-        revision: characterConfig.value.revision + 1,
+        providerID: current.providerID,
+        modelID: current.modelID,
+        pack: selected,
+        revision: current.revision + 1,
       }
 
       characterConfig.set(next)
-      characterCapabilities.set(capabilitiesFor(next))
 
       return { result: "selected", config: next }
     },
 
-    listCharacterConversations: () => conversations.value,
+    listCharacterConversations: () => {
+      const state = conversations.load()
 
-    createCharacterConversation: (request) => {
-      const created = ensureConversation()
+      if (!state) return reject("store-unreadable")
 
-      if (request.title) {
-        conversations.update((draft) => {
-          // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
-          const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
-          const target = mutable.conversations.find((item) => item.id === created.id)
+      const result = { result: "available" as const, conversations: summarize(state) }
 
-          if (target) {
-            // SAFETY: the draft is deep-mutable and `title` is an optional field of the stored conversation.
-            const titled = target as { title?: string }
+      return state.activeConversationId ? { ...result, activeConversationId: state.activeConversationId } : result
+    },
 
-            titled.title = request.title
-          }
-        })
+    getCharacterConversation: (request) => {
+      const state = conversations.load()
+
+      if (!state) return reject("store-unreadable")
+
+      const conversation = state.conversations.find((item) => item.id === request.conversation)
+
+      if (!conversation) return reject("unknown-conversation")
+
+      const page = conversationPage(conversation, request.before, request.limit)
+
+      if (!page) return reject("unknown-message")
+
+      const result = {
+        conversation: conversation.id,
+        messages: page.messages,
+        complete: page.complete,
       }
 
-      return { conversation: created.id }
+      return {
+        result: "available",
+        page: page.next ? { ...result, next: page.next } : result,
+      }
+    },
+
+    createCharacterConversation: (request) => {
+      const state = conversations.load()
+
+      if (!state) return reject("store-unreadable")
+
+      if (state.conversations.length >= 64) return reject("history-full")
+
+      const created: CharacterConversation = {
+        id: newID("ccv"),
+        title: request.title,
+        messages: [],
+        updatedAt: Date.now(),
+      }
+
+      const next: CharacterStore = {
+        ...state,
+        conversations: [...state.conversations, created],
+        activeConversationId: created.id,
+      }
+
+      if (!withinCharacterBounds(next) || !conversations.save(next)) return reject("storage-failure")
+
+      return { result: "created", conversation: created.id }
     },
 
     selectCharacterConversation: (request) => {
-      conversations.update((draft) => {
-        // SAFETY: the store hands a deep-mutable draft of the schema it was declared with; this cast restates it.
-        const mutable = draft as { conversations: CharacterConversation[]; activeConversationId?: string }
-        mutable.activeConversationId = request.conversation
-      })
+      const state = conversations.load()
+
+      if (!state) return reject("store-unreadable")
+
+      if (!state.conversations.some((conversation) => conversation.id === request.conversation))
+        return reject("unknown-conversation")
+
+      if (!conversations.save({ ...state, activeConversationId: request.conversation }))
+        return reject("storage-failure")
+
+      return { result: "selected" }
     },
 
-    submitCharacterChat: async (request, caller) => {
-      const config = characterConfig.value
-      const requestId = request.requestKey
-      const configRevision = config.revision
+    deleteCharacterConversation: (request) => {
+      const state = conversations.load()
 
-      if (config.providerID === "" || config.modelID === "") {
-        emitStatus(requestId, "unavailable", config.revision, "character provider not configured")
+      if (!state) return reject("store-unreadable")
 
-        return { result: "rejected", reason: "character provider not configured" }
+      if (!state.conversations.some((conversation) => conversation.id === request.conversation))
+        return reject("unknown-conversation")
+
+      for (const generation of activeGenerations.values())
+        if (generation.conversation === request.conversation) generation.controller.abort()
+
+      const remaining = state.conversations.filter((conversation) => conversation.id !== request.conversation)
+
+      const next: CharacterStore = {
+        version: 2,
+        conversations: remaining,
+        activeConversationId:
+          state.activeConversationId && state.activeConversationId !== request.conversation
+            ? state.activeConversationId
+            : remaining[0]?.id,
       }
 
-      const existing = conversations.value.conversations.find((item) =>
-        item.messages.some((message) => message.requestId === requestId),
-      )
+      if (!conversations.save(next)) return reject("storage-failure")
+
+      return { result: "deleted" }
+    },
+
+    submitCharacterChat: (request) => {
+      const config = characterConfig.value
+
+      if (config.providerID === "" || config.modelID === "") return reject("not-configured")
+
+      if (request.text.trim().length === 0) return reject("empty-input")
+
+      const state = conversations.load()
+
+      if (!state) return reject("store-unreadable")
+
+      // A key identifies one attempt desktop-wide. Check it before resolving a conversation or the current pack, so a
+      // retry of a settled request returns its original outcome even after the selection became unavailable.
+      const existing = findRequest(state, request.requestKey)
 
       if (existing) {
-        emitStatus(requestId, "ready", config.revision)
+        if (!existing.user.config || !sameConfiguration(existing.user.config, config))
+          return reject("request-conflict")
 
-        return { result: "duplicate", requestId, conversation: existing.id, revision: config.revision }
+        if (request.conversation !== undefined && request.conversation !== existing.conversation.id)
+          return reject("request-conflict")
+
+        if (existing.user.text !== request.text) return reject("request-conflict")
+
+        if (!existing.user.requestId) return reject("request-conflict")
+
+        const requestId = existing.user.requestId
+        const revision = existing.user.config.revision
+
+        if (existing.character?.status === "pending") {
+          if (activeGenerations.has(requestId))
+            return { result: "joined", requestId, conversation: existing.conversation.id, revision }
+
+          // A pending record with no live owner is the residue of an interrupted process. It is never re-sent.
+          if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted"))
+            return reject("storage-failure")
+
+          return {
+            result: "settled",
+            requestId,
+            conversation: existing.conversation.id,
+            revision,
+            status: "interrupted",
+            reason: "interrupted",
+          }
+        }
+
+        if (!existing.character) return reject("request-conflict")
+
+        const settled = {
+          result: "settled" as const,
+          requestId,
+          conversation: existing.conversation.id,
+          revision,
+          status: existing.character.status,
+        }
+
+        return existing.character.reason ? { ...settled, reason: existing.character.reason } : settled
       }
 
       let pack: LoadedPack
@@ -285,193 +587,131 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           version: config.pack.version,
           kind: error instanceof CharacterPackError ? error.kind : "invalid",
         })
-        emitStatus(requestId, "unavailable", config.revision, "pack-unavailable")
 
-        return { result: "rejected", reason: "pack-unavailable" }
+        return reject("pack-unavailable")
       }
 
-      const conversation = ensureConversation(request.conversation)
+      const conversation = request.conversation
+        ? state.conversations.find((item) => item.id === request.conversation)
+        : (state.activeConversationId
+            ? state.conversations.find((item) => item.id === state.activeConversationId)
+            : undefined)
 
-      if (conversationInFlight.has(conversation.id)) {
-        return { result: "rejected", reason: "conversation busy" }
-      }
+      if (request.conversation && !conversation) return reject("unknown-conversation")
 
-      conversationInFlight.add(conversation.id)
-      const controller = new AbortController()
-      activeGenerations.set(requestId, controller)
+      if (conversationInFlight.has(conversation?.id ?? "")) return reject("busy")
 
-      const combinedSignal = caller?.signal
-        ? AbortSignal.any([ctx.scope.signal, caller.signal, controller.signal])
-        : AbortSignal.any([ctx.scope.signal, controller.signal])
+      if (activeGenerations.size >= CHAT_CONCURRENCY) return reject("busy")
+
+      if (!conversation && state.conversations.length >= 64) return reject("history-full")
+
+      const target: CharacterConversation =
+        conversation ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
+
+      const requestId = newID("ccr")
+      const timestamp = Date.now()
 
       const userMessage: CharacterMessage = {
-        id: `ccm_${crypto.randomUUID()}`,
+        id: newID("ccm"),
         role: "user",
-        text: request.text,
-        createdAt: Date.now(),
+        createdAt: timestamp,
         status: "complete",
+        text: request.text,
+        requestId,
+        requestKey: request.requestKey,
+        config,
+      }
+
+      const pending: CharacterMessage = {
+        id: newID("ccm"),
+        role: "character",
+        createdAt: timestamp,
+        status: "pending",
+        requestId,
+      }
+
+      const next: CharacterStore = {
+        version: 2,
+        conversations: (conversation
+          ? state.conversations.map((item) =>
+              item.id === target.id
+                ? { ...item, messages: [...item.messages, userMessage, pending], updatedAt: timestamp }
+                : item,
+            )
+          : [...state.conversations, { ...target, messages: [userMessage, pending], updatedAt: timestamp }]),
+        activeConversationId: target.id,
+      }
+
+      // Reserve count and byte capacity before the provider call; an exchange that cannot be stored is never sent.
+      if (!withinCharacterBounds(next)) return reject("history-full")
+
+      const controller = new AbortController()
+      conversationInFlight.add(target.id)
+      activeGenerations.set(requestId, { controller, conversation: target.id, revision: config.revision })
+
+      if (!conversations.save(next)) {
+        activeGenerations.delete(requestId)
+        conversationInFlight.delete(target.id)
+
+        return reject("storage-failure")
       }
 
       // Capture history before appending this turn: the prompt supplies the new user text itself.
-      const history = (getConversation(conversation.id)?.messages ?? []).slice()
-
-      appendMessage(conversation.id, userMessage)
+      const history = promptHistory(target, requestId)
 
       emitStatus(requestId, "generating", config.revision)
+      void runChat({
+        requestId,
+        conversationId: target.id,
+        config,
+        pack,
+        history,
+        text: request.text,
+        controller,
+      })
 
-      try {
-        const prompt = buildPrompt(pack, history, request.text)
-
-        const generated = await generateCharacterText({
-          endpoints: ctx.serverEndpoints,
-          server: LocalServer,
-          prompt,
-          model: { providerID: config.providerID, modelID: config.modelID },
-          signal: combinedSignal,
-          requestId,
-        })
-
-        // The slot and the configuration are both part of the identity: a reply that lost either is historical.
-        const current =
-          activeGenerations.get(requestId) === controller &&
-          characterConfig.value.revision === configRevision &&
-          !combinedSignal.aborted
-
-        if (!current) {
-          appendMessage(conversation.id, {
-            id: `ccm_${crypto.randomUUID()}`,
-            role: "character",
-            text: "",
-            createdAt: Date.now(),
-            requestId,
-            status: "cancelled",
-          })
-          emitStatus(requestId, "cancelled", config.revision)
-
-          return { result: "rejected", reason: "cancelled" }
-        }
-
-        const characterMessage: CharacterMessage = {
-          id: `ccm_${crypto.randomUUID()}`,
-          role: "character",
-          text: generated.text,
-          expression: "neutral",
-          createdAt: Date.now(),
-          requestId,
-          status: "complete",
-        }
-
-        appendMessage(conversation.id, characterMessage)
-
-        provider?.emit("characterDialogue", {
-          requestId,
-          conversation: conversation.id,
-          revision: config.revision,
-          dialogue: { segments: [{ text: generated.text, expression: "neutral" }] },
-        })
-        emitStatus(requestId, "ready", config.revision)
-
-        return { result: "accepted", requestId, conversation: conversation.id, revision: config.revision }
-      } catch (error) {
-        const kind =
-          error instanceof CharacterPackError
-            ? error.kind === "too-large"
-              ? "oversized-input"
-              : "pack-invalid"
-            : error instanceof CharacterGenerationError
-              ? error.kind
-              : "provider-error"
-
-        appendMessage(conversation.id, {
-          id: `ccm_${crypto.randomUUID()}`,
-          role: "character",
-          text: "",
-          createdAt: Date.now(),
-          requestId,
-          status: kind === "cancelled" ? "cancelled" : "failed",
-        })
-        emitStatus(requestId, kind === "cancelled" ? "cancelled" : "failed", config.revision, kind)
-
-        return { result: "rejected", reason: kind }
-      } finally {
-        conversationInFlight.delete(conversation.id)
-
-        if (activeGenerations.get(requestId) === controller) activeGenerations.delete(requestId)
-      }
-    },
-
-    generateCharacter: async (request, caller) => {
-      const config = characterConfig.value
-      const requestId = crypto.randomUUID()
-      const configRevision = config.revision
-
-      if (config.providerID === "" || config.modelID === "") {
-        emitStatus(requestId, "unavailable", config.revision, "unavailable")
-
-        return { result: "failed", requestId, reason: "unavailable" }
-      }
-
-      const controller = new AbortController()
-      activeGenerations.set(requestId, controller)
-
-      const combinedSignal = caller?.signal
-        ? AbortSignal.any([ctx.scope.signal, caller.signal, controller.signal])
-        : AbortSignal.any([ctx.scope.signal, controller.signal])
-
-      const started = performance.now()
-
-      emitStatus(requestId, "generating", config.revision)
-
-      try {
-        const generated = await generateCharacterText({
-          endpoints: ctx.serverEndpoints,
-          server: LocalServer,
-          prompt: request.text,
-          model: { providerID: config.providerID, modelID: config.modelID },
-          signal: combinedSignal,
-          requestId,
-        })
-
-        // Accept only while this request still owns the slot and the configuration it started under is current.
-        const current =
-          activeGenerations.get(requestId) === controller &&
-          characterConfig.value.revision === configRevision &&
-          !combinedSignal.aborted
-
-        if (!current) {
-          emitStatus(requestId, "cancelled", config.revision)
-
-          return { result: "failed", requestId, reason: "cancelled" }
-        }
-
-        emitStatus(requestId, "ready", config.revision)
-
-        return { result: "ready", requestId, revision: config.revision, text: generated.text }
-      } catch (error) {
-        const kind = error instanceof CharacterGenerationError ? error.kind : "provider-error"
-        logGeneration(requestId, kind, config.revision, started)
-
-        if (kind === "cancelled") {
-          emitStatus(requestId, "cancelled", config.revision, kind)
-
-          return { result: "failed", requestId, reason: kind }
-        }
-
-        emitStatus(requestId, "failed", config.revision, kind)
-
-        return { result: "failed", requestId, reason: kind }
-      } finally {
-        if (activeGenerations.get(requestId) === controller) activeGenerations.delete(requestId)
-      }
+      return { result: "accepted", requestId, conversation: target.id, revision: config.revision }
     },
 
     cancelCharacterGeneration: (request) => {
       // The awaiting handler observes the abort and emits one `cancelled`; deleting the entry here would race it.
-      activeGenerations.get(request.requestId)?.abort()
+      activeGenerations.get(request.requestId)?.controller.abort()
     },
   })
 
   void execution.restore().catch(() => ctx.log.write("error", "kurisu execution restore failed", {}))
+}
+
+type CharacterRuntimeError = InvalidDialogue | CharacterPackError | CharacterGenerationError
+
+/** Maps a transport, pack or validator failure to the stable reason the renderer translates. */
+function classify(error: CharacterRuntimeError): CharacterFailure {
+  if (error instanceof InvalidDialogue) return "invalid-output"
+
+  if (error instanceof CharacterPackError) return error.kind === "too-large" ? "input-too-large" : "pack-unavailable"
+
+  if (error instanceof CharacterGenerationError) {
+    switch (error.kind) {
+      case "cancelled":
+        return "cancelled"
+      case "timeout":
+        return "timeout"
+      case "empty-input":
+        return "empty-input"
+      case "oversized-input":
+        return "input-too-large"
+      case "oversized-output":
+        return "invalid-output"
+      case "endpoint-unavailable":
+      case "authentication-failed":
+      case "unsupported-model":
+        return "provider-unavailable"
+      case "provider-error":
+        return "provider-error"
+    }
+  }
+
+  return "provider-error"
 }
 
 export default setup

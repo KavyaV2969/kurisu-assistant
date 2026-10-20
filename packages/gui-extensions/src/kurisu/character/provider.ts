@@ -13,6 +13,7 @@ export type CharacterGenerationErrorKind =
   | "timeout"
   | "empty-input"
   | "oversized-input"
+  | "oversized-output"
 
 /**
  * One transport failure. The message is the classified kind, never the provider's text: provider messages may echo
@@ -38,6 +39,9 @@ export const MAX_PROMPT_CHARS = 32_768
 
 /** The generate route's default request timeout. */
 export const DEFAULT_TIMEOUT_MS = 30_000
+
+/** Bound on the text the route may return, in UTF-16 code units, before dialogue validation sees it. */
+export const MAX_RESPONSE_CHARS = 65_536
 
 export type CharacterGenerationRequest = {
   readonly endpoints: ServerEndpoints
@@ -92,6 +96,9 @@ export async function generateCharacterText(request: CharacterGenerationRequest)
   const text = Schema.decodeUnknownOption(GeneratedText)(answer.value)
 
   if (Option.isNone(text)) throw new CharacterGenerationError("provider-error", requestId)
+
+  if (text.value.text.length > MAX_RESPONSE_CHARS)
+    throw new CharacterGenerationError("oversized-output", requestId)
 
   return { text: text.value.text, requestId }
 }

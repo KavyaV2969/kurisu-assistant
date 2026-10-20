@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect"
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
-import { isAbsolute, join, relative, resolve } from "node:path"
+import { isAbsolute, relative, resolve } from "node:path"
 
 /**
  * A data-only character pack manifest. Prompt and asset paths are relative to the pack root and are validated to stay
@@ -12,7 +12,7 @@ export const PackManifest = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   expressions: Schema.Record(Schema.String, Schema.String),
-  fallbackExpression: Schema.String,
+  fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   prompts: Schema.Struct({
     core: Schema.String,
     chat: Schema.String,
@@ -37,6 +37,18 @@ export const PACK_PROMPTS_BYTES = 65_536
 
 /** Bound on the manifest itself, in UTF-8 bytes. */
 export const PACK_MANIFEST_BYTES = 65_536
+
+/** Most packs a single discovery result can name; the reply reports `truncated` beyond this. */
+export const PACK_INVENTORY_LIMIT = 64
+
+/** Most directory entries one root contributes before discovery stops examining it. */
+export const PACK_DISCOVERY_ENTRIES = 512
+
+/** One expression id: a bounded, filesystem- and JSON-safe token used by the dialogue contract. */
+const ExpressionId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+/** Bound on one declared asset path before it is resolved. */
+const PACK_ASSET_PATH = 512
 
 /**
  * Why a pack could not be read or used.
@@ -144,7 +156,7 @@ export function readPackManifest(root: string): PackHeader {
     throw new CharacterPackError("missing", "pack root does not exist")
   }
 
-  const raw = decodeUtf8(readBytes(join(resolvedRoot, "manifest.json"), PACK_MANIFEST_BYTES))
+  const raw = decodeUtf8(readBytes(inside(resolvedRoot, "manifest.json"), PACK_MANIFEST_BYTES))
   let json: unknown
 
   try {
@@ -153,13 +165,28 @@ export function readPackManifest(root: string): PackHeader {
     throw invalid("manifest is not valid JSON")
   }
 
-  const manifest = Schema.decodeUnknownOption(PackManifest)(json)
+  const manifest = Schema.decodeUnknownOption(PackManifest, { onExcessProperty: "error" })(json)
 
   if (Option.isNone(manifest)) throw invalid("manifest does not match the pack schema")
 
   const value = manifest.value
+  const expressions = Object.entries(value.expressions)
 
-  if (!(value.fallbackExpression in value.expressions)) throw invalid("fallback expression is not declared")
+  if (expressions.length === 0) throw invalid("manifest declares no expressions")
+
+  if (expressions.length > 64) throw invalid("manifest declares too many expressions")
+
+  for (const [id, path] of expressions) {
+    if (!ExpressionId.test(id)) throw invalid("expression id is not a bounded token")
+
+    if (path.length === 0 || path.length > PACK_ASSET_PATH) throw invalid("expression path is empty or too long")
+
+    lexicalInside(resolvedRoot, path)
+  }
+
+  // Membership must be an own key: `toString` or `constructor` is not a declared expression.
+  if (!Object.hasOwn(value.expressions, value.fallbackExpression))
+    throw invalid("fallback expression is not declared")
 
   for (const name of PromptNames) lexicalInside(resolvedRoot, value.prompts[name])
 
@@ -203,13 +230,22 @@ const readPrompt = (root: string, relativePath: string) => {
   return text.endsWith("\n") ? text.slice(0, -1) : text
 }
 
+/** Valid pack headers found under the effective roots, and whether a discovery or inventory bound cut the list short. */
+export type CharacterPackInventory = {
+  readonly packs: PackHeader[]
+  readonly truncated: boolean
+}
+
 /**
  * Discovers character packs under the given roots (directories containing pack folders with manifest.json). Missing
- * roots and invalid packs are skipped. Results are ordered by id, then version, then root, so listing is deterministic.
+ * roots and invalid packs are skipped. At most `PACK_DISCOVERY_ENTRIES` entries per root and `PACK_INVENTORY_LIMIT`
+ * packs are examined, so a large or hostile directory cannot make listing unbounded. Results are ordered by id, then
+ * version, then root, so listing is deterministic. `truncated` is true when a bound stopped discovery early.
  */
-export function discoverCharacterPacks(roots: readonly string[]): PackHeader[] {
+export function discoverCharacterPacks(roots: readonly string[]): CharacterPackInventory {
   const seen = new Set<string>()
   const found: PackHeader[] = []
+  let truncated = false
 
   for (const root of roots) {
     let entries: string[]
@@ -220,7 +256,11 @@ export function discoverCharacterPacks(roots: readonly string[]): PackHeader[] {
       continue
     }
 
-    for (const entry of entries) {
+    if (entries.length > PACK_DISCOVERY_ENTRIES) truncated = true
+
+    for (const entry of entries.slice(0, PACK_DISCOVERY_ENTRIES)) {
+      if (found.length >= PACK_INVENTORY_LIMIT) return { packs: sorted(found), truncated: true }
+
       const candidate = resolve(root, entry)
 
       try {
@@ -236,10 +276,13 @@ export function discoverCharacterPacks(roots: readonly string[]): PackHeader[] {
     }
   }
 
-  return found.toSorted(
+  return { packs: sorted(found), truncated }
+}
+
+const sorted = (packs: PackHeader[]) =>
+  packs.toSorted(
     (a, b) =>
       a.manifest.id.localeCompare(b.manifest.id) ||
       a.manifest.version.localeCompare(b.manifest.version) ||
       a.root.localeCompare(b.root),
   )
-}

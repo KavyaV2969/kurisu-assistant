@@ -36,6 +36,7 @@ connection from a different client version may replace it.
 | Service | `bun dev` runs the source CLI as a private service (`OPENCODE_DESKTOP_ISOLATED_SERVER`), found through the profile's `service-local.json`, never through the real registration |
 | Remote debugging | `OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT` (default `9333`, `KURISU_CDP_PORT` to change) instead of upstream's `9222` |
 | Provider | `--mock` writes a config with one provider pointing at `script/kurisu/mock-llm.ts` on `127.0.0.1:4010` and a placeholder key; no real credential is read or copied |
+| Character packs | `KURISU_CHARACTERS_DIR` is set to the absolute repository `characters/` directory, so the source app uses the checked-out pack instead of a packaged copy |
 
 Only processes the launcher spawned are stopped, by PID and with their own process tree.
 

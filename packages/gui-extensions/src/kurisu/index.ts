@@ -1,7 +1,6 @@
 import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
-import { CharacterCapabilities, CharacterConversationState, CharacterProviderConfig, Kurisu } from "./contract"
-import { defaultCapabilities } from "./character/capabilities"
+import { CharacterProviderConfig, Kurisu } from "./contract"
 import en from "./i18n/en"
 
 export default Extension.define({
@@ -21,8 +20,9 @@ export default Extension.define({
       pack: { id: "kurisu", version: "0.1.0" },
       revision: 0,
     }),
-    characterConversations: Store.main(CharacterConversationState, { conversations: [], activeConversationId: undefined }),
-    characterCapabilities: Store.main(CharacterCapabilities, defaultCapabilities),
+    // Versioned conversation envelope, decoded and migrated by character/store.ts. Raw JSON preserves unreadable data
+    // instead of letting the store's initial-value fallback silently discard it.
+    characterConversations: Store.main(Schema.Unknown, null),
   },
   i18n: { en },
 })

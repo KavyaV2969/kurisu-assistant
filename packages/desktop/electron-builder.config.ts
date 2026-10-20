@@ -115,6 +115,9 @@ const getBase = (appId: string): Configuration => {
         to: "",
         filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"],
       },
+      // Data-only character packs, read from `resourcesPath/characters` at runtime. Packaging this rule is not proof
+      // that an installed build can read it; that acceptance remains open until exercised from a packaged app.
+      { from: path.join(rootDir, "characters"), to: "characters" },
     ],
     afterPack: async (context) => {
       const arch = Arch[context.arch]

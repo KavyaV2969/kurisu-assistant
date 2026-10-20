@@ -8,10 +8,12 @@ import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "@openco
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Ipc } from "../sdk"
-import { Dialogue } from "./character/dialogue"
+import { CharacterSegment, Dialogue } from "./character/dialogue"
 import { CharacterCapabilities } from "./character/capabilities"
 
 export { CharacterCapabilities } from "./character/capabilities"
+
+export { CharacterSegment, Dialogue } from "./character/dialogue"
 
 // Execution contract shared by the KURISU interface (A), character runtime (B) and OpenCode bridge (C). Semantics,
 // ownership and lifecycle rules are in docs/kurisu/execution-contract.md; native behaviour behind them is in
@@ -57,6 +59,13 @@ const Prefixed = (prefix: string) => Schema.String.check(Schema.isStartingWith(p
 export const Timestamp = NonNegativeInt
 
 // Character configuration (B1/B2) ------------------------------------------------------------------------------------
+/** A stable desktop-wide identity for one submitted action, kept across retries of that action. */
+export const SubmissionKey = Schema.NonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("Kurisu.SubmissionKey"),
+)
+
+export type SubmissionKey = typeof SubmissionKey.Type
+
 export const CharacterPackRef = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -73,15 +82,67 @@ export const CharacterProviderConfig = Schema.Struct({
 
 export type CharacterProviderConfig = typeof CharacterProviderConfig.Type
 
-// Character conversation (B2) ---------------------------------------------------------------------------------------
+// Character conversation (B3) ---------------------------------------------------------------------------------------
+/** The durable lifecycle of one chat request. Only `complete` has validated dialogue. */
+export const CharacterRequestStatus = Schema.Literals([
+  "pending",
+  "complete",
+  "failed",
+  "cancelled",
+  "interrupted",
+])
+
+export type CharacterRequestStatus = typeof CharacterRequestStatus.Type
+
+/**
+ * A stable, typed reason a chat request is refused or does not complete. The renderer translates these; no provider
+ * message, prompt or credential travels in a reason.
+ */
+export const CharacterFailure = Schema.Literals([
+  "not-configured",
+  "pack-unavailable",
+  "provider-unavailable",
+  "provider-error",
+  "timeout",
+  "cancelled",
+  "interrupted",
+  "busy",
+  "request-conflict",
+  "unknown-conversation",
+  "unknown-message",
+  "empty-input",
+  "history-full",
+  "storage-failure",
+  "store-unreadable",
+  "input-too-large",
+  "invalid-output",
+])
+
+export type CharacterFailure = typeof CharacterFailure.Type
+
+/** At most this many conversations and messages per conversation are kept. */
+export const CHARACTER_CONVERSATIONS = 64
+
+/** At most this many messages per conversation are kept. */
+export const CHARACTER_MESSAGES = 256
+
+/**
+ * One stored message. A request is a user message carrying `requestKey`, `requestId` and the configuration snapshot it
+ * was admitted under, followed by one character message with the same `requestId`. Legacy B1 text is retained as
+ * `legacy` history and never replayed as validated dialogue.
+ */
 export const CharacterMessage = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   role: Schema.Literals(["user", "character"]),
-  text: Text(ExecutionLimits.contextText),
-  expression: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
   createdAt: Timestamp,
+  status: CharacterRequestStatus,
+  text: Schema.optional(Text(ExecutionLimits.contextText)),
+  segments: Schema.optional(Schema.Array(CharacterSegment).check(Schema.isMaxLength(8))),
   requestId: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(64))),
-  status: Schema.Literals(["complete", "cancelled", "failed"]),
+  requestKey: Schema.optional(SubmissionKey),
+  config: Schema.optional(CharacterProviderConfig),
+  reason: Schema.optional(CharacterFailure),
+  legacy: Schema.optional(Schema.Boolean),
 })
 
 export type CharacterMessage = typeof CharacterMessage.Type
@@ -89,18 +150,35 @@ export type CharacterMessage = typeof CharacterMessage.Type
 export const CharacterConversation = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   title: Schema.optional(Text(ExecutionLimits.label)),
-  messages: Schema.Array(CharacterMessage).check(Schema.isMaxLength(256)),
+  messages: Schema.Array(CharacterMessage).check(Schema.isMaxLength(CHARACTER_MESSAGES)),
   updatedAt: Timestamp,
 })
 
 export type CharacterConversation = typeof CharacterConversation.Type
 
-export const CharacterConversationState = Schema.Struct({
-  conversations: Schema.Array(CharacterConversation).check(Schema.isMaxLength(64)),
+/**
+ * The versioned durable store. The store itself holds raw JSON so an envelope this build cannot read is preserved
+ * instead of decoding as an empty conversation list. `activeConversationId` may name a missing conversation after a
+ * partial edit; readers treat that as no selection.
+ */
+export const CharacterStore = Schema.Struct({
+  version: Schema.Literal(2),
+  conversations: Schema.Array(CharacterConversation).check(Schema.isMaxLength(CHARACTER_CONVERSATIONS)),
   activeConversationId: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
 })
 
-export type CharacterConversationState = typeof CharacterConversationState.Type
+export type CharacterStore = typeof CharacterStore.Type
+
+/** A bounded conversation summary; message bodies are read through `getCharacterConversation`. */
+export const CharacterConversationSummary = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  title: Schema.optional(Text(ExecutionLimits.label)),
+  updatedAt: Timestamp,
+  messageCount: NonNegativeInt,
+  pending: Schema.Boolean,
+})
+
+export type CharacterConversationSummary = typeof CharacterConversationSummary.Type
 
 /** Bounded text with an explicit completeness flag; `total` is the full length when known. */
 export const Excerpt = Schema.Struct({
@@ -112,13 +190,6 @@ export const Excerpt = Schema.Struct({
 export type Excerpt = typeof Excerpt.Type
 
 // Identities ---------------------------------------------------------------------------------------------------------
-
-/** A's stable identity for one submit action, kept across retries of that action. */
-export const SubmissionKey = Schema.NonEmptyString.check(Schema.isMaxLength(128)).pipe(
-  Schema.brand("Kurisu.SubmissionKey"),
-)
-
-export type SubmissionKey = typeof SubmissionKey.Type
 
 /** A stable desktop-wide identity for one control action, retained across retries. */
 export const OperationKey = Schema.NonEmptyString.check(Schema.isMaxLength(128)).pipe(
@@ -1200,6 +1271,13 @@ export const CharacterPackSummary = Schema.Struct({
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   /** False when the pack is listed but cannot be loaded: its manifest, paths or prompts are invalid. */
   available: Schema.Boolean,
+  /** Expression ids the renderer may receive from this pack; unsupported ids never leave the runtime. */
+  expressions: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(64),
+  ),
+  /** The expression to use when the presentation has no art for a custom id. */
+  fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
 })
 
 export type CharacterPackSummary = typeof CharacterPackSummary.Type
@@ -1208,6 +1286,8 @@ export const ListCharacterPacksReply = Schema.Struct({
   packs: Schema.Array(CharacterPackSummary).check(Schema.isMaxLength(64)),
   /** The pack the character configuration currently selects, whether or not it is available. */
   selected: CharacterPackRef,
+  /** True when discovery stopped before naming every pack under the effective roots. */
+  truncated: Schema.Boolean,
 })
 
 export type ListCharacterPacksReply = typeof ListCharacterPacksReply.Type
@@ -1237,15 +1317,24 @@ export const SelectCharacterPackReply = Schema.Union([
 
 export type SelectCharacterPackReply = typeof SelectCharacterPackReply.Type
 
-// Character chat (B2) -----------------------------------------------------------------------------------------------
+// Character chat (B3) -----------------------------------------------------------------------------------------------
+/** The default page size for a conversation read. */
+export const CHARACTER_PAGE = 16
+
 export const SubmitCharacterChatRequest = Schema.Struct({
   requestKey: SubmissionKey,
+  /** Omitted selects the active conversation, creating one only when none exists. */
   conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
   text: Text(ExecutionLimits.contextText),
 }).check(WithinPayload)
 
 export type SubmitCharacterChatRequest = typeof SubmitCharacterChatRequest.Type
 
+/**
+ * `accepted` means this call reserved and dispatched the request. `joined` means an identical pending request already
+ * owns the key, so nothing was sent again. `settled` returns the original durable outcome of that key; a failed,
+ * cancelled or interrupted outcome is never reported as ready. `rejected` refuses before anything was recorded.
+ */
 export const SubmitCharacterChatReply = Schema.Union([
   Schema.Struct({
     result: Schema.Literal("accepted"),
@@ -1254,14 +1343,22 @@ export const SubmitCharacterChatReply = Schema.Union([
     revision: NonNegativeInt,
   }),
   Schema.Struct({
-    result: Schema.Literal("duplicate"),
+    result: Schema.Literal("joined"),
     requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
     conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
     revision: NonNegativeInt,
   }),
   Schema.Struct({
+    result: Schema.Literal("settled"),
+    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+    conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    revision: NonNegativeInt,
+    status: CharacterRequestStatus,
+    reason: Schema.optional(CharacterFailure),
+  }),
+  Schema.Struct({
     result: Schema.Literal("rejected"),
-    reason: Schema.String.check(Schema.isMaxLength(128)),
+    reason: CharacterFailure,
   }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
@@ -1275,51 +1372,104 @@ export const CreateCharacterConversationRequest = Schema.Struct({
 
 export type CreateCharacterConversationRequest = typeof CreateCharacterConversationRequest.Type
 
+export const CreateCharacterConversationReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("created"), conversation: Schema.String }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type CreateCharacterConversationReply = typeof CreateCharacterConversationReply.Type
+
 export const SelectCharacterConversationRequest = Schema.Struct({
   conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
 }).check(WithinPayload)
 
 export type SelectCharacterConversationRequest = typeof SelectCharacterConversationRequest.Type
 
-// Character generation (B1) ------------------------------------------------------------------------------------------
-export const CharacterGenerationStatus = Schema.Literals(["generating", "ready", "unavailable", "cancelled", "failed"])
+export const SelectCharacterConversationReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("selected") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
 
-export type CharacterGenerationStatus = typeof CharacterGenerationStatus.Type
+export type SelectCharacterConversationReply = typeof SelectCharacterConversationReply.Type
 
-export const GenerateCharacterRequest = Schema.Struct({
-  conversation: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
-  text: Text(ExecutionLimits.contextText),
+export const DeleteCharacterConversationRequest = SelectCharacterConversationRequest
+
+export type DeleteCharacterConversationRequest = typeof DeleteCharacterConversationRequest.Type
+
+export const DeleteCharacterConversationReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("deleted") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type DeleteCharacterConversationReply = typeof DeleteCharacterConversationReply.Type
+
+/**
+ * Reads one bounded page, oldest first. `before` is a message id: the page ends immediately before it. `next` is the
+ * id to pass as `before` for the preceding page; `complete` is false when messages older than the page remain.
+ */
+export const GetCharacterConversationRequest = Schema.Struct({
+  conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  before: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(64))),
+  limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(CHARACTER_MESSAGES))),
 }).check(WithinPayload)
 
-export type GenerateCharacterRequest = typeof GenerateCharacterRequest.Type
+export type GetCharacterConversationRequest = typeof GetCharacterConversationRequest.Type
+
+export const CharacterConversationPage = Schema.Struct({
+  conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  messages: Schema.Array(CharacterMessage).check(Schema.isMaxLength(CHARACTER_MESSAGES)),
+  next: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  complete: Schema.Boolean,
+}).check(WithinPayload)
+
+export type CharacterConversationPage = typeof CharacterConversationPage.Type
+
+export const GetCharacterConversationReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("available"), page: CharacterConversationPage }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type GetCharacterConversationReply = typeof GetCharacterConversationReply.Type
+
+export const ListCharacterConversationsReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    conversations: Schema.Array(CharacterConversationSummary).check(Schema.isMaxLength(CHARACTER_CONVERSATIONS)),
+    activeConversationId: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
+  }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type ListCharacterConversationsReply = typeof ListCharacterConversationsReply.Type
+
+// Character generation (B3) ------------------------------------------------------------------------------------------
+/** `interrupted` is the durable outcome of a request whose process ended before it settled; it is never auto-resumed. */
+export const CharacterGenerationStatus = Schema.Literals([
+  "generating",
+  "ready",
+  "unavailable",
+  "cancelled",
+  "failed",
+  "interrupted",
+])
+
+export type CharacterGenerationStatus = typeof CharacterGenerationStatus.Type
 
 export const CancelCharacterGenerationRequest = Schema.Struct({
   requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
 }).check(WithinPayload)
 
-/** B1 returns plain text, so it uses the context-text bound. Segment and narration limits land in B3. */
-const MAX_CHARACTER_TEXT = ExecutionLimits.contextText
-
 export type CancelCharacterGenerationRequest = typeof CancelCharacterGenerationRequest.Type
-
-export const GenerateCharacterReply = Schema.Union([
-  Schema.Struct({
-    result: Schema.Literal("ready"),
-    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
-    revision: NonNegativeInt,
-    /** B1 returns plain generated text. Validated dialogue segments land in B3. */
-    text: Text(MAX_CHARACTER_TEXT),
-  }),
-  Schema.Struct({
-    result: Schema.Literal("failed"),
-    requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
-    reason: Schema.String.check(Schema.isMaxLength(128)),
-  }),
-])
-  .pipe(Schema.toTaggedUnion("result"))
-  .check(WithinPayload)
-
-export type GenerateCharacterReply = typeof GenerateCharacterReply.Type
 
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
@@ -1355,20 +1505,34 @@ export const Kurisu = Ipc.define({
     },
     /** Reads the current character capability record. */
     getCharacterCapabilities: { output: CharacterCapabilities },
-    /** Lists available character packs with the current selection and whether each one can be loaded. */
+    /** Lists available character packs with the current selection, availability and whether discovery was truncated. */
     listCharacterPacks: { output: ListCharacterPacksReply },
     /** Validates and selects a character pack, then increments the configuration revision. */
     selectCharacterPack: { input: SelectCharacterPackRequest, output: SelectCharacterPackReply },
-    /** Reads all character conversations. */
-    listCharacterConversations: { output: CharacterConversationState },
-    /** Creates a new character conversation. */
-    createCharacterConversation: { input: CreateCharacterConversationRequest, output: Schema.Struct({ conversation: Schema.String }) },
-    /** Selects the active character conversation. */
-    selectCharacterConversation: { input: SelectCharacterConversationRequest },
-    /** Submits a chat message in the selected conversation. */
+    /** Reads bounded conversation summaries and the active selection; never message bodies. */
+    listCharacterConversations: { output: ListCharacterConversationsReply },
+    /** Reads one bounded page of a conversation, oldest first. */
+    getCharacterConversation: {
+      input: GetCharacterConversationRequest,
+      output: GetCharacterConversationReply,
+    },
+    /** Creates and selects a new character conversation, or rejects at the capacity bound. */
+    createCharacterConversation: {
+      input: CreateCharacterConversationRequest,
+      output: CreateCharacterConversationReply,
+    },
+    /** Selects an existing active character conversation. */
+    selectCharacterConversation: {
+      input: SelectCharacterConversationRequest,
+      output: SelectCharacterConversationReply,
+    },
+    /** Deletes a conversation and cancels its pending response; native sessions are untouched. */
+    deleteCharacterConversation: {
+      input: DeleteCharacterConversationRequest,
+      output: DeleteCharacterConversationReply,
+    },
+    /** Reserves and dispatches one chat request. Outcomes arrive by event and in the durable conversation. */
     submitCharacterChat: { input: SubmitCharacterChatRequest, output: SubmitCharacterChatReply },
-    /** Generates one character dialogue response in Conversation Mode. */
-    generateCharacter: { input: GenerateCharacterRequest, output: GenerateCharacterReply },
     /** Cancels an in-flight character generation by request id. */
     cancelCharacterGeneration: { input: CancelCharacterGenerationRequest },
     /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
@@ -1387,18 +1551,19 @@ export const Kurisu = Ipc.define({
     executionChanged: ExecutionSnapshot,
     /** A live observation. Recovered history is never delivered here. */
     observation: Observation,
-    /** Character generation status update. */
+    /** Character generation status update. A failed, cancelled or interrupted request is never reported ready. */
     characterGenerationChanged: Schema.Struct({
       requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
       status: CharacterGenerationStatus,
       revision: NonNegativeInt,
-      reason: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
+      reason: Schema.optional(CharacterFailure),
     }),
-    /** Validated character dialogue for a chat request. */
+    /** Validated character dialogue for a chat request. The same segments and ids are already durable. */
     characterDialogue: Schema.Struct({
       requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
       conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       revision: NonNegativeInt,
+      pack: CharacterPackRef,
       dialogue: Dialogue,
     }),
   },

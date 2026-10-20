@@ -1,8 +1,10 @@
 # Milestone B1 — Prove the generation boundary (plan)
 
-> **Superseded by results.** The B1 boundary is implemented on `dev2`; the measured capability and failure facts live in
-> [provider-capabilities.md](provider-capabilities.md). This file is kept as the original plan of record. Two exit
-> items remain unmeasured and are called out there: upstream-generation cancellation and the real-provider smoke.
+> **Historical plan.** The B1 boundary is implemented on `dev2`; the measured capability and failure facts live in
+> [provider-capabilities.md](provider-capabilities.md). B3 superseded its raw-text product route with
+> `submitCharacterChat` and retired `generateCharacter`; `generateCharacterText` remains private transport. This file is
+> kept as the original plan of record. Two exit items remain unmeasured and are called out in the capability page:
+> upstream-generation cancellation and the real-provider smoke.
 
 ## Goal
 Demonstrate that one explicitly selected character model generates text through a verified, tool-free
@@ -12,7 +14,7 @@ created and no tools are exposed.
 ## Scope (B1 only)
 In scope: provider/model selection, endpoint availability/auth/model errors, bounded input, timeout,
 cancellation, late-response discarding, sanitised diagnostics, capability record, transport smoke test.
-Out of scope: structured dialogue validation (B3), narration (B6), memory (B8), speech (B9).
+Out of scope: structured dialogue validation (B3), live/final narration (B7), memory (B11), speech (B12).
 
 ## Files to touch
 - `packages/gui-extensions/src/kurisu/character/provider.ts` — extend the thin transport.
@@ -45,7 +47,8 @@ Out of scope: structured dialogue validation (B3), narration (B6), memory (B8), 
    - discard late responses after abort (compare request id / revision),
    - log only classified error + request id, never prompt/credentials/raw response.
 
-5. **IPC.** Add methods: `getCharacterConfig`, `setCharacterConfig`, `generateCharacter` (chat mode).
+5. **IPC.** Add methods: `getCharacterConfig`, `setCharacterConfig`, `generateCharacter` (chat mode; B3 later replaced
+   this raw-text method with `submitCharacterChat`).
    Event: `characterGenerationChanged` with status (generating/unavailable/cancelled/failed/ready) +
    request id + revision. No arbitrary system prompts from renderer.
 

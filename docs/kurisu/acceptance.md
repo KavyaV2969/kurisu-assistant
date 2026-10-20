@@ -267,15 +267,16 @@ admission/interrupt precondition and denial/restart limitations documented in co
 
 ## Milestone B1: character generation boundary
 
-Fixture-verified on 19 October 2026 on `dev2`. This is the transport and lifetime boundary only — no product interface,
-no validated dialogue (B3), no real provider smoke yet. Facts and per-row verification are in
-[provider-capabilities.md](provider-capabilities.md).
+Fixture-verified on 19 October 2026 on `dev2`. This is the transport and lifetime boundary only, not a product route.
+B3 now validates and persists the returned text; the raw `generateCharacter` IPC has been retired. Facts and per-row
+verification are in [provider-capabilities.md](provider-capabilities.md).
 
-`generateCharacter` calls `client.generate.text` against the selected provider/model, returns plain generated text
-(B1-only, pending B3 validation), and never exposes tools or a persisted execution session. Each request carries a
-request id and the configuration revision it started under; a reply is published only while the request still owns its
-slot and `revision` is unchanged, so a cancel or a configuration change discards a late response. Config changes and
-instance shutdown abort in-flight work; one runtime serves every caller.
+The private `generateCharacterText` calls `client.generate.text` against the selected provider/model and never exposes
+tools or a persisted execution session. B3's `submitCharacterChat` is the only product chat submission route: it
+reserves durable identity, calls this transport, validates the JSON body and persists the settled result before
+publishing it. Each request carries a request id and the configuration revision it started under; a reply is published
+only while the request still owns its slot and `revision` is unchanged, so a cancel or a configuration change discards
+a late response. Config changes and instance shutdown abort in-flight work; one runtime serves every caller.
 
 | Scenario | Result | Evidence |
 |---|---|---|
@@ -289,31 +290,87 @@ instance shutdown abort in-flight work; one runtime serves every caller.
 | Capability record | Protocol-derived (structured output, usage, token limit = `unavailable`; tools = none) | [provider-capabilities.md](provider-capabilities.md) |
 
 **Not verified:** upstream-generation cancellation (needs the isolated service plus a slow fake provider) and the
-real-provider smoke (one bounded request, one abort, one bad model) — both require `bun run kurisu:dev` and stay out of
-the repository. A's interface and B3 dialogue validation remain outside B1.
+real-provider smoke (one bounded JSON request, one abort, one bad model) — both require `bun run kurisu:dev` and stay
+out of the repository. A's interface remains outside B1; B3 owns validation and durable chat.
+
+## Milestone B3: validated, durable character dialogue
+
+Fixture-verified on 20 October 2026 in the `dev2` working tree based on `cce444aaa5`, with the B5 corrections in the
+same change. The character boundary now owns admission, validation, storage and publication; execution remains a
+separate owner. The contract and prompt details are in [character-packs.md](character-packs.md); transport facts are in
+[provider-capabilities.md](provider-capabilities.md).
+
+A chat submission reserves one durable request key before dispatch. The model body is strict JSON (`segments` only,
+1–8 entries, bounded text and expression ids, no extra fields), while the runtime result carries the request,
+conversation, configuration revision, pack ref and stable segment ids. Unsupported expressions become the pack's own
+fallback. A structural failure gets one repair attempt with a bounded summary and the same identity and deadline; the
+malformed text is never echoed. A validated reply is persisted before the dialogue event is published. Failed,
+cancelled and interrupted outcomes are never reported ready.
+
+| Scenario | Result | Evidence |
+|---|---|---|
+| Two-segment JSON, no-neutral pack fallback and stable ids | Verified: event and reloaded history carry the same ids and pack expressions | `character/character.test.ts`, `character/dialogue.test.ts` |
+| Extra fields, empty/whitespace/oversized text, empty expression, malformed JSON, trailing bytes | Verified: explicit `invalid-output`; nothing published or stored as current dialogue | `character/dialogue.test.ts` |
+| Unsupported expression / pack without neutral | Verified: declared fallback is used without another provider request | `character/dialogue.test.ts`, `character/character.test.ts` |
+| One malformed then valid answer | Verified: exactly two calls with the same request identity; repaired dialogue persisted | `character/character.test.ts` |
+| Two malformed answers | Verified: explicit final failure, no dialogue event, failed history retained | `character/character.test.ts` |
+| Repair prompt content | Verified: bounded validator summary, no raw malformed response | `character/character.test.ts`, `character/prompts.test.ts` |
+| Cancel, configuration change or pack change during initial/repair request | Verified: late result settles cancelled and is never published; no repair after loss of ownership | `character/character.test.ts` |
+| Identical concurrent retries, including an omitted conversation | Verified: one user entry, one request and one provider operation; one `accepted`, one `joined` | `character/character.test.ts` |
+| Completed retry and changed identity | Verified: original outcome returned; changed text/conversation/configuration is a conflict | `character/character.test.ts` |
+| Pending request from a previous process | Verified: becomes `interrupted`, is not re-sent, and the same key returns that outcome | `store.test.ts`, `character/character.test.ts` |
+| Unknown explicit conversation; omitted conversation | Verified: explicit unknown id rejected; omitted id selects the active conversation or creates one | `character/character.test.ts` |
+| Busy and desktop-wide bounds | Verified: one response per conversation, at most two desktop-wide, explicit `busy` | `character/character.test.ts` |
+| Capacity and write failure | Verified: count and encoded-byte capacity checked before the provider call; write failure is explicit, preserves prior data and releases locks | `character/character.test.ts`, `character/store.test.ts` |
+| B1 plain-text migration and unreadable data | Verified: legacy text retained as historical entries; unreadable JSON preserved with `store-unreadable`; execution IPC still answers | `store.test.ts`, `character/character.test.ts` |
+| Bounded summaries, paged history and deletion | Verified: summaries omit bodies, pages continue before the oldest returned id, deletion cancels its request and leaves native sessions untouched | `character/store.test.ts`, `character/character.test.ts` |
+| Pack root override and bounded discovery | Verified: `KURISU_CHARACTERS_DIR` is exclusive, distinct matches stay ambiguous, inventory overflow reports `truncated` | `character/character.test.ts`, `character/pack.test.ts` |
+| Diagnostics | Verified: malformed model text, provider messages and credentials stay out of logs, replies and events | `character/character.test.ts` |
+| Wire contract | Verified: tagged chat, conversation and pack replies round-trip through real JSON encoding/decoding | `contract.test.ts` |
+
+Focused verification: 100 character/contract tests, 92 execution tests and 7 desktop packaging tests pass; see the B5
+section for the pack tests. `bun typecheck` and `bun run lint:changed origin/main` are clean.
+
+**A handoff.** The shared renderer-safe shape is `Dialogue`/`CharacterSegment`, delivered by the `characterDialogue`
+event and returned in `CharacterConversationPage`. A must submit through `submitCharacterChat`, key presentation by
+`conversation`/`requestId`/`revision`, reconnect with `listCharacterConversations` and `getCharacterConversation`, read the pack's declared
+`expressions`/`fallbackExpression` from `listCharacterPacks`, and keep custom expression ids in the presentation type
+even when it has no art for them. It must not read the filesystem, fetch arbitrary image URLs or call the private
+transport. Missing images remain placeholders.
+
+**Not verified:** A's M3 UI and the existing-view integration check. The `origin/execution-closeout` ref could not be
+fetched or inspected locally, and `dev2` still has only the placeholder `view.tsx` (no A `model.ts`, `pack.ts`,
+`dialogue.tsx` or `portrait.tsx`). The handoff above is therefore recorded as outstanding rather than simulated with a
+second UI. Also outstanding: the real-provider JSON smoke, a recorded abort against a slow local provider, packaged
+`resources/characters` acceptance, and actual expression image rendering.
 
 ## Milestone B5: data-only pack runtime
 
-Fixture-verified on 20 October 2026. The pack is read as data: a manifest plus four plain UTF-8 prompt documents. No
-template language, script, remote URL or approval rule is loaded. The runtime contract is in
-[character-packs.md](character-packs.md). Dialogue validation (B3), live/final narration (B6), memory (B8) and speech
-(B9) remain outside this milestone, and `view.tsx` still has no pack picker.
+Fixture-verified on 20 October 2026 in the `dev2` working tree based on `cce444aaa5`, including the B3 corrections. The
+pack is read as data: a manifest plus four plain UTF-8 prompt documents. No template language, script, remote URL or
+approval rule is loaded. The runtime contract is in [character-packs.md](character-packs.md). Validated dialogue and
+durable chat are now B3; live/final narration (B7), memory (B11) and speech (B12) remain outside this milestone, and
+`view.tsx` still has no pack picker.
 
 | Scenario | Result | Evidence |
 |---|---|---|
 | Load manifest and all four prompts | Verified: `core.md`, `chat.md`, `live.md`, `final.md` read through `loadPack` | `character/pack.test.ts` |
-| Path containment | Verified: relative, absolute, drive-relative and junction escapes rejected; test passes on Windows | `character/pack.test.ts` |
+| Path containment | Verified: manifests and prompts use lexical containment; relative, absolute, drive-relative and junction escapes rejected; asset open repeats realpath containment | `character/pack.test.ts` |
 | Prompt bounds and encoding | Verified: 32 KiB per file, 64 KiB total, invalid UTF-8 rejected, never truncated | `character/pack.test.ts` |
-| Required content | Verified: empty `core`/`chat` rejected; empty `live`/`final` allowed until B6 | `character/pack.test.ts` |
-| Discovery is cheap | Verified: `readPackManifest` succeeds without prompt files; `loadPack` then reports them missing | `character/pack.test.ts` |
-| Listing availability | Verified: an invalid pack is listed with `available: false` and the stored selection is returned | `character/character.test.ts` |
+| Required content | Verified: empty `core`/`chat` rejected; empty `live`/`final` allowed until B7 | `character/pack.test.ts` |
+| Expression and fallback validation | Verified: own-key fallback membership; non-empty bounded ids; 64-expression limit | `character/pack.test.ts` |
+| Declared asset paths | Verified: empty, absolute, drive-relative, overlong and escaping paths rejected at manifest load; absent image files do not reject the pack | `character/pack.test.ts` |
+| Discovery is cheap and bounded | Verified: manifests read without prompt files; 512 entries per root, 64-pack inventory, deterministic order, `truncated` on overflow; invalid and unreadable packs skipped | `character/pack.test.ts` |
+| Effective roots | Verified: `KURISU_CHARACTERS_DIR` replaces the default roots; distinct matching packs stay ambiguous; `kurisu:dev` supplies the absolute repository root | `character/character.test.ts`, `character/pack.test.ts` |
+| Listing availability | Verified: an invalid pack is listed with `available: false`; expressions, fallback, stored selection and `truncated` are returned | `character/character.test.ts`, `contract.test.ts` |
 | Selection validated before persistence | Verified: `pack-not-found`, `pack-ambiguous`, `pack-invalid` leave the stored config and revision untouched | `character/character.test.ts` |
 | Selection invalidates in-flight output | Verified: a reply started under the old pack settles `cancelled` | `character/character.test.ts` |
 | No silent fallback | Verified: an unavailable stored pack rejects chat with `pack-unavailable` before any provider request | `character/character.test.ts` |
-| Prompt assembly | Verified: core + mode + newest history, oldest dropped first, new user turn appears once | `character/prompts.test.ts`, `character/character.test.ts` |
-| Wire replies | Verified: tagged selection and listing replies round-trip through JSON | `contract.test.ts` |
+| Prompt assembly | Verified: application rules separate from persona, JSON example uses the pack fallback, serialized history, newest eight turns, oldest dropped first, new user turn appears once | `character/prompts.test.ts`, `character/character.test.ts` |
+| Wire replies | Verified: tagged selection, chat, conversation and listing replies round-trip through JSON | `contract.test.ts` |
 
-**Not verified:** the pack picker and expression rendering (no window consumer yet), `live`/`final` narration use (B6),
-and a real provider with the shipped prompts. `characters/kurisu/expressions/` still contains only `.gitkeep`; the
-manifest declares the seven expected files and `resolveAsset` rejects paths that leave the pack, but nothing renders them
-yet.
+**Not verified:** packaged `resources/characters` reachability on an installed build (source/dev reachability is
+verified; this remains a packaging gate), the pack picker and expression rendering (no window consumer yet),
+`live`/`final` narration use (B7), and a real provider with the shipped prompts. `characters/kurisu/expressions/`
+contains placeholders only; the manifest declares the seven expected files, `resolveAsset` enforces containment when an
+asset is opened, and missing images intentionally do not block text chat.

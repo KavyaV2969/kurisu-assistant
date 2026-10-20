@@ -103,10 +103,47 @@ describe("character pack", () => {
     expect(kindOf(() => loadPack(writePack(join(temp(), "pack"), { manifestText: "not json" })))).toBe("invalid")
   })
 
-  test("rejects a fallback expression that is not declared", () => {
+  test("rejects a fallback expression that is not an own key", () => {
     const root = writePack(join(temp(), "pack"), { manifest: manifest({ fallbackExpression: "smug" }) })
+    const inherited = writePack(join(temp(), "inherited"), { manifest: manifest({ fallbackExpression: "toString" }) })
 
     expect(kindOf(() => loadPack(root))).toBe("invalid")
+    expect(kindOf(() => loadPack(inherited))).toBe("invalid")
+  })
+
+  test("validates every expression id and every declared asset path before prompt files are read", () => {
+    const badId = writePack(join(temp(), "bad-id"), {
+      manifest: manifest({ expressions: { "not a token": "expressions/a.png" } }),
+    })
+
+    const escaping = writePack(join(temp(), "escaping"), {
+      manifest: manifest({ expressions: { neutral: "../outside.png" } }),
+    })
+
+    const empty = writePack(join(temp(), "empty"), {
+      manifest: manifest({ expressions: {} }),
+    })
+
+    const tooMany = writePack(join(temp(), "many"), {
+      manifest: manifest({
+        expressions: Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`e${index}`, `expressions/${index}.png`])),
+      }),
+    })
+
+    for (const root of [badId, escaping, empty, tooMany]) expect(kindOf(() => loadPack(root))).toBe("invalid")
+  })
+
+  test("rejects an expression asset path that is absolute or too long", () => {
+    const absolute = writePack(join(temp(), "absolute"), {
+      manifest: manifest({ expressions: { neutral: join(temp(), "neutral.png") } }),
+    })
+
+    const long = writePack(join(temp(), "long"), {
+      manifest: manifest({ expressions: { neutral: `expressions/${"x".repeat(600)}.png` } }),
+    })
+
+    expect(kindOf(() => loadPack(absolute))).toBe("invalid")
+    expect(kindOf(() => loadPack(long))).toBe("invalid")
   })
 
   test("rejects empty core and chat prompts but allows empty narration prompts", () => {
@@ -180,7 +217,7 @@ describe("character pack", () => {
     expect(resolveAsset(root, "expressions/neutral.png")).toBe(join(root, "expressions", "neutral.png"))
   })
 
-  test("discovers valid packs, skips invalid ones and orders the result", () => {
+  test("discovers valid packs, skips invalid ones, dedupes roots and orders the result", () => {
     const base = temp()
     writePack(join(base, "b"), { manifest: manifest({ id: "b" }) })
     writePack(join(base, "a"), { manifest: manifest({ id: "a" }) })
@@ -188,7 +225,22 @@ describe("character pack", () => {
     mkdirSync(join(base, "empty"))
     writeFileSync(join(base, "file"), "")
 
-    expect(discoverCharacterPacks([base, base]).map((entry) => entry.manifest.id)).toEqual(["a", "b"])
-    expect(discoverCharacterPacks([join(base, "absent")])).toEqual([])
+    const inventory = discoverCharacterPacks([base, base])
+
+    expect(inventory.packs.map((entry) => entry.manifest.id)).toEqual(["a", "b"])
+    expect(inventory.truncated).toBe(false)
+    expect(discoverCharacterPacks([join(base, "absent")])).toEqual({ packs: [], truncated: false })
+  })
+
+  test("bounds a large inventory and reports truncation", () => {
+    const base = temp()
+
+    for (let index = 0; index < 65; index++)
+      writePack(join(base, `pack-${index}`), { manifest: manifest({ id: `pack-${String(index).padStart(2, "0")}` }) })
+
+    const inventory = discoverCharacterPacks([base])
+
+    expect(inventory.packs).toHaveLength(64)
+    expect(inventory.truncated).toBe(true)
   })
 })
