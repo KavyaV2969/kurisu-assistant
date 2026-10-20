@@ -4,6 +4,7 @@ import {
   Assessment,
   ExecutionLimits,
   ExecutionSnapshot,
+  GetCharacterAssetReply,
   Interaction,
   Kurisu,
   ListCharacterPacksReply,
@@ -537,6 +538,8 @@ test("character pack listing carries the selection, availability and truncation"
         available: true,
         expressions: ["neutral", "smile"],
         fallbackExpression: "neutral",
+        promptReadiness: { core: true, chat: true, live: true, final: false },
+        assetAvailability: "placeholder",
       },
     ],
     selected: { id: "kurisu", version: "0.1.0" },
@@ -546,8 +549,31 @@ test("character pack listing carries the selection, availability and truncation"
   expect(listed.packs[0]?.available).toBe(true)
   expect(listed.packs[0]?.expressions).toEqual(["neutral", "smile"])
   expect(listed.packs[0]?.fallbackExpression).toBe("neutral")
+  expect(listed.packs[0]?.promptReadiness).toEqual({ core: true, chat: true, live: true, final: false })
+  expect(listed.packs[0]?.assetAvailability).toBe("placeholder")
   expect(listed.selected).toEqual({ id: "kurisu", version: "0.1.0" })
   expect(listed.truncated).toBe(false)
+})
+
+test("a character asset reply carries bounded PNG bytes or a fallback expression", () => {
+  expect(
+    roundTrip(GetCharacterAssetReply, {
+      result: "available",
+      mimeType: "image/png",
+      data: "iVBORw0KGgo=",
+      bytes: 8,
+      width: 1,
+      height: 1,
+    }),
+  ).toMatchObject({ result: "available", mimeType: "image/png", width: 1, height: 1 })
+
+  expect(
+    roundTrip(GetCharacterAssetReply, {
+      result: "unavailable",
+      reason: "unknown-expression",
+      fallbackExpression: "neutral",
+    }),
+  ).toEqual({ result: "unavailable", reason: "unknown-expression", fallbackExpression: "neutral" })
 })
 
 test("the live Kurisu Ipc exposes only its working operations", () => {
@@ -562,6 +588,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "getCharacterCapabilities",
     "listCharacterPacks",
     "selectCharacterPack",
+    "getCharacterAsset",
     "listCharacterConversations",
     "getCharacterConversation",
     "createCharacterConversation",
@@ -580,5 +607,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "observation",
     "characterGenerationChanged",
     "characterDialogue",
+    "characterConfigChanged",
+    "characterConversationsChanged",
   ])
 })

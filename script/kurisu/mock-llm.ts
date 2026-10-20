@@ -2,7 +2,9 @@
 // history paths run with no real provider and no credentials. Triggers are matched in the last user message:
 //   MOCK:BASH            asks the shell tool to run a harmless echo
 //   MOCK:WRITE <path>    asks the write tool to create <path> (an absolute path inside a disposable workspace)
-// Anything else gets a plain text reply. A tool result is answered with a short text summary.
+//   MOCK:INVALID         makes a character prompt answer with an invalid dialogue body (exercises one repair)
+// Character prompts otherwise answer with valid dialogue JSON. Anything else gets a plain text reply. A tool result is
+// answered with a short text summary.
 const port = Number(process.env.KURISU_MOCK_LLM_PORT ?? 4010)
 
 type Message = { role: string; content?: string | { type: string; text?: string }[] | null }
@@ -29,7 +31,12 @@ const text = (message: Message | undefined) => {
   return (content ?? []).map((part) => part.text ?? "").join("")
 }
 
-const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
+type Answer = {
+  readonly text?: string
+  readonly tool?: { readonly name: string; readonly args: Record<string, string | undefined> }
+}
+
+const reply = (body: { messages: Message[]; tools?: Tool[] }): Answer => {
   const last = body.messages.at(-1)
   if (last?.role === "tool") return { text: `Mock: the tool finished. Result: ${text(last).slice(0, 160)}` }
 
@@ -38,6 +45,21 @@ const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
   const find = (name: string) => names.find((candidate) => candidate === name || candidate.endsWith(name))
 
   const schemaOf = (name: string) => body.tools?.find((tool) => tool.function?.name === name)?.function?.parameters
+
+  // Character prompts are tool-free and ask for one JSON dialogue object. The mock answers in that shape so the isolated
+  // dev profile can exercise chat, validation and one-repair failure without a real provider.
+  if (user.includes("## Response format") && user.includes('"segments"')) {
+    if (user.includes("MOCK:INVALID")) return { text: '{"segments":[]}' }
+
+    return {
+      text: JSON.stringify({
+        segments: [
+          { text: "Mock character reply.", expression: "neutral" },
+          { text: "The isolated profile is doing what the prompt says.", expression: "neutral" },
+        ],
+      }),
+    }
+  }
 
   if (user.includes("MOCK:BASH")) {
     const name = find("shell") ?? find("bash")

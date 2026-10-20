@@ -12,7 +12,7 @@ import type {
 } from "./contract"
 import { createExecution } from "./execution/execution"
 import { capabilitiesFor } from "./character/capabilities"
-import { CharacterPackError, discoverCharacterPacks, loadPack } from "./character/pack"
+import { CharacterPackError, discoverCharacterPacks, hasPackAsset, loadPack, promptAvailable, readPackAsset } from "./character/pack"
 import type { LoadedPack } from "./character/pack"
 import { decodeDialogue } from "./character/dialogue"
 import { assembleCharacterPrompt, repairInstruction } from "./character/prompts"
@@ -39,29 +39,28 @@ const CHAT_DEADLINE_MS = DEFAULT_TIMEOUT_MS + 15_000
 const CHAT_CONCURRENCY = 2
 
 /**
- * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive override: when set, a bundled copy is never consulted, so
- * a development root cannot collide with it. Without the override, a packaged app reads `resources/characters` and a
- * source run falls back to `cwd/characters` (the development launcher sets the override explicitly).
+ * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive development override. A packaged app reads only its
+ * bundled resource directory; a source run reads only `cwd/characters`. The launch directory never contributes persona
+ * content to an installed build.
  */
-const packRoots = () => {
+const packRoots = (packaged: boolean) => {
   const override = process.env.KURISU_CHARACTERS_DIR
 
   if (override) return [path.resolve(override)]
 
-  return [
-    process.resourcesPath ? path.join(process.resourcesPath, "characters") : undefined,
-    path.join(process.cwd(), "characters"),
-  ].flatMap((root) => (root ? [path.resolve(root)] : []))
+  if (packaged) return process.resourcesPath ? [path.resolve(process.resourcesPath, "characters")] : []
+
+  return [path.resolve(process.cwd(), "characters")]
 }
 
-const matchingPacks = (id: string, version?: string) =>
-  discoverCharacterPacks(packRoots()).packs.filter(
+const matchingPacks = (roots: readonly string[], id: string, version?: string) =>
+  discoverCharacterPacks(roots).packs.filter(
     (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
   )
 
 /** Resolves one configured pack, requiring a unique match and a fully valid pack. */
-const resolvePack = (reference: CharacterPackRef): LoadedPack => {
-  const found = matchingPacks(reference.id, reference.version)
+const resolvePack = (roots: readonly string[], reference: CharacterPackRef): LoadedPack => {
+  const found = matchingPacks(roots, reference.id, reference.version)
 
   if (found.length === 0) throw new CharacterPackError("missing", "character pack not found")
 
@@ -79,6 +78,15 @@ const sameConfiguration = (left: CharacterProviderConfig, right: CharacterProvid
 
 const newID = (prefix: string) => `${prefix}_${crypto.randomUUID()}`
 
+/** Loads a listed pack without failing the whole listing on one invalid pack. */
+const attemptLoad = (root: string): LoadedPack | undefined => {
+  try {
+    return loadPack(root)
+  } catch {
+    return undefined
+  }
+}
+
 /** The validator rejected the model body after the one repair attempt; its summary never contains model output. */
 class InvalidDialogue extends Error {
   constructor() {
@@ -91,6 +99,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
   const characterConfig = ctx.stores.characterConfig
   const conversations = createCharacterStore(ctx.stores.characterConversations, ctx.log)
+  const packRoot = packRoots(ctx.build.packaged)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
 
   const execution = createExecution({
@@ -126,12 +135,22 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     for (const generation of activeGenerations.values()) generation.controller.abort()
   }
 
-  const emitStatus = (
-    requestId: string,
-    status: CharacterGenerationStatus,
-    revision: number,
-    reason?: CharacterFailure,
-  ) => provider?.emit("characterGenerationChanged", { requestId, status, revision, reason })
+  const emitStatus = (input: {
+    readonly requestId: string
+    readonly conversation: string
+    readonly pack: CharacterPackRef
+    readonly status: CharacterGenerationStatus
+    readonly revision: number
+    readonly reason?: CharacterFailure
+  }) => provider?.emit("characterGenerationChanged", input)
+
+  const conversationsChanged = (
+    reason: "admitted" | "settled" | "created" | "selected" | "deleted",
+    conversation?: string,
+  ) => provider?.emit("characterConversationsChanged", conversation ? { reason, conversation } : { reason })
+
+  /** Settles pending records this process no longer owns, so listing never presents them as normal in-flight work. */
+  const recoverOwnerless = () => conversations.recover(new Set(activeGenerations.keys()))
 
   /** Diagnostics only: never the prompt, the credential or a provider message. */
   const logFailure = (requestId: string, reason: CharacterFailure, revision: number, started: number) => {
@@ -178,6 +197,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
               createdAt: message.createdAt,
               status,
               requestId: message.requestId,
+              config: message.config,
               reason,
               segments,
             }))
@@ -185,7 +205,36 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       ),
     }
 
-    return withinCharacterBounds(next) && conversations.save(next)
+    return withinCharacterBounds(next, new Set(activeGenerations.keys())) && conversations.save(next)
+  }
+
+  /** True while the conversation the request belongs to is still stored; deletion is not a storage failure. */
+  const storedConversation = (conversationId: string) =>
+    conversations.load()?.conversations.some((conversation) => conversation.id === conversationId) ?? false
+
+  /**
+   * Records a reply that lost its slot or configuration. An unloaded owner returns without writing or emitting: the
+   * next instance's recovery settles its pending request. Only deliberate deletion is not treated as a failed save.
+   */
+  const settleLost = (conversationId: string, requestId: string, config: CharacterProviderConfig, started: number) => {
+    if (ctx.scope.signal.aborted) return
+
+    if (!settle(conversationId, requestId, "cancelled", "cancelled") && storedConversation(conversationId)) {
+      logFailure(requestId, "storage-failure", config.revision, started)
+      emitStatus({ requestId, conversation: conversationId, pack: config.pack, status: "failed", revision: config.revision, reason: "storage-failure" })
+
+      return
+    }
+
+    emitStatus({
+      requestId,
+      conversation: conversationId,
+      pack: config.pack,
+      status: "cancelled",
+      revision: config.revision,
+      reason: "cancelled",
+    })
+    conversationsChanged("settled", conversationId)
   }
 
   const runChat = async (input: {
@@ -212,7 +261,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       prompts: input.pack.prompts,
       mode: "chat" as const,
       history: input.history,
-      text: input.text,
+      message: input.text,
       expressions: Object.keys(input.pack.manifest.expressions),
       fallbackExpression: input.pack.manifest.fallbackExpression,
     }
@@ -254,11 +303,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (decoded.result === "invalid") throw new InvalidDialogue()
 
-      // A reply that lost its slot or configuration is historical. It is recorded as cancelled, never published.
+      // A reply that lost its slot or configuration is historical. It is recorded as cancelled, never published. An
+      // unloaded owner settles nothing and publishes nothing; recovery owns that pending request.
       if (!owns()) {
-        const status = ctx.scope.signal.aborted ? "interrupted" : "cancelled"
-        settle(input.conversationId, input.requestId, status, status)
-        emitStatus(input.requestId, status, input.config.revision, status)
+        settleLost(input.conversationId, input.requestId, input.config, started)
 
         return
       }
@@ -271,14 +319,42 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           pack: input.config.pack,
           dialogue: decoded.dialogue,
         })
-        emitStatus(input.requestId, "ready", input.config.revision)
+        emitStatus({
+          requestId: input.requestId,
+          conversation: input.conversationId,
+          pack: input.config.pack,
+          status: "ready",
+          revision: input.config.revision,
+        })
+        conversationsChanged("settled", input.conversationId)
+
+        return
+      }
+
+      // A conversation deleted while the reply was in flight is a deliberate removal, not a failed save.
+      if (!storedConversation(input.conversationId)) {
+        emitStatus({
+          requestId: input.requestId,
+          conversation: input.conversationId,
+          pack: input.config.pack,
+          status: "cancelled",
+          revision: input.config.revision,
+          reason: "cancelled",
+        })
 
         return
       }
 
       // The result could not be made durable. Publishing it would claim a history the next reload cannot show.
       logFailure(input.requestId, "storage-failure", input.config.revision, started)
-      emitStatus(input.requestId, "failed", input.config.revision, "storage-failure")
+      emitStatus({
+        requestId: input.requestId,
+        conversation: input.conversationId,
+        pack: input.config.pack,
+        status: "failed",
+        revision: input.config.revision,
+        reason: "storage-failure",
+      })
     } catch (error) {
       const reason =
         error instanceof InvalidDialogue ||
@@ -288,9 +364,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           : "provider-error"
 
       if (!owns()) {
-        const status = ctx.scope.signal.aborted ? "interrupted" : "cancelled"
-        settle(input.conversationId, input.requestId, status, status)
-        emitStatus(input.requestId, status, input.config.revision, status)
+        settleLost(input.conversationId, input.requestId, input.config, started)
 
         return
       }
@@ -298,14 +372,42 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       const status = reason === "cancelled" || reason === "interrupted" ? reason : "failed"
 
       if (!settle(input.conversationId, input.requestId, status, reason)) {
+        if (!storedConversation(input.conversationId)) {
+          emitStatus({
+            requestId: input.requestId,
+            conversation: input.conversationId,
+            pack: input.config.pack,
+            status: "cancelled",
+            revision: input.config.revision,
+            reason: "cancelled",
+          })
+
+          return
+        }
+
         logFailure(input.requestId, "storage-failure", input.config.revision, started)
-        emitStatus(input.requestId, "failed", input.config.revision, "storage-failure")
+        emitStatus({
+          requestId: input.requestId,
+          conversation: input.conversationId,
+          pack: input.config.pack,
+          status: "failed",
+          revision: input.config.revision,
+          reason: "storage-failure",
+        })
 
         return
       }
 
       logFailure(input.requestId, reason, input.config.revision, started)
-      emitStatus(input.requestId, status, input.config.revision, reason)
+      emitStatus({
+        requestId: input.requestId,
+        conversation: input.conversationId,
+        pack: input.config.pack,
+        status,
+        revision: input.config.revision,
+        reason,
+      })
+      conversationsChanged("settled", input.conversationId)
     } finally {
       conversationInFlight.delete(input.conversationId)
 
@@ -341,6 +443,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       characterConfig.set(next)
+      provider?.emit("characterConfigChanged", next)
 
       return next
     },
@@ -348,25 +451,27 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     getCharacterCapabilities: () => capabilitiesFor(characterConfig.value),
 
     listCharacterPacks: () => {
-      const inventory = discoverCharacterPacks(packRoots())
+      const inventory = discoverCharacterPacks(packRoot)
 
       return {
         packs: inventory.packs.map((entry) => {
-          let available = true
-
-          try {
-            loadPack(entry.root)
-          } catch {
-            available = false
-          }
+          const loaded = attemptLoad(entry.root)
 
           return {
             id: entry.manifest.id,
             name: entry.manifest.name,
             version: entry.manifest.version,
-            available,
+            available: loaded !== undefined,
             expressions: Object.keys(entry.manifest.expressions),
             fallbackExpression: entry.manifest.fallbackExpression,
+            promptReadiness: {
+              core: loaded !== undefined,
+              chat: loaded !== undefined,
+              live: loaded !== undefined && promptAvailable(loaded.prompts, "live"),
+              final: loaded !== undefined && promptAvailable(loaded.prompts, "final"),
+            },
+            assetAvailability:
+              loaded && hasPackAsset(loaded, loaded.manifest.fallbackExpression) ? "available" : "placeholder",
           }
         }),
         selected: characterConfig.value.pack,
@@ -374,8 +479,24 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
     },
 
+    getCharacterAsset: (request) => {
+      let pack: LoadedPack
+
+      try {
+        pack = resolvePack(packRoot, request.pack)
+      } catch {
+        return {
+          result: "unavailable" as const,
+          reason: "pack-unavailable" as const,
+          fallbackExpression: "neutral",
+        }
+      }
+
+      return readPackAsset(pack, request.expression)
+    },
+
     selectCharacterPack: (request) => {
-      const found = matchingPacks(request.id, request.version)
+      const found = matchingPacks(packRoot, request.id, request.version)
 
       if (found.length === 0) return { result: "rejected", reason: "pack-not-found" }
 
@@ -412,11 +533,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       characterConfig.set(next)
+      provider?.emit("characterConfigChanged", next)
 
       return { result: "selected", config: next }
     },
 
     listCharacterConversations: () => {
+      recoverOwnerless()
+
       const state = conversations.load()
 
       if (!state) return reject("store-unreadable")
@@ -427,6 +551,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
 
     getCharacterConversation: (request) => {
+      recoverOwnerless()
+
       const state = conversations.load()
 
       if (!state) return reject("store-unreadable")
@@ -473,6 +599,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (!withinCharacterBounds(next) || !conversations.save(next)) return reject("storage-failure")
 
+      conversationsChanged("created", created.id)
+
       return { result: "created", conversation: created.id }
     },
 
@@ -486,6 +614,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (!conversations.save({ ...state, activeConversationId: request.conversation }))
         return reject("storage-failure")
+
+      conversationsChanged("selected", request.conversation)
 
       return { result: "selected" }
     },
@@ -513,6 +643,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       if (!conversations.save(next)) return reject("storage-failure")
+
+      conversationsChanged("deleted", request.conversation)
 
       return { result: "deleted" }
     },
@@ -554,6 +686,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted"))
             return reject("storage-failure")
 
+          conversationsChanged("settled", existing.conversation.id)
+
           return {
             result: "settled",
             requestId,
@@ -580,7 +714,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       let pack: LoadedPack
 
       try {
-        pack = resolvePack(config.pack)
+        pack = resolvePack(packRoot, config.pack)
       } catch (error) {
         ctx.log.write("warn", "kurisu character pack unavailable", {
           id: config.pack.id,
@@ -628,6 +762,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         createdAt: timestamp,
         status: "pending",
         requestId,
+        config,
       }
 
       const next: CharacterStore = {
@@ -642,8 +777,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         activeConversationId: target.id,
       }
 
-      // Reserve count and byte capacity before the provider call; an exchange that cannot be stored is never sent.
-      if (!withinCharacterBounds(next)) return reject("history-full")
+      // Reserve count and the encoded space every live pending reply may need, including the other conversation, before
+      // the provider call; an exchange that cannot be stored is never sent.
+      if (!withinCharacterBounds(next, new Set([...activeGenerations.keys(), requestId])))
+        return reject("history-full")
 
       const controller = new AbortController()
       conversationInFlight.add(target.id)
@@ -659,7 +796,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       // Capture history before appending this turn: the prompt supplies the new user text itself.
       const history = promptHistory(target, requestId)
 
-      emitStatus(requestId, "generating", config.revision)
+      emitStatus({
+        requestId,
+        conversation: target.id,
+        pack: config.pack,
+        status: "generating",
+        revision: config.revision,
+      })
+      conversationsChanged("admitted", target.id)
       void runChat({
         requestId,
         conversationId: target.id,

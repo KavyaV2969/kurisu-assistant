@@ -3,11 +3,14 @@ import type { Persisted } from "../../sdk/core"
 import type { Log } from "../../sdk/main"
 import type { CharacterStore, SubmissionKey } from "../contract"
 import {
+  CHARACTER_REPLY_RESERVATION_BYTES,
   CHARACTER_STORE_BYTES,
   conversationPage,
   createCharacterStore,
+  encodedBytes,
   findRequest,
   promptHistory,
+  reservedBytes,
   summarize,
   withinCharacterBounds,
 } from "./store"
@@ -100,6 +103,31 @@ describe("character conversation store", () => {
     expect(host.value()).toEqual(unreadable)
   })
 
+  test("an unsupported version never migrates an otherwise valid legacy shape", () => {
+    const unsupported = { ...legacy, version: 99 }
+    const host = persisted(unsupported)
+    const store = createCharacterStore(host.store, log)
+
+    expect(store.load()).toBeUndefined()
+    store.migrate()
+    store.recover()
+
+    expect(host.writes).toEqual([])
+    expect(host.value()).toEqual(unsupported)
+  })
+
+  test("a malformed current envelope is preserved rather than decoded as legacy", () => {
+    const malformed = { ...legacy, version: 2, conversations: [{ id: "ccv_1", messages: "not a list" }] }
+    const host = persisted(malformed)
+    const store = createCharacterStore(host.store, log)
+
+    expect(store.load()).toBeUndefined()
+    store.migrate()
+
+    expect(host.writes).toEqual([])
+    expect(host.value()).toEqual(malformed)
+  })
+
   test("settles a pending request from a previous process as interrupted", () => {
     const pending: CharacterStore = {
       version: 2,
@@ -128,6 +156,31 @@ describe("character conversation store", () => {
 
     expect(host.value()).toMatchObject({
       conversations: [{ messages: [{}, { status: "interrupted", reason: "interrupted" }] }],
+    })
+  })
+
+  test("recover(live) leaves an owned request pending and settles an ownerless one", () => {
+    const pending: CharacterStore = {
+      version: 2,
+      conversations: [
+        {
+          id: "ccv_1",
+          messages: [
+            { id: "ccm_1", role: "character", createdAt: 1, status: "pending", requestId: "ccr_live" },
+            { id: "ccm_2", role: "character", createdAt: 2, status: "pending", requestId: "ccr_stale" },
+          ],
+          updatedAt: 1,
+        },
+      ],
+    }
+
+    const host = persisted(pending)
+    createCharacterStore(host.store, log).recover(new Set(["ccr_live"]))
+
+    expect(host.value()).toMatchObject({
+      conversations: [
+        { messages: [{ status: "pending" }, { status: "interrupted", reason: "interrupted" }] },
+      ],
     })
   })
 
@@ -265,6 +318,26 @@ describe("character conversation store", () => {
         ],
       }),
     ).toBe(false)
+  })
+
+  test("reserves settlement space only for live pending requests", () => {
+    const base: CharacterStore = {
+      version: 2,
+      conversations: [
+        {
+          id: "ccv_1",
+          updatedAt: 0,
+          messages: [{ id: "ccm_1", role: "character", createdAt: 0, status: "pending", requestId: "ccr_1" }],
+        },
+      ],
+    }
+
+    const empty = reservedBytes({ version: 2, conversations: [] })
+
+    expect(reservedBytes(base)).toBe(encodedBytes(base) + CHARACTER_REPLY_RESERVATION_BYTES)
+    expect(reservedBytes(base, new Set(["ccr_1"]))).toBe(encodedBytes(base) + CHARACTER_REPLY_RESERVATION_BYTES)
+    expect(reservedBytes(base, new Set(["other"]))).toBe(encodedBytes(base))
+    expect(reservedBytes({ version: 2, conversations: [] })).toBe(empty)
   })
 
   test("prompt history skips the current request, pending attempts and failed attempts", () => {

@@ -1278,6 +1278,15 @@ export const CharacterPackSummary = Schema.Struct({
   ),
   /** The expression to use when the presentation has no art for a custom id. */
   fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** Prompt availability by mode. A missing live/final prompt makes only that narration mode unavailable. */
+  promptReadiness: Schema.Struct({
+    core: Schema.Boolean,
+    chat: Schema.Boolean,
+    live: Schema.Boolean,
+    final: Schema.Boolean,
+  }),
+  /** Whether declared art can be read now. `placeholder` means text/pack fallback is shown instead. */
+  assetAvailability: Schema.Literals(["available", "placeholder"]),
 })
 
 export type CharacterPackSummary = typeof CharacterPackSummary.Type
@@ -1316,6 +1325,46 @@ export const SelectCharacterPackReply = Schema.Union([
   .check(WithinPayload)
 
 export type SelectCharacterPackReply = typeof SelectCharacterPackReply.Type
+
+/** A renderer asks for one declared expression of an identified pack, never for a path or URL. */
+export const GetCharacterAssetRequest = Schema.Struct({
+  pack: CharacterPackRef,
+  expression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+}).check(WithinPayload)
+
+export type GetCharacterAssetRequest = typeof GetCharacterAssetRequest.Type
+
+/**
+ * `available` carries at most 512 KiB of PNG as base64, so base64 plus metadata stays below the 1 MiB IPC budget.
+ * `unavailable` names the pack's fallback expression; the renderer shows that image or a text placeholder.
+ */
+export const GetCharacterAssetReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    mimeType: Schema.Literal("image/png"),
+    data: Schema.String.check(Schema.isMaxLength(700_000)),
+    bytes: NonNegativeInt,
+    width: PositiveInt,
+    height: PositiveInt,
+  }),
+  Schema.Struct({
+    result: Schema.Literal("unavailable"),
+    reason: Schema.Literals([
+      "unknown-expression",
+      "missing",
+      "unreadable",
+      "too-large",
+      "too-large-dimensions",
+      "unsupported-format",
+      "pack-unavailable",
+    ]),
+    fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type GetCharacterAssetReply = typeof GetCharacterAssetReply.Type
 
 // Character chat (B3) -----------------------------------------------------------------------------------------------
 /** The default page size for a conversation read. */
@@ -1509,6 +1558,8 @@ export const Kurisu = Ipc.define({
     listCharacterPacks: { output: ListCharacterPacksReply },
     /** Validates and selects a character pack, then increments the configuration revision. */
     selectCharacterPack: { input: SelectCharacterPackRequest, output: SelectCharacterPackReply },
+    /** Reads one bounded expression image for an identified pack; the renderer never gets filesystem access. */
+    getCharacterAsset: { input: GetCharacterAssetRequest, output: GetCharacterAssetReply },
     /** Reads bounded conversation summaries and the active selection; never message bodies. */
     listCharacterConversations: { output: ListCharacterConversationsReply },
     /** Reads one bounded page of a conversation, oldest first. */
@@ -1554,6 +1605,8 @@ export const Kurisu = Ipc.define({
     /** Character generation status update. A failed, cancelled or interrupted request is never reported ready. */
     characterGenerationChanged: Schema.Struct({
       requestId: Schema.NonEmptyString.check(Schema.isMaxLength(64)),
+      conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      pack: CharacterPackRef,
       status: CharacterGenerationStatus,
       revision: NonNegativeInt,
       reason: Schema.optional(CharacterFailure),
@@ -1565,6 +1618,16 @@ export const Kurisu = Ipc.define({
       revision: NonNegativeInt,
       pack: CharacterPackRef,
       dialogue: Dialogue,
+    }),
+    /** The selected provider/model/pack configuration changed; every window adopts the new revision. */
+    characterConfigChanged: CharacterProviderConfig,
+    /**
+     * A conversation was admitted, settled, created, selected or deleted. Carries identity only: windows re-read
+     * bounded summaries or pages instead of receiving history bodies.
+     */
+    characterConversationsChanged: Schema.Struct({
+      reason: Schema.Literals(["admitted", "settled", "created", "selected", "deleted"]),
+      conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
     }),
   },
 })

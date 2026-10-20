@@ -26,6 +26,14 @@ export type PackManifest = typeof PackManifest.Type
 /** The four prompt documents a pack declares, by role. */
 export type PromptName = keyof PackManifest["prompts"]
 
+/** A loaded prompt set. `live` and `final` are absent when the narration mode is unavailable. */
+export type PackPrompts = {
+  readonly core: string
+  readonly chat: string
+  readonly live?: string
+  readonly final?: string
+}
+
 /** The ordered prompt set; `core` is shared by every mode and the other three are selected by role. */
 export const PromptNames = ["core", "chat", "live", "final"] as const satisfies ReadonlyArray<PromptName>
 
@@ -81,7 +89,7 @@ export type PackHeader = {
 export type LoadedPack = {
   readonly root: string
   readonly manifest: PackManifest
-  readonly prompts: Readonly<Record<PromptName, string>>
+  readonly prompts: PackPrompts
 }
 
 const invalid = (message: string) => new CharacterPackError("invalid", message)
@@ -195,20 +203,23 @@ export function readPackManifest(root: string): PackHeader {
 
 /**
  * Loads and validates a character pack from `root`: the manifest, every declared prompt path, and the four prompt
- * documents. `core` and `chat` must be non-empty because Conversation mode cannot run without them; `live` and `final`
- * may be empty until their modes are implemented. Assets are not read here; `resolveAsset` checks them on demand.
+ * documents. `core` and `chat` must exist and be non-empty because Conversation mode cannot run without them; a missing
+ * or empty `live`/`final` document makes only that narration mode unavailable, so chat history keeps working.
  */
 export function loadPack(root: string): LoadedPack {
   const header = readPackManifest(root)
 
-  const prompts = {
+  const prompts: PackPrompts = {
     core: readPrompt(header.root, header.manifest.prompts.core),
     chat: readPrompt(header.root, header.manifest.prompts.chat),
-    live: readPrompt(header.root, header.manifest.prompts.live),
-    final: readPrompt(header.root, header.manifest.prompts.final),
+    live: readOptionalPrompt(header.root, header.manifest.prompts.live),
+    final: readOptionalPrompt(header.root, header.manifest.prompts.final),
   }
 
-  const total = PromptNames.reduce((sum, name) => sum + Buffer.byteLength(prompts[name], "utf8"), 0)
+  const total = PromptNames.reduce(
+    (sum, name) => sum + Buffer.byteLength(prompts[name] ?? "", "utf8"),
+    0,
+  )
 
   if (total > PACK_PROMPTS_BYTES) throw new CharacterPackError("too-large", "pack prompts exceed their byte bound")
 
@@ -219,15 +230,140 @@ export function loadPack(root: string): LoadedPack {
   return { root: header.root, manifest: header.manifest, prompts }
 }
 
+/** True when the pack declares a usable prompt for `mode`. `core` and `chat` are always available in a loaded pack. */
+export function promptAvailable(prompts: PackPrompts, mode: PromptName): boolean {
+  if (mode === "core" || mode === "chat") return true
+
+  return (prompts[mode]?.trim().length ?? 0) > 0
+}
+
 /** Resolves a pack-relative asset path, rejecting anything that leaves the pack after junctions and symlinks. */
 export function resolveAsset(root: string, relativePath: string): string {
   return inside(root, relativePath)
+}
+
+/** Bound on one decoded image, before base64 and IPC metadata. Base64 of this stays below the 1 MiB IPC payload. */
+export const PACK_IMAGE_BYTES = 524_288
+
+/** Largest accepted PNG width or height. Larger art is declared unavailable rather than downscaled. */
+export const PACK_IMAGE_DIMENSION = 4_096
+
+/** Why one declared image cannot be delivered. */
+export type PackAssetFailure =
+  | "unknown-expression"
+  | "missing"
+  | "unreadable"
+  | "too-large"
+  | "too-large-dimensions"
+  | "unsupported-format"
+
+/** A bounded PNG payload for one expression, or the reason the renderer must show its placeholder instead. */
+export type PackAsset =
+  | {
+      readonly result: "available"
+      readonly mimeType: "image/png"
+      readonly data: string
+      readonly bytes: number
+      readonly width: number
+      readonly height: number
+    }
+  | {
+      readonly result: "unavailable"
+      readonly reason: PackAssetFailure
+      readonly fallbackExpression: string
+    }
+
+const PngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+const unavailable = (pack: LoadedPack, reason: PackAssetFailure): PackAsset => ({
+  result: "unavailable",
+  reason,
+  fallbackExpression: pack.manifest.fallbackExpression,
+})
+
+/**
+ * Reads one declared expression image through the manifest's own entry and repeated containment, then validates PNG
+ * signature, byte bound and decoded dimensions. It returns bounded base64 for an IPC reply; it never accepts a
+ * filesystem path, URL, SVG or script from the renderer.
+ */
+export function readPackAsset(pack: LoadedPack, expression: string): PackAsset {
+  if (!Object.hasOwn(pack.manifest.expressions, expression)) return unavailable(pack, "unknown-expression")
+
+  let bytes: Buffer
+
+  try {
+    bytes = readBytes(inside(pack.root, pack.manifest.expressions[expression]), PACK_IMAGE_BYTES)
+  } catch (error) {
+    if (!(error instanceof CharacterPackError)) return unavailable(pack, "unreadable")
+
+    switch (error.kind) {
+      case "missing":
+        return unavailable(pack, "missing")
+      case "too-large":
+        return unavailable(pack, "too-large")
+      case "unreadable":
+        return unavailable(pack, "unreadable")
+      case "invalid":
+      case "ambiguous":
+        return unavailable(pack, "unsupported-format")
+    }
+  }
+
+  const size = pngSize(bytes)
+
+  if (!size) return unavailable(pack, "unsupported-format")
+
+  if (size.width > PACK_IMAGE_DIMENSION || size.height > PACK_IMAGE_DIMENSION)
+    return unavailable(pack, "too-large-dimensions")
+
+  return {
+    result: "available",
+    mimeType: "image/png",
+    data: bytes.toString("base64"),
+    bytes: bytes.length,
+    width: size.width,
+    height: size.height,
+  }
+}
+
+/** Reads only the PNG signature and IHDR dimensions; no decoder or third-party image library is involved. */
+function pngSize(bytes: Buffer): { readonly width: number; readonly height: number } | undefined {
+  if (bytes.length < 24) return undefined
+
+  if (!PngSignature.every((value, index) => bytes[index] === value)) return undefined
+
+  if (bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR") return undefined
+
+  const width = bytes.readUInt32BE(16)
+  const height = bytes.readUInt32BE(20)
+
+  return width > 0 && height > 0 ? { width, height } : undefined
+}
+
+/** True when a declared expression resolves to an existing regular file. Discovery/listing never reads its bytes. */
+export function hasPackAsset(pack: LoadedPack, expression: string): boolean {
+  if (!Object.hasOwn(pack.manifest.expressions, expression)) return false
+
+  try {
+    return statSync(inside(pack.root, pack.manifest.expressions[expression])).isFile()
+  } catch {
+    return false
+  }
 }
 
 const readPrompt = (root: string, relativePath: string) => {
   const text = decodeUtf8(readBytes(inside(root, relativePath), PACK_PROMPT_BYTES))
 
   return text.endsWith("\n") ? text.slice(0, -1) : text
+}
+
+/** An optional narration prompt: absent, unreadable, malformed or oversized makes that mode unavailable, not the pack. */
+const readOptionalPrompt = (root: string, relativePath: string): string | undefined => {
+  try {
+    return readPrompt(root, relativePath)
+  } catch {
+    return undefined
+  }
 }
 
 /** Valid pack headers found under the effective roots, and whether a discovery or inventory bound cut the list short. */

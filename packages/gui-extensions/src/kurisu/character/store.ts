@@ -13,6 +13,7 @@ import {
   ExecutionLimits,
   type SubmissionKey,
 } from "../contract"
+import { DIALOGUE_EXPRESSION, DIALOGUE_SEGMENTS, DIALOGUE_TEXT } from "./dialogue"
 
 /**
  * Upper bound on the serialized conversation store. Count limits alone do not bound the main-process write, so an
@@ -49,7 +50,47 @@ const LegacyState = Schema.Struct({
   activeConversationId: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
 })
 
+// Presence of the version property is what selects the versioned path; its value is then read only by the current
+// envelope schema. The unversioned B1 shape has no `version`.
+const VersionedEnvelope = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Unknown }))
+
+const CurrentEnvelope = Schema.decodeUnknownOption(Schema.Struct({ version: Schema.Literal(2) }))
+
 const emptyCharacterStore = (): CharacterStore => ({ version: 2, conversations: [] })
+
+/**
+ * The encoded size a pending admission may grow by when it settles with a maximal validated reply. It over-reserves on
+ * purpose: eight segments of `DIALOGUE_TEXT` UTF-16 code units can still cost six bytes each once JSON escapes a control
+ * character, which is what the store writes.
+ */
+export const CHARACTER_REPLY_RESERVATION_BYTES = new TextEncoder().encode(
+  JSON.stringify({
+    id: "c".repeat(64),
+    role: "character",
+    createdAt: Number.MAX_SAFE_INTEGER,
+    status: "complete",
+    requestId: "c".repeat(64),
+    reason: "storage-failure",
+    segments: Array.from({ length: DIALOGUE_SEGMENTS }, () => ({
+      id: "c".repeat(96),
+      text: "\u0000".repeat(DIALOGUE_TEXT),
+      expression: "e".repeat(DIALOGUE_EXPRESSION),
+    })),
+  }),
+).byteLength
+
+/** A pending character message whose request id is in `live` still owns a generation this process may settle. */
+const reservedRequests = (state: CharacterStore, live: ReadonlySet<string> | undefined) =>
+  state.conversations.flatMap((conversation) =>
+    conversation.messages.flatMap((message) =>
+      message.role === "character" &&
+      message.status === "pending" &&
+      message.requestId !== undefined &&
+      (live === undefined || live.has(message.requestId))
+        ? [message.requestId]
+        : [],
+    ),
+  )
 
 /**
  * Reads, migrates and writes the conversation envelope. `store.value` is raw JSON so an unreadable envelope is
@@ -60,9 +101,17 @@ export function createCharacterStore(store: Persisted<unknown, unknown>, log: Lo
   const load = (): CharacterStore | undefined => {
     if (store.value === null) return emptyCharacterStore()
 
-    const current = Schema.decodeUnknownOption(CharacterStore)(store.value)
+    // The envelope's version decides the migration path. Unknown versions and malformed current envelopes are left
+    // untouched: a newer or damaged store must never be decoded as the unversioned B1 shape, which would discard fields.
+    const versioned = Option.isSome(VersionedEnvelope(store.value))
 
-    if (Option.isSome(current)) return current.value
+    if (versioned) {
+      if (Option.isNone(CurrentEnvelope(store.value))) return undefined
+
+      const current = Schema.decodeUnknownOption(CharacterStore)(store.value)
+
+      return Option.isSome(current) ? current.value : undefined
+    }
 
     const legacy = Schema.decodeUnknownOption(LegacyState)(store.value)
 
@@ -115,9 +164,11 @@ export function createCharacterStore(store: Persisted<unknown, unknown>, log: Lo
     },
     /**
      * Settles requests a previous process left pending. They are never auto-resumed: a pending character message
-     * becomes an `interrupted` outcome, and the same request key now returns that outcome.
+     * becomes an `interrupted` outcome, and the same request key now returns that outcome. With `live`, only requests
+     * this process no longer owns are settled; listing history uses that to stop presenting an ownerless record as
+     * normal in-flight work.
      */
-    recover() {
+    recover(live?: ReadonlySet<string>) {
       const current = load()
 
       if (!current) return
@@ -127,7 +178,9 @@ export function createCharacterStore(store: Persisted<unknown, unknown>, log: Lo
         conversations: current.conversations.map((conversation) => ({
           ...conversation,
           messages: conversation.messages.map((message) =>
-            message.role === "character" && message.status === "pending"
+            message.role === "character" &&
+            message.status === "pending" &&
+            (live === undefined || !live.has(message.requestId ?? ""))
               ? { ...message, status: "interrupted" as const, reason: "interrupted" as const }
               : message,
           ),
@@ -225,13 +278,21 @@ export function conversationPage(
   return next ? { ...page, next } : page
 }
 
-/** True when the envelope stays inside every count and byte bound. */
-export function withinCharacterBounds(state: CharacterStore): boolean {
+/**
+ * True when the envelope stays inside every count and byte bound, including the space a pending admission may need to
+ * settle. `live` names the requests this process still owns; omit it to reserve for every pending message.
+ */
+export function withinCharacterBounds(state: CharacterStore, live?: ReadonlySet<string>): boolean {
   if (state.conversations.length > CHARACTER_CONVERSATIONS) return false
 
   if (state.conversations.some((conversation) => conversation.messages.length > CHARACTER_MESSAGES)) return false
 
-  return encodedBytes(state) <= CHARACTER_STORE_BYTES
+  return reservedBytes(state, live) <= CHARACTER_STORE_BYTES
+}
+
+/** Encoded bytes of the envelope plus one maximal settlement per reserved pending request. */
+export function reservedBytes(state: CharacterStore, live?: ReadonlySet<string>): number {
+  return encodedBytes(state) + reservedRequests(state, live).length * CHARACTER_REPLY_RESERVATION_BYTES
 }
 
 export function encodedBytes(value: CharacterStore): number {

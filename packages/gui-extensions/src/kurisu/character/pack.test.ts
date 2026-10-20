@@ -4,11 +4,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   CharacterPackError,
+  PACK_IMAGE_BYTES,
+  PACK_IMAGE_DIMENSION,
   PACK_PROMPT_BYTES,
   PACK_PROMPTS_BYTES,
   PromptNames,
   discoverCharacterPacks,
+  hasPackAsset,
   loadPack,
+  promptAvailable,
+  readPackAsset,
   readPackManifest,
   resolveAsset,
 } from "./pack"
@@ -67,6 +72,18 @@ const kindOf = (run: () => void) => {
   } catch (error) {
     return error instanceof CharacterPackError ? error.kind : "unknown"
   }
+}
+
+/** A minimal PNG header with real dimensions; the reader validates signature and IHDR without decoding pixels. */
+const png = (width: number, height: number) => {
+  const bytes = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0)
+  bytes.writeUInt32BE(13, 8)
+  bytes.write("IHDR", 12, "ascii")
+  bytes.writeUInt32BE(width, 16)
+  bytes.writeUInt32BE(height, 20)
+
+  return bytes
 }
 
 describe("character pack", () => {
@@ -215,6 +232,55 @@ describe("character pack", () => {
     writeFileSync(join(root, "expressions", "neutral.png"), "png")
 
     expect(resolveAsset(root, "expressions/neutral.png")).toBe(join(root, "expressions", "neutral.png"))
+  })
+
+  test("a missing live or final prompt makes only that mode unavailable", () => {
+    const root = writePack(join(temp(), "pack"), { prompts: { live: undefined, final: undefined } })
+    const pack = loadPack(root)
+
+    expect(promptAvailable(pack.prompts, "chat")).toBe(true)
+    expect(promptAvailable(pack.prompts, "live")).toBe(false)
+    expect(promptAvailable(pack.prompts, "final")).toBe(false)
+    expect(pack.prompts.live).toBeUndefined()
+  })
+
+  test("reads one declared PNG with dimensions and reports unavailable art explicitly", () => {
+    const root = writePack(join(temp(), "pack"))
+    mkdirSync(join(root, "expressions"))
+    writeFileSync(join(root, "expressions", "neutral.png"), png(2, 3))
+    const pack = loadPack(root)
+
+    expect(hasPackAsset(pack, "neutral")).toBe(true)
+    expect(readPackAsset(pack, "neutral")).toMatchObject({
+      result: "available",
+      mimeType: "image/png",
+      width: 2,
+      height: 3,
+      bytes: 33,
+    })
+    expect(readPackAsset(pack, "missing")).toMatchObject({
+      result: "unavailable",
+      reason: "unknown-expression",
+      fallbackExpression: "neutral",
+    })
+
+    const absent = loadPack(writePack(join(temp(), "absent")))
+    expect(readPackAsset(absent, "neutral")).toMatchObject({ result: "unavailable", reason: "missing" })
+  })
+
+  test("rejects unsupported, oversized and over-dimension art without throwing", () => {
+    const root = writePack(join(temp(), "pack"))
+    mkdirSync(join(root, "expressions"))
+    writeFileSync(join(root, "expressions", "neutral.png"), "not a png")
+    const pack = loadPack(root)
+
+    expect(readPackAsset(pack, "neutral")).toMatchObject({ result: "unavailable", reason: "unsupported-format" })
+
+    writeFileSync(join(root, "expressions", "neutral.png"), png(PACK_IMAGE_DIMENSION + 1, 1))
+    expect(readPackAsset(pack, "neutral")).toMatchObject({ result: "unavailable", reason: "too-large-dimensions" })
+
+    writeFileSync(join(root, "expressions", "neutral.png"), Buffer.concat([png(1, 1), Buffer.alloc(PACK_IMAGE_BYTES)]))
+    expect(readPackAsset(pack, "neutral")).toMatchObject({ result: "unavailable", reason: "too-large" })
   })
 
   test("discovers valid packs, skips invalid ones, dedupes roots and orders the result", () => {

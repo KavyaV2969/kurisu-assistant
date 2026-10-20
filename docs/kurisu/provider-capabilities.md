@@ -67,7 +67,7 @@ change discards a late reply without publishing it").
 - `character/provider.test.ts` — real loopback server + real client: the failure matrix, timeout, abort, empty/oversized
   input and output, the model-reference shape, and the absent `tools`/`tool_choice`.
 - `character/character.test.ts` — the real main entry: validated JSON and stable ids, repair, cancel, config-change
-  discard, scope shutdown, concurrent/joined requests, storage failure, execution-read isolation and
-  log/reply/event sanitisation.
+  and pack-change discard, unload without post-scope writes, failed cancellation settlement, concurrent/joined requests,
+  the desktop concurrency bound, storage failure, execution-read isolation and log/reply/event sanitisation.
 - Real-provider smoke (bounded JSON request, abort, bad model) is **not recorded here**: it requires
   `bun run kurisu:dev` with a configured key and stays out of the repository. Record it separately when run.

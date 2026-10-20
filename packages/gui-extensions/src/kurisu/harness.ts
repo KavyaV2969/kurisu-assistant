@@ -1,6 +1,14 @@
 import type { Accessor } from "solid-js"
 import { createKeyed, type IpcClient, type Live } from "../sdk"
-import type { ExecutionSnapshot, Kurisu, Observation } from "./contract"
+import type {
+  CharacterGenerationStatus,
+  CharacterPackRef,
+  CharacterProviderConfig,
+  Dialogue,
+  ExecutionSnapshot,
+  Kurisu,
+  Observation,
+} from "./contract"
 
 // Bridge acceptance harness, loaded only in development builds (renderer.tsx imports it behind `import.meta.env.DEV`).
 // It is not a product interface: it exposes this window's production Ipc client to a test driver (the isolated smoke
@@ -15,6 +23,35 @@ type Client = IpcClient<typeof Kurisu.spec>
 type Received =
   | { readonly at: number; readonly name: "executionChanged"; readonly data: ExecutionSnapshot }
   | { readonly at: number; readonly name: "observation"; readonly data: Observation }
+  | {
+      readonly at: number
+      readonly name: "characterGenerationChanged"
+      readonly data: {
+        readonly requestId: string
+        readonly conversation: string
+        readonly pack: CharacterPackRef
+        readonly status: CharacterGenerationStatus
+        readonly revision: number
+        readonly reason?: string
+      }
+    }
+  | {
+      readonly at: number
+      readonly name: "characterDialogue"
+      readonly data: {
+        readonly requestId: string
+        readonly conversation: string
+        readonly revision: number
+        readonly pack: CharacterPackRef
+        readonly dialogue: Dialogue
+      }
+    }
+  | { readonly at: number; readonly name: "characterConfigChanged"; readonly data: CharacterProviderConfig }
+  | {
+      readonly at: number
+      readonly name: "characterConversationsChanged"
+      readonly data: { readonly reason: string; readonly conversation?: string }
+    }
 
 /** Publishes `window.kurisuHarness` while the Ipc is active, and withdraws it with the extension. */
 export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
@@ -29,6 +66,14 @@ export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
   createKeyed(kurisu, (client) => {
     client.on("executionChanged", (data) => keep({ at: Date.now(), name: "executionChanged", data }))
     client.on("observation", (data) => keep({ at: Date.now(), name: "observation", data }))
+    client.on("characterGenerationChanged", (data) =>
+      keep({ at: Date.now(), name: "characterGenerationChanged", data }),
+    )
+    client.on("characterDialogue", (data) => keep({ at: Date.now(), name: "characterDialogue", data }))
+    client.on("characterConfigChanged", (data) => keep({ at: Date.now(), name: "characterConfigChanged", data }))
+    client.on("characterConversationsChanged", (data) =>
+      keep({ at: Date.now(), name: "characterConversationsChanged", data }),
+    )
 
     Object.assign(window, {
       kurisuHarness: {
@@ -41,6 +86,19 @@ export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
         getActivity: client.getActivity,
         mode: client.mode,
         setMode: client.setMode,
+        getCharacterConfig: client.getCharacterConfig,
+        setCharacterConfig: client.setCharacterConfig,
+        getCharacterCapabilities: client.getCharacterCapabilities,
+        listCharacterPacks: client.listCharacterPacks,
+        selectCharacterPack: client.selectCharacterPack,
+        getCharacterAsset: client.getCharacterAsset,
+        listCharacterConversations: client.listCharacterConversations,
+        getCharacterConversation: client.getCharacterConversation,
+        createCharacterConversation: client.createCharacterConversation,
+        selectCharacterConversation: client.selectCharacterConversation,
+        deleteCharacterConversation: client.deleteCharacterConversation,
+        submitCharacterChat: client.submitCharacterChat,
+        cancelCharacterGeneration: client.cancelCharacterGeneration,
         /** Received events since `after` (epoch milliseconds). */
         events: (after = 0) => received.filter((item) => item.at > after),
       },
