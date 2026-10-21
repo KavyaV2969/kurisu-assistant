@@ -1,6 +1,7 @@
 import { createMemo, createSignal, type Accessor } from "solid-js"
 import type { IpcClient, Live, Persisted } from "../../sdk/core"
-import { card, type Pending, type RunCard } from "../agent"
+import { card, sameRunConfiguration, type Pending, type RunCard } from "../agent"
+import type { AgentPreferences } from "../contract"
 import type { Submitter, Sent } from "../submit"
 import type { Target } from "../task"
 import type { WindowState } from "../window"
@@ -12,6 +13,8 @@ type Companion = IpcClient<typeof KurisuCompanion.spec>
 export interface RemoteInput {
   readonly companion: Accessor<Live<Companion>>
   readonly shared: WindowState
+  /** Main's saved target for future sends. */
+  readonly preferences: Accessor<AgentPreferences | null | undefined>
   /** The persisted unconfirmed submission, the same global store every window reads. */
   readonly pending: Persisted<{ readonly submission: Pending | null }, { readonly submission: Pending | null }>
   readonly signal: AbortSignal
@@ -27,7 +30,8 @@ export interface RemoteInput {
  * @returns The submitter.
  */
 export function createRemoteSubmitter(input: RemoteInput): Submitter {
-  const [target, setTarget] = createSignal<Target>("continue")
+  const [choice, setChoice] = createSignal<{ target: Target; revision: number }>()
+  const setTarget = (target: Target) => setChoice({ target, revision: input.preferences()?.revision ?? 0 })
 
   const client = () => {
     const live = input.companion()
@@ -43,8 +47,24 @@ export function createRemoteSubmitter(input: RemoteInput): Submitter {
   }, undefined)
 
   const pending = () => input.pending.value.submission ?? undefined
+  const configuration = () => client()?.state()?.configuration ?? { state: "loading" as const }
 
-  const send = async (text: string, choice: { readonly target: Target; readonly run: RunCard["run"] | undefined }): Promise<Sent> => {
+  const target = (): Target => {
+    const resolved = configuration()
+    const previous = shown()
+
+    if (previous && resolved.state === "ready" && !sameRunConfiguration(previous.configuration, resolved.configuration))
+      return "new"
+
+    return choice()?.revision === (input.preferences()?.revision ?? 0)
+      ? (choice()?.target ?? "continue")
+      : (input.preferences()?.target ?? "continue")
+  }
+
+  const send = async (
+    text: string,
+    choice: { readonly target: Target; readonly run: RunCard["run"] | undefined },
+  ): Promise<Sent> => {
     const current = client()
 
     if (!current) return { message: input.t("connection.unavailable"), run: undefined }
@@ -54,7 +74,7 @@ export function createRemoteSubmitter(input: RemoteInput): Submitter {
 
       if (reply.run) {
         input.shared.select(reply.run)
-        setTarget("continue")
+        setChoice(undefined)
       }
 
       return { message: reply.message ?? undefined, run: reply.run ?? undefined }
@@ -64,7 +84,7 @@ export function createRemoteSubmitter(input: RemoteInput): Submitter {
   }
 
   return {
-    configuration: () => client()?.state()?.configuration ?? { state: "loading" },
+    configuration,
     shown,
     target,
     setTarget: (next) => setTarget(next),

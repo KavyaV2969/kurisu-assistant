@@ -2,7 +2,13 @@ import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
 import { Pending } from "./agent"
 import { CompanionPrefs, companionDefaults, KurisuCompanion } from "./companion/contract"
-import { CharacterProviderConfig, CharacterSettings, defaultCharacterSettings, Kurisu, PendingCharacterSend } from "./contract"
+import {
+  CharacterProviderConfig,
+  CharacterSettings,
+  defaultCharacterSettings,
+  Kurisu,
+  PendingCharacterSend,
+} from "./contract"
 import en from "./i18n/en"
 import { defaults, Prefs } from "./presentation"
 
@@ -10,6 +16,8 @@ export default Extension.define({
   id: "kurisu",
   provides: { kurisu: Kurisu, companion: KurisuCompanion },
   stores: {
+    // Raw versioned envelope: a newer or damaged record is preserved instead of reset.
+    agentPreferences: Store.main(Schema.Unknown, null),
     // Operating mode chosen by the user. Runs keep the configuration they were created with.
     mode: Store.main(Schema.Literals(["chat", "agent"]), "chat"),
     // Run/session associations as a versioned JSON envelope, decoded by execution/execution.ts. Raw JSON here keeps a

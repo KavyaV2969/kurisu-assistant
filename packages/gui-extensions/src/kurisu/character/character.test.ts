@@ -1,4 +1,4 @@
-﻿import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { Option, Schema } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -11,6 +11,7 @@ import { Scope } from "../../sdk/main"
 import type { Scope as ScopeType } from "../../sdk/main"
 import {
   CharacterFailure,
+  AgentPreferences,
   CharacterGenerationStatus,
   CharacterProviderConfig,
   CharacterStore,
@@ -62,7 +63,29 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
 
       if (pathname === "/api/model") return Response.json({ location: { directory: "/w" }, data: serviceModels })
 
-      if (pathname === "/api/model/default") return Response.json({ location: { directory: "/w" }, data: serviceModels[0] })
+      if (pathname === "/api/model/default")
+        return Response.json({ location: { directory: "/w" }, data: serviceModels[0] })
+
+      if (pathname === "/api/project")
+        return Response.json([{ canonical: process.cwd(), name: "Test project", headers: { secret: "agent-canary" } }])
+
+      if (pathname === "/api/agent")
+        return Response.json({
+          data: [
+            {
+              id: "build",
+              name: "Build",
+              mode: "primary",
+              hidden: false,
+              request: { headers: { secret: "agent-canary" } },
+            },
+          ],
+        })
+
+      if (pathname === "/api/location") return Response.json({ directory: process.cwd() })
+
+      if (pathname === "/api/config")
+        return Response.json([{ type: "document", info: { model: "openai/gpt-6-luna", default_agent: "build" } }])
 
       if (pathname !== "/api/experimental/generate") return new Response("not found", { status: 404 })
 
@@ -87,11 +110,12 @@ const serviceModels = [
     providerID: "anthropic",
     name: "Claude Sonnet",
     enabled: true,
+    variants: [{ id: "fast", headers: { secret: "agent-canary" } }],
     headers: { authorization: "Bearer canary-model-secret" },
     settings: { apiKey: "canary-model-secret" },
   },
-  { id: "gpt-6-luna", modelID: "gpt-6-luna", providerID: "openai", name: "GPT-6 Luna", enabled: true },
-  { id: "retired", modelID: "retired", providerID: "openai", name: "Retired", enabled: false },
+  { id: "gpt-6-luna", modelID: "gpt-6-luna", providerID: "openai", name: "GPT-6 Luna", enabled: true, variants: [] },
+  { id: "retired", modelID: "retired", providerID: "openai", name: "Retired", enabled: false, variants: [] },
 ]
 
 const generated = (text: string) =>
@@ -109,6 +133,8 @@ const unavailable = (message: string) =>
   })
 
 type Event = { readonly name: string; readonly payload: unknown }
+
+type RawAgentPreferences = { value: unknown }
 
 const GenerationStatusEvent = Schema.Struct({
   requestId: Schema.String,
@@ -146,7 +172,8 @@ const writePack = (
   prompts: Partial<Record<"core" | "chat" | "live" | "final", string>> = {},
   expressions: Record<string, string> = { neutral: "expressions/neutral.png" },
   fallback = "neutral",
-) => {  mkdirSync(root, { recursive: true })
+) => {
+  mkdirSync(root, { recursive: true })
   writeFileSync(
     join(root, "manifest.json"),
     JSON.stringify({
@@ -283,6 +310,7 @@ const start = async (
   let failWrites = options.failWrites === true
   const references = null
   let characterSettings: CharacterSettings = defaultCharacterSettings
+  const agentPreferences: RawAgentPreferences = { value: null }
 
   await setup({
     id: "kurisu",
@@ -291,6 +319,16 @@ const start = async (
     t: unused,
     plural: unused,
     stores: {
+      agentPreferences: {
+        get value() {
+          return agentPreferences.value
+        },
+        ready: () => true,
+        update: unused,
+        set: (value) => {
+          agentPreferences.value = value
+        },
+      },
       executionReferences: {
         get value() {
           return references
@@ -374,7 +412,8 @@ const start = async (
     lifecycle: { restart: unused },
     build: { version: "test", channel: "local", platform: "desktop", packaged: options.packaged === true },
     serverEndpoints: {
-      get: (id) => (id === "sidecar" ? { id, url: standUrl, headers: { authorization: "Bearer test" }, local: true } : undefined),
+      get: (id) =>
+        id === "sidecar" ? { id, url: standUrl, headers: { authorization: "Bearer test" }, local: true } : undefined,
     },
     windows: { get: unused, list: unused, focused: unused, on: () => () => undefined },
     embeds: { create: unused },
@@ -491,9 +530,78 @@ const pendingExchange = (requestId: string, requestKey: string, text: string, co
 })
 
 describe("character chat boundary", () => {
+  test("Agent settings reject stale revisions and invalid folders before service access", async () => {
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    const preferences = Schema.decodeUnknownSync(AgentPreferences)({ target: "continue", permissions: "ask", revision: 0, workspace: "relative" })
+
+    expect(await host.methods.setAgentPreferences(preferences, caller())).toEqual({ result: "rejected", reason: "invalid-workspace" })
+    expect(await host.methods.setAgentPreferences({ ...preferences, revision: 1 }, caller())).toEqual({ result: "rejected", reason: "stale-revision" })
+    expect(await host.methods.listAgentChoices({ workspace: "relative" }, caller())).toEqual({ result: "rejected", reason: "invalid-workspace" })
+    expect(stand.requests).toHaveLength(0)
+    await host.scope.close()
+  })
+
+  test("Agent preferences cross main with revision checks, safe choices and workspace validation", async () => {
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    const initial = await host.methods.getAgentPreferences(undefined, caller())
+    expect(initial).toEqual({ target: "continue", permissions: "ask", revision: 0 })
+    const listed = await host.methods.listAgentChoices({ workspace: process.cwd() }, caller())
+    expect(listed.result).toBe("listed")
+    expect(JSON.stringify(listed)).not.toContain("canary")
+    expect(JSON.stringify(listed)).not.toContain("headers")
+
+    if (listed.result !== "listed") throw new Error("Expected choices")
+    expect(listed.choices.models.map((model) => model.id)).toEqual(["claude-sonnet", "gpt-6-luna"])
+
+    const preferences = Schema.decodeUnknownSync(AgentPreferences)({
+      ...initial,
+      workspace: process.cwd(),
+      agent: "build",
+      model: { providerID: "anthropic", id: "claude-sonnet", variant: "fast" },
+    })
+
+    expect(await host.methods.setAgentPreferences(preferences, caller())).toMatchObject({
+      result: "saved",
+      preferences: { revision: 1 },
+    })
+    expect(await host.methods.getAgentPreferences(undefined, caller())).toMatchObject({
+      revision: 1,
+      workspace: process.cwd(),
+    })
+    expect(host.events.find((event) => event.name === "agentPreferencesChanged")?.payload).toEqual({ revision: 1 })
+    expect(await host.methods.setAgentPreferences(preferences, caller())).toEqual({
+      result: "rejected",
+      reason: "stale-revision",
+    })
+    expect(
+      await host.methods.setAgentPreferences({ ...preferences, revision: 1, workspace: "relative" }, caller()),
+    ).toEqual({ result: "rejected", reason: "invalid-workspace" })
+    expect(
+      await host.methods.setAgentPreferences(
+        {
+          ...preferences,
+          revision: 1,
+          model: Schema.decodeUnknownSync(AgentPreferences)({
+            ...preferences,
+            model: { providerID: "anthropic", id: "missing" },
+          }).model,
+        },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "invalid-model" })
+    await host.scope.close()
+  })
+
   test("reserves once, validates JSON, persists stable segment ids and reports derived capabilities", async () => {
     const packs = packRoot()
-    writePack(join(packs, "alpha"), { id: "alpha" }, {}, { neutral: "expressions/neutral.png", smile: "expressions/smile.png" })
+    writePack(
+      join(packs, "alpha"),
+      { id: "alpha" },
+      {},
+      { neutral: "expressions/neutral.png", smile: "expressions/smile.png" },
+    )
     process.env.KURISU_CHARACTERS_DIR = packs
 
     const stand = standFor(() =>
@@ -618,10 +726,7 @@ describe("character chat boundary", () => {
       status: "complete",
     })
     expect(
-      await host.methods.submitCharacterChat(
-        { requestKey: key("retry"), text: "changed", conversation },
-        caller(),
-      ),
+      await host.methods.submitCharacterChat({ requestKey: key("retry"), text: "changed", conversation }, caller()),
     ).toEqual({ result: "rejected", reason: "request-conflict" })
 
     const created = await host.methods.createCharacterConversation({ title: "Other" }, caller())
@@ -857,7 +962,9 @@ describe("character chat boundary", () => {
     const conversation = reservation(first).conversation
     await until(() => stand.requests.length === 1)
 
-    expect(await host.methods.submitCharacterChat({ requestKey: key("two"), text: "again", conversation }, caller())).toEqual({
+    expect(
+      await host.methods.submitCharacterChat({ requestKey: key("two"), text: "again", conversation }, caller()),
+    ).toEqual({
       result: "rejected",
       reason: "busy",
     })
@@ -1043,7 +1150,9 @@ describe("character chat boundary", () => {
       page: { messages: [{}, { status: "interrupted", reason: "interrupted" }] },
     })
 
-    expect(await host.methods.submitCharacterChat({ requestKey: key("cancel-write"), text: "hi" }, caller())).toMatchObject({
+    expect(
+      await host.methods.submitCharacterChat({ requestKey: key("cancel-write"), text: "hi" }, caller()),
+    ).toMatchObject({
       result: "settled",
       status: "interrupted",
     })
@@ -1293,7 +1402,11 @@ describe("character chat boundary", () => {
     process.env.KURISU_CHARACTERS_DIR = packRoot()
 
     const stand = standFor(() => dialogue())
-    const host = await start(stand.url, { pack: { id: "missing", version: "9.9.9" }, config: configuration({ id: "missing", version: "9.9.9" }) })
+
+    const host = await start(stand.url, {
+      pack: { id: "missing", version: "9.9.9" },
+      config: configuration({ id: "missing", version: "9.9.9" }),
+    })
 
     expect(await host.methods.submitCharacterChat({ requestKey: key("pack"), text: "hi" }, caller())).toEqual({
       result: "rejected",
@@ -1340,10 +1453,9 @@ describe("character chat boundary", () => {
     await host.methods.selectCharacterConversation({ conversation: created.conversation }, caller())
     await host.methods.deleteCharacterConversation({ conversation: created.conversation }, caller())
 
-    expect(host.events.filter((event) => event.name === "characterConfigChanged").map((event) => event.payload)).toMatchObject([
-      { revision: 1 },
-      { revision: 2, pack: { id: "alpha", version: "1.0.0" } },
-    ])
+    expect(
+      host.events.filter((event) => event.name === "characterConfigChanged").map((event) => event.payload),
+    ).toMatchObject([{ revision: 1 }, { revision: 2, pack: { id: "alpha", version: "1.0.0" } }])
     expect(
       host.events.filter((event) => event.name === "characterConversationsChanged").map((event) => event.payload),
     ).toEqual([
@@ -1405,7 +1517,10 @@ describe("character chat boundary", () => {
       fallbackExpression: "neutral",
     })
     expect(
-      await host.methods.getCharacterAsset({ pack: { id: "absent", version: "1.0.0" }, expression: "neutral" }, caller()),
+      await host.methods.getCharacterAsset(
+        { pack: { id: "absent", version: "1.0.0" }, expression: "neutral" },
+        caller(),
+      ),
     ).toEqual({
       result: "unavailable",
       reason: "pack-unavailable",
@@ -1609,14 +1724,22 @@ describe("character memory boundary", () => {
 
     expect(
       await host.methods.upsertCharacterPreference(
-        { text: "in a missing conversation", source: "user-entered", scope: { kind: "conversation", conversation: "ccv_missing" } },
+        {
+          text: "in a missing conversation",
+          source: "user-entered",
+          scope: { kind: "conversation", conversation: "ccv_missing" },
+        },
         caller(),
       ),
     ).toEqual({ result: "rejected", reason: "unknown-conversation" })
 
     expect(
       await host.methods.upsertCharacterPreference(
-        { text: "in a missing pack", source: "user-entered", scope: { kind: "pack", pack: { id: "missing", version: "1.0.0" } } },
+        {
+          text: "in a missing pack",
+          source: "user-entered",
+          scope: { kind: "pack", pack: { id: "missing", version: "1.0.0" } },
+        },
         caller(),
       ),
     ).toEqual({ result: "rejected", reason: "unknown-record" })

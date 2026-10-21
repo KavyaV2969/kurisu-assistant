@@ -6,7 +6,7 @@ import { trayIcon, trayIconWaiting } from "./tray-icon"
 
 /** The summonable companion's sizes, DIPs (SPEC.md §3.5). */
 export const launcherSizes = {
-  collapsed: { width: 780, height: 76 },
+  collapsed: { width: 780, height: 112 },
   expanded: { width: 960, height: 600 },
 } as const
 
@@ -127,7 +127,6 @@ export function createLauncher(input: LauncherInput): Launcher {
   const target = () => input.windows.focused() ?? input.windows.list()[0]
   // Where the user last left each size, so moving or resizing the companion sticks for this session.
   const placed = new Map<"collapsed" | "expanded", Rect>()
-
 
   const set = (next: LauncherState) => {
     if (next === state) return

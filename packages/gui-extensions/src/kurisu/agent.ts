@@ -12,6 +12,7 @@ import {
   type RunSummary,
   type SubmissionId,
   type WithheldReason,
+  type AgentPreferences,
 } from "./contract"
 
 /**
@@ -31,6 +32,8 @@ export interface ConfigurationSource {
   readonly config: unknown
   /** The execution environment label. */
   readonly environment: string
+  /** Explicit future-task selections, validated in main before persistence. */
+  readonly override?: AgentPreferences
 }
 
 /**
@@ -66,12 +69,14 @@ const Layers = Schema.Array(
  * @returns The configuration, or why there is none.
  */
 export function resolveConfiguration(source: ConfigurationSource): ResolvedConfiguration {
+  const workspace = source.override?.workspace ?? source.workspace
+
   if (!source.server) return { state: "missing", missing: "server" }
 
-  if (!source.workspace) return { state: "missing", missing: "workspace" }
+  if (!workspace) return { state: "missing", missing: "workspace" }
 
   // The contract's AbsolutePath is a label only, so check it here: a drive path, a UNC path or a POSIX root.
-  if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(source.workspace)) return { state: "missing", missing: "invalid" }
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(workspace)) return { state: "missing", missing: "invalid" }
 
   if (source.config === undefined) return { state: "loading" }
   const layers = Option.getOrUndefined(Schema.decodeUnknownOption(Layers)(source.config))
@@ -91,21 +96,29 @@ export function resolveConfiguration(source: ConfigurationSource): ResolvedConfi
       ? undefined
       : Option.getOrUndefined(Schema.decodeUnknownOption(ConfigModel.Selection)(config.model))
 
-  if (!selected) return { state: "missing", missing: "model" }
+  if (!selected && !source.override?.model) return { state: "missing", missing: "model" }
+  const model = selected ? { providerID: selected.providerID, id: selected.model } : undefined
 
   const decoded = Schema.decodeUnknownOption(RunConfiguration)({
     target: { backend: "opencode", server: source.server, environment: source.environment },
-    workspace: source.workspace,
-    agent: config.agent ?? "build",
+    workspace,
+    agent: source.override?.agent ?? config.agent ?? "build",
     model:
-      selected.variant === undefined
-        ? { providerID: selected.providerID, id: selected.model }
-        : { providerID: selected.providerID, id: selected.model, variant: selected.variant },
+      source.override?.model ??
+      (model && selected?.variant !== undefined ? { ...model, variant: selected.variant } : model),
     // Config permissions already apply to every agent natively; repeating them as run rules would duplicate them.
-    permissions: [],
+    permissions:
+      source.override?.permissions === "ask"
+        ? [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "shell", resource: "*", effect: "ask" },
+          ]
+        : [],
   })
 
-  return Option.isSome(decoded) ? { state: "ready", configuration: decoded.value } : { state: "missing", missing: "invalid" }
+  return Option.isSome(decoded)
+    ? { state: "ready", configuration: decoded.value }
+    : { state: "missing", missing: "invalid" }
 }
 
 /**
@@ -118,6 +131,27 @@ export function modelLabel(configuration: RunConfiguration): string {
   const { providerID, id, variant } = configuration.model
 
   return `${providerID}/${id}${variant ? `#${variant}` : ""}`
+}
+
+/** A continuation reuses only an identical configuration; otherwise the next send starts a new task. */
+export function sameRunConfiguration(left: RunConfiguration, right: RunConfiguration) {
+  return (
+    left.workspace === right.workspace &&
+    left.agent === right.agent &&
+    left.target.backend === right.target.backend &&
+    left.target.server === right.target.server &&
+    left.target.environment === right.target.environment &&
+    left.model.providerID === right.model.providerID &&
+    left.model.id === right.model.id &&
+    left.model.variant === right.model.variant &&
+    left.permissions.length === right.permissions.length &&
+    left.permissions.every(
+      (rule, index) =>
+        rule.action === right.permissions[index]?.action &&
+        rule.resource === right.permissions[index]?.resource &&
+        rule.effect === right.permissions[index]?.effect,
+    )
+  )
 }
 
 // Submission ------------------------------------------------------------------------------------------------------
@@ -339,7 +373,12 @@ const pending = (interaction: Interaction): PendingInteraction => {
     return { ...base, id: interaction.request, title: interaction.action, details: interaction.resources }
 
   if (interaction.kind === "question")
-    return { ...base, id: interaction.form, title: interaction.title, details: interaction.questions.map((item) => item.question) }
+    return {
+      ...base,
+      id: interaction.form,
+      title: interaction.title,
+      details: interaction.questions.map((item) => item.question),
+    }
 
   return { ...base, id: interaction.form, title: interaction.title, details: [] }
 }
@@ -406,7 +445,8 @@ export function card(snapshot: ExecutionSnapshot, previous?: RunCard): RunCard {
     interactionTotal: snapshot.interactionTotal,
     interruption: stop,
     interruptible: active && !!snapshot.submission && (stop === undefined || stop === "not-sent" || stop === "idle"),
-    withheld: snapshot.observation.eligibility.state === "withheld" ? snapshot.observation.eligibility.reason : undefined,
+    withheld:
+      snapshot.observation.eligibility.state === "withheld" ? snapshot.observation.eligibility.reason : undefined,
     report: snapshot.report.state,
     reportVersion: snapshot.report.version,
     gaps: snapshot.gaps.length,
@@ -425,10 +465,20 @@ export function card(snapshot: ExecutionSnapshot, previous?: RunCard): RunCard {
 export function mood(shown: RunCard | undefined): "thinking" | "worried" | undefined {
   if (!shown) return undefined
 
-  if (shown.status === "queued" || shown.status === "starting" || shown.status === "running" || shown.status === "preparing")
+  if (
+    shown.status === "queued" ||
+    shown.status === "starting" ||
+    shown.status === "running" ||
+    shown.status === "preparing"
+  )
     return "thinking"
 
-  if (shown.status === "error" || shown.status === "unknown" || shown.status === "suspended" || shown.status === "blocked")
+  if (
+    shown.status === "error" ||
+    shown.status === "unknown" ||
+    shown.status === "suspended" ||
+    shown.status === "blocked"
+  )
     return "worried"
 
   return undefined
@@ -474,7 +524,10 @@ export function update(
  * @returns The newest run, if any.
  */
 export function newest(runs: readonly RunSummary[]): RunSummary | undefined {
-  return runs.reduce<RunSummary | undefined>((best, run) => (best && best.created >= run.created ? best : run), undefined)
+  return runs.reduce<RunSummary | undefined>(
+    (best, run) => (best && best.created >= run.created ? best : run),
+    undefined,
+  )
 }
 
 /** A report the user opened, bound to the run and submission it belongs to. */

@@ -10,4 +10,7 @@ Data-only pack: manifest, prompts, expression PNGs, optional audio. Assets resol
 
 Expressions: neutral, thinking, smug, annoyed, happy, embarrassed, worried.
 
+The bundled expression PNGs are 512px copies of the final artwork, optimised losslessly after resizing to fit the
+pack's 512 KiB per-image IPC limit. The panel, companion and taskbar icon use the same pack assets.
+
 See `docs/kurisu/character-packs.md` for validation, selection and failure behaviour.

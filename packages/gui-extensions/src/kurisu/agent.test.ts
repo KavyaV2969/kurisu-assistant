@@ -8,13 +8,23 @@ import {
   openedFor,
   plan,
   resolveConfiguration,
+  sameRunConfiguration,
   update,
   type ConfigurationSource,
   type Draft,
   type ResolvedConfiguration,
   type RunStatus,
 } from "./agent"
-import { ExecutionSnapshot, Interaction, Report, RunConfiguration, RunId, RunSummary, SubmitRequest } from "./contract"
+import {
+  AgentPreferences,
+  ExecutionSnapshot,
+  Interaction,
+  Report,
+  RunConfiguration,
+  RunId,
+  RunSummary,
+  SubmitRequest,
+} from "./contract"
 
 const server = "sidecar"
 
@@ -36,7 +46,8 @@ const permission = (state: "pending" | "gone", resources = ["src/build.ts"]): ty
   action: "edit",
   resources,
   attribution: { session, role: "run", certainty: "exact" },
-  status: state === "pending" ? { state: "pending", since: 1_000 } : { state: "gone", at: 1_000, disposition: "unknown" },
+  status:
+    state === "pending" ? { state: "pending", since: 1_000 } : { state: "gone", at: 1_000, disposition: "unknown" },
   observedAt: 1_000,
   complete: true,
 })
@@ -74,10 +85,76 @@ const base = {
   assessment: { state: "unassessed" },
 } satisfies typeof ExecutionSnapshot.Encoded
 
-const snapshot = (fields: Fields = {}) =>
-  Schema.decodeUnknownSync(ExecutionSnapshot)({ ...base, ...fields })
+const snapshot = (fields: Fields = {}) => Schema.decodeUnknownSync(ExecutionSnapshot)({ ...base, ...fields })
 
 describe("configuration", () => {
+  test("future-task overrides merge independently and changed configuration cannot continue an old run", () => {
+    const base = {
+      server,
+      workspace: configuration.workspace,
+      environment: "local",
+      config: [{ type: "document", info: { model: "kurisu-mock/scripted" } }],
+    }
+
+    const defaults = { target: "continue", permissions: "project", revision: 0 }
+
+    const cases = [
+      { patch: { workspace: "C:\\other" }, expected: { workspace: "C:\\other" } },
+      { patch: { agent: "plan" }, expected: { agent: "plan" } },
+      {
+        patch: { model: { providerID: "other", id: "model", variant: "fast" } },
+        expected: { model: { providerID: "other", id: "model", variant: "fast" } },
+      },
+      {
+        patch: { permissions: "ask" },
+        expected: {
+          permissions: [
+            { action: "edit", resource: "*", effect: "ask" },
+            { action: "shell", resource: "*", effect: "ask" },
+          ],
+        },
+      },
+      {
+        patch: {
+          workspace: "C:\\other",
+          agent: "plan",
+          model: { providerID: "other", id: "model" },
+          permissions: "ask",
+        },
+        expected: { workspace: "C:\\other", agent: "plan", model: { providerID: "other", id: "model" } },
+      },
+    ]
+
+    cases.forEach(({ patch, expected }) => {
+      const resolved = resolveConfiguration({
+        ...base,
+        override: Schema.decodeUnknownSync(AgentPreferences)({ ...defaults, ...patch }),
+      })
+
+      expect(resolved).toMatchObject({ state: "ready", configuration: expected })
+
+      if (resolved.state !== "ready") throw new Error("Expected ready configuration")
+      expect(sameRunConfiguration(configuration, resolved.configuration)).toBe(false)
+    })
+    expect(sameRunConfiguration(configuration, { ...configuration })).toBe(true)
+    expect(
+      resolveConfiguration({
+        ...base,
+        override: Schema.decodeUnknownSync(AgentPreferences)({ ...defaults, workspace: "relative" }),
+      }),
+    ).toEqual({ state: "missing", missing: "invalid" })
+    expect(
+      resolveConfiguration({
+        ...base,
+        config: [{ type: "document", info: {} }],
+        override: Schema.decodeUnknownSync(AgentPreferences)({
+          ...defaults,
+          model: { providerID: "other", id: "model" },
+        }),
+      }),
+    ).toMatchObject({ state: "ready", configuration: { model: { providerID: "other", id: "model" } } })
+  })
+
   const source = { server, workspace: "C:\\work\\game", environment: "local" }
 
   // The server's shape: config sources from lowest to highest priority.
@@ -89,7 +166,10 @@ describe("configuration", () => {
   test("the highest-priority source that sets the model or agent decides it", () => {
     const resolved = resolveConfiguration({
       ...source,
-      config: layers({ model: "other/model", default_agent: "build" }, { model: "kurisu-mock/scripted#fast", default_agent: "plan" }),
+      config: layers(
+        { model: "other/model", default_agent: "build" },
+        { model: "kurisu-mock/scripted#fast", default_agent: "plan" },
+      ),
     })
 
     expect(resolved).toEqual({
@@ -105,7 +185,9 @@ describe("configuration", () => {
   })
 
   test("the explicit model form works, and without a named agent it uses build", () => {
-    expect(resolveConfiguration({ ...source, config: layers({ model: { providerID: "kurisu-mock", model: "scripted" } }) })).toEqual({
+    expect(
+      resolveConfiguration({ ...source, config: layers({ model: { providerID: "kurisu-mock", model: "scripted" } }) }),
+    ).toEqual({
       state: "ready",
       configuration,
     })
@@ -115,10 +197,18 @@ describe("configuration", () => {
     ["no server", { ...source, server: undefined, config: layers() }, { state: "missing", missing: "server" }],
     ["no workspace", { ...source, workspace: undefined, config: layers() }, { state: "missing", missing: "workspace" }],
     ["config still loading", { ...source, config: undefined }, { state: "loading" }],
-    ["no default model", { ...source, config: layers({ default_agent: "build" }) }, { state: "missing", missing: "model" }],
+    [
+      "no default model",
+      { ...source, config: layers({ default_agent: "build" }) },
+      { state: "missing", missing: "model" },
+    ],
     ["a malformed model", { ...source, config: layers({ model: "no-slash" }) }, { state: "missing", missing: "model" }],
     ["an unexpected config shape", { ...source, config: { model: "a/b" } }, { state: "missing", missing: "invalid" }],
-    ["a relative workspace", { ...source, workspace: "game", config: layers({ model: "a/b" }) }, { state: "missing", missing: "invalid" }],
+    [
+      "a relative workspace",
+      { ...source, workspace: "game", config: layers({ model: "a/b" }) },
+      { state: "missing", missing: "invalid" },
+    ],
   ]
 
   test.each(cases)("%s is reported, never guessed", (_, input, expected) => {
@@ -165,7 +255,13 @@ describe("submission identity", () => {
 
   test("nothing to send to is reported, and a continuation carries no configuration", () => {
     expect(plan(undefined, "x", () => undefined, fresh)).toEqual({ kind: "unready" })
-    const built = plan(undefined, "Now run the tests", () => ({ kind: "continue-run", instruction: "Now run the tests", run: RunId.make("krn_01") }), fresh)
+
+    const built = plan(
+      undefined,
+      "Now run the tests",
+      () => ({ kind: "continue-run", instruction: "Now run the tests", run: RunId.make("krn_01") }),
+      fresh,
+    )
 
     if (built.kind !== "send") throw new Error(`expected send, got ${built.kind}`)
     expect(Object.keys(built.request).sort()).toEqual(["context", "instruction", "kind", "run", "submissionKey"])
@@ -189,12 +285,19 @@ describe("task card", () => {
       "interrupted",
       { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "interrupted", by: "user" } } },
     ],
-    [
-      "suspended",
-      { execution: { state: "suspended", since: 1_000, lastObservedAt: 1_000, cause: "process-lost" } },
-    ],
+    ["suspended", { execution: { state: "suspended", since: 1_000, lastObservedAt: 1_000, cause: "process-lost" } }],
     ["unknown", { execution: { state: "unknown", since: 1_000, reason: "disconnected" } }],
-    ["queued", { execution: { state: "not-started", lastObservedAt: 1_000 }, submission: { ...base.submission, admission: { state: "dispatching", at: 900 }, delivery: { state: "pending", source: "reply" } } }],
+    [
+      "queued",
+      {
+        execution: { state: "not-started", lastObservedAt: 1_000 },
+        submission: {
+          ...base.submission,
+          admission: { state: "dispatching", at: 900 },
+          delivery: { state: "pending", source: "reply" },
+        },
+      },
+    ],
     ["blocked", { preparation: { state: "blocked", at: 1_000, reason: "missing-session" } }],
   ]
 
@@ -299,11 +402,22 @@ describe("expression from facts", () => {
     ["running", { execution: { state: "running", since: 940, lastObservedAt: 1_000 } }, "thinking"],
     [
       "an error ending",
-      { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "error", error: { type: "E", message: "m" } } } },
+      {
+        execution: {
+          state: "ended",
+          at: 1_000,
+          lastObservedAt: 1_000,
+          end: { kind: "error", error: { type: "E", message: "m" } },
+        },
+      },
       "worried",
     ],
     ["an unknown state", { execution: { state: "unknown", since: 1_000, reason: "disconnected" } }, "worried"],
-    ["a turn that ended", { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "completed" } } }, undefined],
+    [
+      "a turn that ended",
+      { execution: { state: "ended", at: 1_000, lastObservedAt: 1_000, end: { kind: "completed" } } },
+      undefined,
+    ],
   ] as const)("%s reads as %p", (_, fields, expected) => {
     expect(mood(card(snapshot(fields)))).toBe(expected)
   })
@@ -321,7 +435,10 @@ describe("report binding", () => {
     const opened = { run: shown.run, submission: shown.submission, value: "report-1" }
 
     const continued = card(
-      snapshot({ submission: { ...base.submission, id: "ksb_02", key: "key-2" }, report: { state: "ready", version: 1 } }),
+      snapshot({
+        submission: { ...base.submission, id: "ksb_02", key: "key-2" },
+        report: { state: "ready", version: 1 },
+      }),
     )
 
     expect(openedFor(opened, shown)).toBe("report-1")

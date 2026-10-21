@@ -15,7 +15,10 @@ import { overlays, states } from "./states"
 export const SharedConfiguration = Schema.Union([
   Schema.Struct({ state: Schema.Literal("ready"), configuration: RunConfiguration }),
   Schema.Struct({ state: Schema.Literal("loading") }),
-  Schema.Struct({ state: Schema.Literal("missing"), missing: Schema.Literals(["server", "workspace", "model", "invalid"]) }),
+  Schema.Struct({
+    state: Schema.Literal("missing"),
+    missing: Schema.Literals(["server", "workspace", "model", "invalid"]),
+  }),
 ])
 
 export type SharedConfiguration = typeof SharedConfiguration.Type
@@ -48,6 +51,7 @@ export const CompanionView = Schema.Struct({
     Schema.Struct({
       state: Schema.Literals(["idle", "pending", "ready", "skipped", "failed", "invalidated"]),
       text: Schema.optional(Schema.String.check(Schema.isMaxLength(12_000))),
+      expression: Schema.optional(Schema.String),
       run: Schema.optional(RunId),
       submission: Schema.optional(SubmissionId),
     }),
@@ -121,7 +125,7 @@ export const LauncherReply = Schema.Struct({ message: Schema.NullOr(Schema.Strin
 export type LauncherReply = typeof LauncherReply.Type
 
 /** What a companion surface asks the app's main window to open. */
-export const OpenRequest = Schema.Literals(["full", "settings"])
+export const OpenRequest = Schema.Literals(["full", "settings", "opencode-settings"])
 
 export type OpenRequest = typeof OpenRequest.Type
 
@@ -142,6 +146,8 @@ export const KurisuCompanion = Ipc.define({
     pointer: { input: Schema.Boolean },
     /** Shows the companion's context menu at the pointer, over the calling companion window. */
     menu: {},
+    /** Opens OpenCode's full settings in its main window. */
+    openSettings: {},
     /** Moves the taskbar character's window while the user Alt-drags it (top-left, DIPs). Not saved. */
     move: { input: Point },
     /** The user dropped the taskbar character here (top-left, DIPs): kept on screen and saved. */

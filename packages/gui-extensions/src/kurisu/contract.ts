@@ -84,13 +84,7 @@ export type CharacterProviderConfig = typeof CharacterProviderConfig.Type
 
 // Character conversation (B3) ---------------------------------------------------------------------------------------
 /** The durable lifecycle of one chat request. Only `complete` has validated dialogue. */
-export const CharacterRequestStatus = Schema.Literals([
-  "pending",
-  "complete",
-  "failed",
-  "cancelled",
-  "interrupted",
-])
+export const CharacterRequestStatus = Schema.Literals(["pending", "complete", "failed", "cancelled", "interrupted"])
 
 export type CharacterRequestStatus = typeof CharacterRequestStatus.Type
 
@@ -306,6 +300,45 @@ export const RunConfiguration = Schema.Struct({
 })
 
 export type RunConfiguration = typeof RunConfiguration.Type
+
+/** Overrides for future tasks. Omitted selections inherit the chosen project's configuration. */
+export const AgentPreferences = Schema.Struct({
+  workspace: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(4096))),
+  target: Schema.Literals(["continue", "new"]),
+  agent: Schema.optional(RunConfiguration.fields.agent.check(Schema.isMinLength(1))),
+  model: Schema.optional(RunConfiguration.fields.model),
+  permissions: Schema.Literals(["ask", "project"]),
+  revision: NonNegativeInt,
+})
+
+export type AgentPreferences = typeof AgentPreferences.Type
+
+export const AgentPreferenceFailure = Schema.Literals([
+  "store-unreadable",
+  "stale-revision",
+  "invalid-workspace",
+  "invalid-agent",
+  "invalid-model",
+  "unavailable",
+  "storage-failure",
+])
+
+export const AgentChoices = Schema.Struct({
+  workspace: Schema.String,
+  projects: Schema.Array(Schema.Struct({ directory: Schema.String, name: Schema.String })),
+  agents: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  models: Schema.Array(
+    Schema.Struct({
+      providerID: Schema.String,
+      id: Schema.String,
+      name: Schema.String,
+      variants: Schema.Array(Schema.String),
+    }),
+  ),
+  defaults: Schema.Struct({ agent: Schema.String, model: Schema.optional(RunConfiguration.fields.model) }),
+})
+
+export type AgentChoices = typeof AgentChoices.Type
 
 const ContextText = Schema.Struct({
   text: Text(ExecutionLimits.contextText),
@@ -1124,7 +1157,6 @@ export const UnpinCharacterReportReply = Schema.Union([
   .check(WithinPayload)
 
 export type UnpinCharacterReportReply = typeof UnpinCharacterReportReply.Type
-
 
 // Operation payloads -------------------------------------------------------------------------------------------------
 
@@ -2061,6 +2093,30 @@ export type ListCharacterModelsReply = typeof ListCharacterModelsReply.Type
 export const Kurisu = Ipc.define({
   id: "kurisu",
   methods: {
+    /** Main-owned future-task overrides; null means a preserved unreadable store. */
+    getAgentPreferences: { output: Schema.NullOr(AgentPreferences) },
+    /** Replaces the whole preference record only at its expected revision. */
+    setAgentPreferences: {
+      input: AgentPreferences,
+      output: Schema.Union([
+        Schema.Struct({ result: Schema.Literal("saved"), preferences: AgentPreferences }),
+        Schema.Struct({ result: Schema.Literal("rejected"), reason: AgentPreferenceFailure }),
+      ]),
+    },
+    /** Lists safe display identities for one workspace, never provider settings. */
+    listAgentChoices: {
+      input: Schema.Struct({ workspace: Schema.optional(Schema.String) }),
+      output: Schema.Union([
+        Schema.Struct({ result: Schema.Literal("listed"), choices: AgentChoices }),
+        Schema.Struct({ result: Schema.Literal("rejected"), reason: AgentPreferenceFailure }),
+      ]),
+    },
+    /** Chooses a directory over the calling window; cancellation returns null. */
+    chooseWorkspaceFolder: { output: Schema.NullOr(Schema.String) },
+    /** Opens and focuses the independent Agent settings surface. */
+    openAgentSettings: {},
+    /** Closes the independent preferences window. */
+    closeAgentSettings: {},
     /**
      * Records an Agent-mode submission and returns once it is durable; preparation, dispatch, delivery and execution
      * continue in main and arrive by snapshot. A repeated key returns the original record and never sends again.
@@ -2178,6 +2234,8 @@ export const Kurisu = Ipc.define({
     getActivity: { input: GetActivityRequest, output: GetActivityReply },
   },
   events: {
+    /** Identity only; windows refresh their future-task configuration. */
+    agentPreferencesChanged: Schema.Struct({ revision: NonNegativeInt }),
     /** A run's snapshot changed. Reload with `getExecution`; events alone are not durable history. */
     executionChanged: ExecutionSnapshot,
     /** A live observation. Recovered history is never delivered here. */

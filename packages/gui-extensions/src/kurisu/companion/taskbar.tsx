@@ -3,6 +3,8 @@ import { createSignal, onCleanup, Show } from "solid-js"
 import type { IpcClient, Live } from "../../sdk/core"
 import { createKeyed } from "../../sdk/reactive"
 import type { ExecutionSnapshot } from "../contract"
+import type { Chat } from "../chat"
+import { Portrait } from "../portrait"
 import type { CompanionView, KurisuCompanion } from "./contract"
 import { Peek } from "./peek"
 import { PlaceholderRenderer } from "./placeholder"
@@ -34,6 +36,7 @@ const layout: Readonly<Record<CompanionView["edge"], string>> = {
 export default function Taskbar(props: {
   companion: Accessor<Live<Client>>
   name: string
+  chat: Chat
   run: Accessor<ExecutionSnapshot | undefined>
 }) {
   let renderer: CharacterRenderer | undefined
@@ -84,7 +87,12 @@ export default function Taskbar(props: {
     if (!event.altKey || event.button !== 0 || !character) return
     event.preventDefault()
     character.setPointerCapture(event.pointerId)
-    drag = { dx: event.screenX - window.screenX, dy: event.screenY - window.screenY, pointer: event.pointerId, moved: false }
+    drag = {
+      dx: event.screenX - window.screenX,
+      dy: event.screenY - window.screenY,
+      pointer: event.pointerId,
+      moved: false,
+    }
     setPeeking(false)
     renderer?.setGrabbed(true)
   }
@@ -193,6 +201,19 @@ export default function Taskbar(props: {
         <PlaceholderRenderer
           name={props.name}
           state={view()?.state}
+          portrait={(expression) => (
+            <Portrait
+              pack={props.chat.pack()}
+              expression={expression}
+              size="taskbar"
+              name={props.name}
+              label={props.name}
+              asset={props.chat.asset}
+              failed={props.chat.failed}
+              ensure={props.chat.ensureAsset}
+              onFailed={props.chat.failAsset}
+            />
+          )}
           controller={(next) => {
             renderer = next
             syncMotion()

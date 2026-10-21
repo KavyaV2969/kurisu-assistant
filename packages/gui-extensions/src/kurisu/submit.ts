@@ -1,10 +1,20 @@
 import { createMemo, createSignal, type Accessor } from "solid-js"
 import { createKeyed, type SetupContext } from "../sdk"
-import { card, plan, resolveConfiguration, type Draft, type Pending, type ResolvedConfiguration, type RunCard } from "./agent"
+import {
+  card,
+  plan,
+  resolveConfiguration,
+  sameRunConfiguration,
+  type Draft,
+  type Pending,
+  type ResolvedConfiguration,
+  type RunCard,
+} from "./agent"
 import type { RunId, SubmitRequest } from "./contract"
 import type definition from "./index"
 import type { Target } from "./task"
 import type { WindowState } from "./window"
+import { readAgentPreferences } from "./agent-preference-reader"
 
 /**
  * Agent-mode submission for one window: the configuration a new run would use, the task target, the persisted
@@ -73,12 +83,19 @@ export interface Sent {
  */
 export function createSubmitter(ctx: SetupContext<typeof definition>, shared: WindowState): Submitter {
   const kurisu = ctx.uses.kurisu
+  const preferences = readAgentPreferences(ctx)
   const session = () => ctx.sessions.current()
-  const server = () => session()?.server ?? ctx.servers.list().map((id) => ctx.servers.get(id)).find((item) => item?.builtin)
+
+  const server = () =>
+    session()?.server ??
+    ctx.servers
+      .list()
+      .map((id) => ctx.servers.get(id))
+      .find((item) => item?.builtin)
 
   // The workspace a new task would use: the routed session's directory, else the server's default location.
   const location = () => {
-    const directory = session()?.directory
+    const directory = preferences.latest?.workspace ?? session()?.directory
 
     return directory ? { directory } : undefined
   }
@@ -99,6 +116,9 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
   )
 
   const configuration = createMemo((): ResolvedConfiguration => {
+    if (preferences.loading || preferences.latest === undefined) return { state: "loading" }
+
+    if (preferences.latest === null) return { state: "missing", missing: "invalid" }
     const current = server()
     const ref = location()
     const workspace = ref?.directory ?? current?.data.location.info()?.directory
@@ -106,8 +126,11 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
     return resolveConfiguration({
       server: current?.id,
       workspace,
-      config: current?.connected ? current.data.location.config.list(ref ?? current.data.location.default()) : undefined,
+      config: current?.connected
+        ? current.data.location.config.list(ref ?? current.data.location.default())
+        : undefined,
       environment: "local",
+      override: preferences.latest,
     })
   })
 
@@ -118,7 +141,21 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
     return snapshot ? card(snapshot, previous) : undefined
   }, undefined)
 
-  const [target, setTarget] = createSignal<Target>("continue")
+  const [choice, setChoice] = createSignal<{ target: Target; revision: number }>()
+
+  const target = (): Target => {
+    const resolved = configuration()
+    const previous = shared.run()
+
+    if (previous && resolved.state === "ready" && !sameRunConfiguration(previous.requested, resolved.configuration))
+      return "new"
+
+    return choice()?.revision === (preferences.latest?.revision ?? 0)
+      ? (choice()?.target ?? "continue")
+      : (preferences.latest?.target ?? "continue")
+  }
+
+  const setTarget = (target: Target) => setChoice({ target, revision: preferences.latest?.revision ?? 0 })
   const pendingStore = ctx.stores.pending
   // The submission whose reply was lost. Stored, so a remount or reload keeps the same key and original target.
   const pending = () => pendingStore.value.submission ?? undefined
@@ -137,7 +174,7 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
       if (reply.result === "rejected") return { message: ctx.t(`agent.rejected.${reply.reason}`), run: undefined }
       // A confirmed submission selects its run on purpose; a later message continues it.
       shared.select(reply.run)
-      setTarget("continue")
+      setChoice(undefined)
 
       return { message: reply.duplicate ? ctx.t("agent.duplicate") : undefined, run: reply.run }
     } catch {
@@ -150,6 +187,16 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
     const live = kurisu()
 
     if (live.status !== "active") return { message: ctx.t("connection.unavailable"), run: undefined }
+    const selected = shared.run()
+
+    const fetched =
+      !pending() && choice.target === "continue" && choice.run && selected?.run !== choice.run
+        ? await live.value.getExecution({ run: choice.run }, { signal: ctx.signal }).catch(() => undefined)
+        : undefined
+
+    const previous = fetched?.result === "available" ? fetched.snapshot : selected
+
+    if (ctx.signal.aborted) return { message: undefined, run: undefined }
 
     const next = plan(
       pending(),
@@ -157,7 +204,15 @@ export function createSubmitter(ctx: SetupContext<typeof definition>, shared: Wi
       (): Draft | undefined => {
         const resolved = configuration()
 
-        if (choice.target === "continue" && choice.run) return { kind: "continue-run", instruction: text, run: choice.run }
+        // A continuation cannot carry new configuration. Changed selections always create a new task.
+        const unchanged =
+          previous &&
+          previous.run === choice.run &&
+          resolved.state === "ready" &&
+          sameRunConfiguration(previous.requested, resolved.configuration)
+
+        if (choice.target === "continue" && choice.run && unchanged)
+          return { kind: "continue-run", instruction: text, run: choice.run }
 
         return resolved.state === "ready"
           ? { kind: "new-run", instruction: text, configuration: resolved.configuration }

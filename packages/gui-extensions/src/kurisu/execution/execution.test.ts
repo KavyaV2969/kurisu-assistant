@@ -1700,6 +1700,7 @@ describe("submission", () => {
       t: unused,
       plural: unused,
       stores: {
+        agentPreferences: { value: null, ready: () => true, update: unused, set: unused },
         executionReferences: memory.store,
         mode: {
           get value() {

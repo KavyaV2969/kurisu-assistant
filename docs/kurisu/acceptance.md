@@ -770,3 +770,46 @@ fixture suites), the held-out prompt evaluation set, upstream cancellation traci
 **Not verified:** Alt+drag with a physical mouse (synthetic events drift as the window moves under them), the native
 menu popup itself, and the visual-novel shake by eye. During scripted runs the main window was sometimes minimised after
 the driver clicked in another window; no KURISU code minimises windows, but a hand check is worthwhile.
+
+## Minibar output, Agent settings and final artwork (21 October 2026)
+
+Implemented on `kurisu-consolidation`, following `plan-agent-settings-and-minibar.md`.
+Changes remain uncommitted: staging was denied when Git tried to create
+`C:/Users/Lenovo/Desktop/Kurisu/.git/worktrees/kurisu-final/index.lock`. The planned commit sequence could not be written
+from this runner; no push was attempted.
+
+- The collapsed bar stays collapsed after sending. Its single output prioritises send errors and unresolved sends,
+  then a waiting request, then the shown task's status with submission-matched narration or activity, then Conversation
+  thinking/reply text. Long text is ellipsised with the full text in its tooltip. The portrait follows the displayed
+  segment. Waiting requests open their owning OpenCode session and cannot be answered in the companion.
+- Agent settings opens in its own movable, resizable window from the companion's second-layer menu, both companion
+  headers, or the KURISU settings page. It offers project/folder, next-message target, agent, model, variant and permission
+  preset, plus OpenCode's own settings. Main stores versioned preferences, rejects stale revisions and invalid
+  selections, and publishes identity-only change events. Unreadable stored records are preserved.
+- Future-task configuration uses the chosen workspace's OpenCode defaults plus explicit overrides. A changed
+  configuration selects a new task; existing runs retain their immutable configuration. Per-message target choices
+  last for that send, then the saved target applies again. Unconfirmed submissions retain their exact retry identity.
+- All seven final expression images are bundled as 512×512 PNGs, 290,894–493,469 bytes each, within the existing
+  524,288-byte asset bound. The originals in `Pictures/kurisu/actual` were left unchanged. Taskbar, minibar and expanded
+  portraits share the pack artwork; Alt-drag shows the embarrassed expression.
+
+| Check | Result |
+|---|---|
+| Root `bun run check` | Pass: lint/SDK checks and 35 typecheck tasks. Existing repository lint warnings remain outside the changed files. |
+| `bun run lint:changed origin/main` | 0 problems. Uses this fork's integration base rather than the old plan's `origin/dev2`. |
+| `bun typecheck` in `packages/gui-extensions` | Pass. |
+| `bun run build` in `packages/app` | Pass, including the lazy Agent settings chunk. Existing CSS/build warnings remain. |
+| Focused configuration, preferences, minibar, remote-submit and IPC-contract tests | 68 pass. |
+| Main boundary: stale revision and relative workspace rejection before service access | Pass. |
+| Broader tests excluding HTTP-dependent suites | 300 pass; one pre-existing junction-containment test cannot create a junction (`EPERM`) in this runner. |
+| Mutation checks | Removing the minibar error-priority guard and the preference revision guard each makes its owning test fail; both restored. |
+| Production `loadPack` / `readPackAsset` checks | All seven images available, 512×512, within the byte limit. |
+| Full `bun test src/kurisu` and the new main HTTP fixture | Attempted; not green here. Even a minimal `Bun.serve` → `fetch(127.0.0.1)` check returns `ConnectionRefused`; HTTP-dependent tests cannot reach their fixtures. |
+| Isolated desktop smoke check | Blocked before launch. A CDP driver was prepared first, then `KURISU_DEV_ROOT=C:\workspace\kurisu-agent-check bun run kurisu:dev --mock` failed creating `C:\workspace` with `EPERM`; native directory creation was also denied. No desktop/service was started by this attempt. |
+
+**Still needs a desktop run outside this restricted runner:** send Conversation text from the collapsed bar and see
+its reply without expanding; observe Agent status followed by narration; open each settings entry point and the native
+folder picker; save another workspace/model/variant, check the next task card's requested configuration, and confirm
+the earlier task is unchanged. Exercise a waiting permission/question's Open button and verify the exact session.
+Check the artwork and narrow/wide layouts visually. Use only `bun run kurisu:dev` with an isolated profile, prepare
+the CDP driver before launching, and use in-page `element.click()` in companion windows.

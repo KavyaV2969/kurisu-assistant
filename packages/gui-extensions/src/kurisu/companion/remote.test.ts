@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import { createRoot } from "solid-js"
 import type { IpcClient, Live } from "../../sdk/core"
 import { Pending } from "../agent"
-import { RunId } from "../contract"
+import { RunId, type AgentPreferences } from "../contract"
 import type { WindowState } from "../window"
 import type { KurisuCompanion, LauncherReply, LauncherSubmission } from "./contract"
 import { createRemoteSubmitter } from "./remote"
@@ -13,7 +13,7 @@ type Companion = IpcClient<typeof KurisuCompanion.spec>
 const run = RunId.make("krn_01")
 
 // A companion window's submitter, with a stand-in Ipc client that records what it was asked to send.
-const setup = (answer: (submission: LauncherSubmission) => Promise<LauncherReply>, pendingText?: string) => {
+const setup = (answer: (submission: LauncherSubmission) => Promise<LauncherReply>, pendingText?: string, preferences?: AgentPreferences) => {
   const sent: LauncherSubmission[] = []
   const selected: string[] = []
 
@@ -52,6 +52,7 @@ const setup = (answer: (submission: LauncherSubmission) => Promise<LauncherReply
   const submitter = createRoot(() =>
     createRemoteSubmitter({
       companion: () => live,
+      preferences: () => preferences,
       shared,
       pending: store,
       signal: new AbortController().signal,
@@ -63,6 +64,16 @@ const setup = (answer: (submission: LauncherSubmission) => Promise<LauncherReply
 }
 
 describe("remote submitter", () => {
+  test("a per-send target overrides the saved default for just that message", async () => {
+    const { submitter, sent } = setup(async () => ({ message: null, run }), undefined, { target: "new", permissions: "ask", revision: 1 })
+
+    await submitter.submit("first")
+    submitter.setTarget("continue")
+    await submitter.submit("second")
+    await submitter.submit("third")
+    expect(sent.map((request) => request.target)).toEqual(["new", "continue", "new"])
+  })
+
   test("sends the task chosen in the companion and selects the run the app window confirmed", async () => {
     const { submitter, sent, selected } = setup(async () => ({ message: null, run }))
 

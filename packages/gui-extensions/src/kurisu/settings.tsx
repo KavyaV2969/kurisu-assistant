@@ -117,7 +117,9 @@ export default function SettingsView() {
 
       const reply = await client.selectCharacterPack({ id, version }, { signal: ctx.signal })
 
-      return reply.result === "selected" ? ctx.t("settings.pack.selected") : ctx.t(`settings.pack.rejected.${reply.reason}`)
+      return reply.result === "selected"
+        ? ctx.t("settings.pack.selected")
+        : ctx.t(`settings.pack.rejected.${reply.reason}`)
     })
 
   const saveSettings = (next: CharacterSettings) =>
@@ -297,9 +299,24 @@ export default function SettingsView() {
 
         <section class="settings-section" aria-label={ctx.t("settings.execution")}>
           <h3 class="settings-section-title">{ctx.t("settings.execution")}</h3>
+          <Button
+            size="small"
+            variant="ghost"
+            disabled={!live()}
+            onClick={() =>
+              void live()
+                ?.openAgentSettings()
+                .catch(() => setNotice(ctx.t("settings.saveFailed")))
+            }
+          >
+            {ctx.t("agent.settings.title")}
+          </Button>
           <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.execution.description")}</p>
           <div data-component="settings-list">
-            <Row title={ctx.t("settings.execution.backend")} description={ctx.t("settings.execution.backend.description")}>
+            <Row
+              title={ctx.t("settings.execution.backend")}
+              description={ctx.t("settings.execution.backend.description")}
+            >
               <span class="text-12-medium">OpenCode</span>
             </Row>
             <Row title={ctx.t("settings.execution.model")} description={ctx.t("settings.execution.model.description")}>
@@ -313,17 +330,26 @@ export default function SettingsView() {
         <section class="settings-section" aria-label={ctx.t("settings.destinations")}>
           <h3 class="settings-section-title">{ctx.t("settings.destinations")}</h3>
           <div data-component="settings-list">
-            <Row title={ctx.t("settings.destinations.character")} description={ctx.t("settings.destinations.character.description")}>
+            <Row
+              title={ctx.t("settings.destinations.character")}
+              description={ctx.t("settings.destinations.character.description")}
+            >
               <span class="text-12-medium">
                 {config.latest?.providerID ? config.latest.providerID : ctx.t("settings.destinations.none")}
               </span>
             </Row>
-            <Row title={ctx.t("settings.destinations.execution")} description={ctx.t("settings.destinations.execution.description")}>
+            <Row
+              title={ctx.t("settings.destinations.execution")}
+              description={ctx.t("settings.destinations.execution.description")}
+            >
               <span class="text-12-medium">
                 {executionModel()?.providerID ?? ctx.t("settings.execution.model.unknown")}
               </span>
             </Row>
-            <Row title={ctx.t("settings.destinations.speech")} description={ctx.t("settings.destinations.speech.description")}>
+            <Row
+              title={ctx.t("settings.destinations.speech")}
+              description={ctx.t("settings.destinations.speech.description")}
+            >
               <span class="text-12-medium">{ctx.t("settings.destinations.none")}</span>
             </Row>
           </div>
@@ -362,7 +388,12 @@ export default function SettingsView() {
                   value={limit() ?? String(current()?.hourlyRequestLimit ?? 0)}
                   onInput={(event) => setLimit(event.currentTarget.value)}
                 />
-                <Button size="small" variant="neutral" disabled={current() === undefined || saving()} onClick={applyLimit}>
+                <Button
+                  size="small"
+                  variant="neutral"
+                  disabled={current() === undefined || saving()}
+                  onClick={applyLimit}
+                >
                   {ctx.t("settings.character.save")}
                 </Button>
               </div>
@@ -370,12 +401,11 @@ export default function SettingsView() {
             <Show when={usage.latest}>
               {(value) => (
                 <>
-                  <Row
-                    title={ctx.t("settings.usage.window")}
-                    description={ctx.t("settings.usage.window.description")}
-                  >
+                  <Row title={ctx.t("settings.usage.window")} description={ctx.t("settings.usage.window.description")}>
                     <span class="text-12-medium">
-                      {value().limit > 0 ? `${value().windowRequests} / ${value().limit}` : String(value().windowRequests)}
+                      {value().limit > 0
+                        ? `${value().windowRequests} / ${value().limit}`
+                        : String(value().windowRequests)}
                       {value().refused > 0 ? ` · ${value().refused} ${ctx.t("settings.usage.refused")}` : ""}
                     </span>
                   </Row>

@@ -19,6 +19,7 @@ export const taskbarSize = { width: 300, height: 240 }
 type NarrationLine = {
   state: CharacterNarration["state"]
   text?: string
+  expression?: string
   run?: RunId
   submission?: SubmissionId
 }
@@ -29,8 +30,13 @@ type MutableCompanionView = { -readonly [K in keyof CompanionView]: CompanionVie
 const narrationView = (value: CharacterNarration): NarrationLine => {
   const result: NarrationLine = { state: value.state }
 
-  if (value.state === "ready" && value.dialogue)
-    result.text = value.dialogue.segments.map((segment) => segment.text).join(" ").slice(0, 12_000)
+  if (value.state === "ready" && value.dialogue) {
+    result.text = value.dialogue.segments
+      .map((segment) => segment.text)
+      .join(" ")
+      .slice(0, 12_000)
+    result.expression = value.dialogue.segments[0]?.expression
+  }
 
   if (value.run) result.run = value.run
 
@@ -64,11 +70,15 @@ export interface CompanionInput {
   session(target: { readonly server: string; readonly session: string }, window: number): void
   /** B's current live narration, for the companion's context line. */
   narration?(): CharacterNarration
+  /** Opens the independent execution preferences window. */
+  agentSettings?(): void
   now?(): number
 }
 
 /** The main-side companion: the single state machine, the taskbar window and the system sources that feed it. */
 export interface Companion {
+  /** Focuses OpenCode's main settings window. */
+  openSettings(): void
   /** The view windows render. */
   view(): CompanionView
   /**
@@ -414,6 +424,7 @@ export function createCompanion(input: CompanionInput): Companion {
   if (input.prefs.value.enabled) void openSurface()
 
   const companion: Companion = {
+    openSettings: () => focusMain("opencode-settings"),
     launcher,
     view,
     observe: (observation) => fromObservation(observation).forEach(dispatch),
@@ -431,6 +442,7 @@ export function createCompanion(input: CompanionInput): Companion {
 
       Menu.buildFromTemplate([
         { label: input.t("companion.menu.full"), click: () => focusMain("full") },
+        { label: input.t("agent.settings.title"), click: () => input.agentSettings?.() },
         {
           label: input.t("companion.menu.dnd"),
           type: "checkbox",

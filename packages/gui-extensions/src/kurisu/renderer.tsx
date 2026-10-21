@@ -31,6 +31,7 @@ const setup: Setup<typeof definition> = (ctx) => {
   const Taskbar = lazy(() => import("./companion/taskbar"))
   const Launcher = lazy(() => import("./companion/launcher"))
   const Settings = lazy(() => import("./settings"))
+  const AgentSettings = lazy(() => import("./agent-settings"))
   // The view is the extension's only heavy chunk; compile it while the app idles so the first open never blanks.
   onCleanup(onIdle(() => void View.preload()))
 
@@ -241,12 +242,26 @@ const setup: Setup<typeof definition> = (ctx) => {
     id: "taskbar",
     render: () => (
       <Suspense>
-        <Taskbar companion={companion} name={chat.pack().name ?? ctx.t("character.name")} run={shared.run} />
+        <Taskbar
+          companion={companion}
+          chat={chat}
+          name={chat.pack().name ?? ctx.t("character.name")}
+          run={shared.run}
+        />
       </Suspense>
     ),
   })
 
   // The summonable companion (SPEC.md Â§3.5): a command bar that expands; its window is opened by main (summon.ts).
+  ctx.add(Surface, {
+    id: "agent-settings",
+    render: () => (
+      <Suspense>
+        <AgentSettings />
+      </Suspense>
+    ),
+  })
+
   ctx.add(Surface, {
     id: "launcher",
     render: () => (
@@ -266,14 +281,16 @@ const setup: Setup<typeof definition> = (ctx) => {
   // Launcher text arrives in the app window it was forwarded to and goes through this window's submitter, the same
   // path as the panel; the answer goes back to the launcher.
   createKeyed(companion, (client) => {
-    client.on("forward", (request) =>
-      void submitter
-        .send(request.text, { target: request.target, run: request.run })
-        .then((sent) =>
-          client
-            .answer({ id: request.id, message: sent.message ?? null, run: sent.run ?? null }, { signal: ctx.signal })
-            .catch(() => undefined),
-        ),
+    client.on(
+      "forward",
+      (request) =>
+        void submitter
+          .send(request.text, { target: request.target, run: request.run })
+          .then((sent) =>
+            client
+              .answer({ id: request.id, message: sent.message ?? null, run: sent.run ?? null }, { signal: ctx.signal })
+              .catch(() => undefined),
+          ),
     )
     // "Technical details" from the companion: OpenCode's own interface on the run's session.
     client.on("session", (target) => {
@@ -293,7 +310,12 @@ const setup: Setup<typeof definition> = (ctx) => {
   // The companion asks the last focused main window to open KURISU's view or settings.
   createKeyed(
     companion,
-    (client) => void client.on("open", (request) => (request === "settings" ? ctx.layout.settings("kurisu") : open())),
+    (client) =>
+      void client.on("open", (request) => {
+        if (request === "opencode-settings") return ctx.layout.settings("general")
+
+        return request === "settings" ? ctx.layout.settings("kurisu") : open()
+      }),
   )
 
   ctx.add(Command, {

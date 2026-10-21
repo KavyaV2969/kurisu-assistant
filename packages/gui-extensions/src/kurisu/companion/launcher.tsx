@@ -1,7 +1,8 @@
 import { Button } from "@opencode/ui/button"
+import { IconButton } from "@opencode/ui/icon-button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import type { Accessor } from "solid-js"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import type { IpcClient, Live } from "../../sdk/core"
 import { createKeyed, createLatest } from "../../sdk/reactive"
 import { useExtension } from "../../sdk/solid"
@@ -15,6 +16,8 @@ import View from "../view"
 import type { WindowState } from "../window"
 import type { CompanionView, KurisuCompanion } from "./contract"
 import { createRemoteSubmitter } from "./remote"
+import { minibarLine } from "./minibar"
+import { readAgentPreferences } from "../agent-preference-reader"
 
 type Companion = IpcClient<typeof KurisuCompanion.spec>
 
@@ -59,21 +62,61 @@ export default function Launcher(props: {
   const view = () => companion()?.state()
   const mode = (): Mode | undefined => props.shared.chosen() ?? remote.latest
   const expanded = () => view()?.launcher === "expanded"
+  const preferences = readAgentPreferences(ctx)
 
   const submitter = createRemoteSubmitter({
     companion: props.companion,
     shared: props.shared,
+    preferences: () => preferences.latest,
     pending: ctx.stores.pending,
     signal: ctx.signal,
     t: (key) => ctx.t(key),
   })
+
+  const line = createMemo(() =>
+    minibarLine({
+      mode: mode(),
+      error: notice() ?? props.chat.error(),
+      pending:
+        mode() === "chat" && props.chat.pending()
+          ? ctx.t("chat.pending", { text: props.chat.pending()?.text ?? "" })
+          : mode() === "agent" && submitter.pending()
+            ? ctx.t("agent.pending.blocked")
+            : undefined,
+      shown: submitter.shown(),
+      narration: view()?.narration,
+      activity: (() => {
+        const activity = props.shared.activity().at(-1)
+
+        if (!activity) return undefined
+
+        if (activity.kind === "agent") return activity.text
+
+        if (activity.kind === "tool")
+          return [activity.name, activity.summary ?? activity.output].filter(Boolean).join(": ")
+
+        if (activity.kind === "request") return activity.summary
+
+        return ctx.t(activity.kind === "run" ? `activity.run.${activity.change}` : "activity.connection", {
+          change: activity.change,
+        })
+      })(),
+      entries: props.chat.entries(),
+      thinking: sending() || props.chat.generating() || props.chat.sending(),
+      status: ctx.t(`run.status.${submitter.shown()?.status ?? "ready"}`),
+      waiting: (title) => ctx.t("companion.launcher.waiting", { title }),
+      thinkingText: ctx.t("companion.launcher.thinking"),
+    }),
+  )
 
   // "OpenCode · project" from the shown task, else from the configuration a new task would use.
   const title = () => {
     const resolved = submitter.configuration()
 
     const configuration: RunConfiguration | undefined =
-      submitter.shown()?.configuration ?? (resolved.state === "ready" ? resolved.configuration : undefined)
+      (submitter.target() === "new" && resolved.state === "ready"
+        ? resolved.configuration
+        : submitter.shown()?.configuration) ?? (resolved.state === "ready" ? resolved.configuration : undefined)
 
     if (!configuration) return ctx.t("title")
 
@@ -108,12 +151,10 @@ export default function Launcher(props: {
 
     try {
       // Conversation keeps its own controller and durable admission path; Agent continues through the submitter.
-      const message =
-        mode() === "agent" ? await submitter.submit(value) : await props.chat.send(value)
+      const message = mode() === "agent" ? await submitter.submit(value) : await props.chat.send(value)
 
       if (message) return void setNotice(message)
       setText("")
-      call((client) => client.expand())
     } finally {
       if (!ctx.signal.aborted) setSending(false)
     }
@@ -132,6 +173,20 @@ export default function Launcher(props: {
   }
 
   // Each time the bar is summoned, its input takes focus.
+  createKeyed(
+    () => view()?.launcher === "collapsed",
+    (visible) => {
+      if (!visible) return
+      props.chat.mount()
+      onCleanup(() => props.chat.unmount())
+      createKeyed(
+        () => ({ mode: mode() ?? "chat", run: submitter.shown()?.run, submission: submitter.shown()?.submission }),
+        (target) => props.chat.present(target),
+        { equals: (a, b) => a.mode === b.mode && a.run === b.run && a.submission === b.submission },
+      )
+    },
+  )
+
   createKeyed(
     () => (view()?.launcher === "collapsed" ? view()?.revision : undefined),
     () => queueMicrotask(() => input?.focus()),
@@ -168,8 +223,25 @@ export default function Launcher(props: {
     </Button>
   )
 
+  const settings = () => (
+    <IconButton
+      icon="settings-gear"
+      variant="ghost"
+      size="small"
+      aria-label={ctx.t("agent.settings.title")}
+      title={ctx.t("agent.settings.title")}
+      disabled={props.kurisu().status !== "active"}
+      onClick={() => {
+        const client = active(props.kurisu())
+
+        if (client) void client.openAgentSettings().catch(() => setNotice(ctx.t("settings.saveFailed")))
+      }}
+    />
+  )
+
   const actions = (
     <>
+      {settings()}
       {menu()}
       <Button
         type="button"
@@ -195,36 +267,76 @@ export default function Launcher(props: {
   )
 
   return (
-    <div class="flex h-screen w-screen p-1" data-component="companion-launcher" data-launcher={view()?.launcher ?? "none"}>
+    <div
+      class="flex h-screen w-screen p-1"
+      data-component="companion-launcher"
+      data-launcher={view()?.launcher ?? "none"}
+    >
       <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-v2-border-border-base bg-v2-background-bg-layer-01 shadow-xl">
         <Show
           when={expanded()}
           fallback={
             <>
-              <Show when={notice()}>
-                {(message) => (
-                  <div role="alert" class="px-4 pt-2 text-12-regular text-amber-600">
-                    {message()}
-                  </div>
-                )}
-              </Show>
-              <Show when={mode() === "chat" ? props.chat.pending() : undefined}>
-                {(pending) => (
-                  <div role="status" class="flex flex-col gap-1 px-4 pt-2">
-                    <span class="text-12-regular">{ctx.t("chat.pending", { text: pending().text })}</span>
-                    <div class="flex gap-2">
-                      <Button type="button" size="small" variant="neutral" disabled={sending()} onClick={() => void retryChat()}>
+              <Show when={line().kind !== "none" ? line() : undefined}>
+                {(output) => (
+                  <div
+                    role="status"
+                    class="flex h-9 shrink-0 items-center gap-2 px-4 text-12-regular text-v2-text-text-base"
+                  >
+                    <span class="min-w-0 flex-1 truncate" title={output().kind !== "none" ? output().full : ""}>
+                      {output().kind !== "none" ? output().text : ""}
+                    </span>
+                    <Show when={output().kind === "waiting" ? output() : undefined}>
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="ghost"
+                        onClick={() => {
+                          const current = output()
+
+                          if (current.kind === "waiting")
+                            call(async (client) => {
+                              const opened = await client.openSession(current.request)
+
+                              if (!opened && !ctx.signal.aborted) setNotice(ctx.t("companion.launcher.noWindow"))
+                            })
+                        }}
+                      >
+                        {ctx.t("companion.launcher.open")}
+                      </Button>
+                    </Show>
+                    <Show when={mode() === "chat" ? props.chat.pending() : submitter.pending()}>
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="ghost"
+                        disabled={sending()}
+                        onClick={() => {
+                          if (mode() === "chat") void retryChat()
+                          else void submitter.retry().then(setNotice)
+                        }}
+                      >
                         {ctx.t("chat.pending.retry")}
                       </Button>
-                      <Button type="button" size="small" variant="ghost" disabled={sending()} onClick={() => props.chat.discard()}>
+                      <Button
+                        type="button"
+                        size="small"
+                        variant="ghost"
+                        disabled={sending()}
+                        onClick={() => {
+                          if (mode() === "chat") props.chat.discard()
+                          else submitter.discard()
+                          setNotice(undefined)
+                        }}
+                      >
                         {ctx.t("chat.pending.discard")}
                       </Button>
-                    </div>
+                    </Show>
                   </div>
                 )}
               </Show>
               <form
-                class="kurisu-drag flex h-[68px] shrink-0 items-center gap-3 px-3"
+                class="kurisu-drag flex h-[66px] shrink-0 items-center gap-3 px-3"
                 title={ctx.t("companion.launcher.drag")}
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -233,7 +345,11 @@ export default function Launcher(props: {
               >
                 <Portrait
                   pack={props.pack()}
-                  expression={expressionOf(view()?.revealed.state)}
+                  expression={
+                    line().kind !== "none"
+                      ? (line().expression ?? expressionOf(view()?.revealed.state))
+                      : expressionOf(view()?.revealed.state)
+                  }
                   name={props.name()}
                   label={ctx.t("companion.label", {
                     name: props.name(),
@@ -254,19 +370,25 @@ export default function Launcher(props: {
                   <SegmentedControlItem value="chat">{ctx.t("mode.chat")}</SegmentedControlItem>
                   <SegmentedControlItem value="agent">{ctx.t("mode.agent")}</SegmentedControlItem>
                 </SegmentedControl>
-                <input
-                  ref={input}
-                  class="min-w-0 flex-1 bg-transparent text-14-regular text-v2-text-text-base outline-none placeholder:text-v2-text-text-muted"
-                  aria-label={ctx.t("companion.launcher.placeholder")}
-                  placeholder={ctx.t("companion.launcher.placeholder")}
-                  value={text()}
-                  disabled={sending()}
-                  onInput={(event) => setText(event.currentTarget.value)}
-                />
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span class="truncate text-11-regular text-v2-text-text-muted" title={title()}>
+                    {title()}
+                  </span>
+                  <input
+                    ref={input}
+                    class="min-w-0 flex-1 bg-transparent text-14-regular text-v2-text-text-base outline-none placeholder:text-v2-text-text-muted"
+                    aria-label={ctx.t("companion.launcher.placeholder")}
+                    placeholder={ctx.t("companion.launcher.placeholder")}
+                    value={text()}
+                    disabled={sending()}
+                    onInput={(event) => setText(event.currentTarget.value)}
+                  />
+                </div>
                 <Button type="button" variant="ghost" size="small" onClick={() => call((client) => client.expand())}>
                   {ctx.t("companion.launcher.expand")}
                 </Button>
                 {menu()}
+                {settings()}
                 <Button type="button" variant="ghost" size="small" onClick={() => call((client) => client.dismiss())}>
                   {ctx.t("companion.launcher.close")}
                 </Button>

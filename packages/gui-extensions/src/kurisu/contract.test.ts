@@ -603,6 +603,12 @@ test("a character asset reply carries bounded PNG bytes or a fallback expression
 
 test("the live Kurisu Ipc exposes only its working operations", () => {
   expect(Object.keys(Kurisu.spec.methods)).toEqual([
+    "getAgentPreferences",
+    "setAgentPreferences",
+    "listAgentChoices",
+    "chooseWorkspaceFolder",
+    "openAgentSettings",
+    "closeAgentSettings",
     "submit",
     "interrupt",
     "getReport",
@@ -646,6 +652,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "getActivity",
   ])
   expect(Object.keys(Kurisu.spec.events)).toEqual([
+    "agentPreferencesChanged",
     "executionChanged",
     "observation",
     "characterGenerationChanged",

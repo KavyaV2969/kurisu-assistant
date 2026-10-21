@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js"
+import { createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 import { useExtension } from "../../sdk/solid"
 import type definition from "../index"
 import type { CharacterState, Overlay } from "./states"
@@ -70,6 +70,8 @@ export function PlaceholderRenderer(props: {
   name: string
   /** The state to start with. */
   state?: CharacterState
+  /** Pack portrait; emoji remains the fallback while a pack is unavailable. */
+  portrait?: (expression: string) => JSX.Element
   /** Receives the renderer once it is mounted. */
   controller(renderer: CharacterRenderer): void
 }) {
@@ -122,7 +124,12 @@ export function PlaceholderRenderer(props: {
   onCleanup(() => renderer.dispose())
 
   return (
-    <div ref={root} class="inline-flex flex-col items-center gap-1" data-component="companion-placeholder" data-state={state()}>
+    <div
+      ref={root}
+      class="inline-flex flex-col items-center gap-1"
+      data-component="companion-placeholder"
+      data-state={state()}
+    >
       <Show when={state() !== "hidden"}>
         <div
           ref={face}
@@ -135,9 +142,26 @@ export function PlaceholderRenderer(props: {
             "motion-reduce:animate-none": true,
           }}
         >
-          <span aria-hidden="true" class="kurisu-glitch">
-            {grabbed() ? grabbedFace : faces[state()]}
-          </span>
+          <Show
+            when={props.portrait}
+            fallback={
+              <span aria-hidden="true" class="kurisu-glitch">
+                {grabbed() ? grabbedFace : faces[state()]}
+              </span>
+            }
+          >
+            {(portrait) =>
+              portrait()(
+                grabbed()
+                  ? "embarrassed"
+                  : state() === "error" || state() === "needs_permission"
+                    ? "worried"
+                    : state() === "working" || state() === "long_task" || state() === "thinking"
+                      ? "thinking"
+                      : "neutral",
+              )
+            }
+          </Show>
           <span
             aria-hidden="true"
             class="absolute bottom-3 left-1/2 w-6 -translate-x-1/2 rounded-full bg-v2-text-text-base"

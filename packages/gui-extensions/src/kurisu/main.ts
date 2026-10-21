@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { createAgentSettings } from "./agent-main"
 import path from "node:path"
 import type { IpcProvider } from "../sdk"
 import type { MainSetup } from "../sdk/main"
@@ -27,7 +28,14 @@ import { createPresentation } from "./character/presentation"
 import { capabilitiesFor } from "./character/capabilities"
 import { createCharacterUsage } from "./character/usage"
 import { call, connect, decoded as decodedCall } from "./native"
-import { CharacterPackError, discoverCharacterPacks, hasPackAsset, loadPack, promptAvailable, readPackAsset } from "./character/pack"
+import {
+  CharacterPackError,
+  discoverCharacterPacks,
+  hasPackAsset,
+  loadPack,
+  promptAvailable,
+  readPackAsset,
+} from "./character/pack"
 import type { LoadedPack } from "./character/pack"
 import { decodeDialogue } from "./character/dialogue"
 import { assembleCharacterPrompt, repairInstruction } from "./character/prompts"
@@ -152,6 +160,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
   let companionProvider: IpcProvider<typeof KurisuCompanion.spec> | undefined
   let narration: ReturnType<typeof createNarration> | undefined
+  const agentSettings = createAgentSettings(ctx, (revision) => provider?.emit("agentPreferencesChanged", { revision }))
 
   // One capacity authority for Chat, Final and Live. Chat preempts optional narration; a slot is released only when
   // the request's transport finalizer runs.
@@ -196,6 +205,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     open: (request, window) => companionProvider?.emit("open", request, window),
     forward: (request, window) => companionProvider?.emit("forward", request, window),
     session: (target, window) => companionProvider?.emit("session", target, window),
+    agentSettings: () => agentSettings.openAgentSettings(),
     narration: () =>
       narration?.get() ?? {
         revision: 0,
@@ -436,8 +446,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     request: { readonly conversation?: string; readonly text: string },
     config: CharacterProviderConfig,
   ) => {
-    if (!existing.user.config || !sameConfiguration(existing.user.config, config))
-      return reject("request-conflict")
+    if (!existing.user.config || !sameConfiguration(existing.user.config, config)) return reject("request-conflict")
 
     if (request.conversation !== undefined && request.conversation !== existing.conversation.id)
       return reject("request-conflict")
@@ -453,8 +462,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       if (activeGenerations.has(requestId))
         return { result: "joined" as const, requestId, conversation: existing.conversation.id, revision }
 
-      if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted"))
-        return reject("storage-failure")
+      if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted")) return reject("storage-failure")
 
       conversationsChanged("settled", existing.conversation.id)
 
@@ -490,7 +498,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
     if (!settle(conversationId, requestId, "cancelled", "cancelled") && storedConversation(conversationId)) {
       logFailure(requestId, "storage-failure", config.revision, started)
-      emitStatus({ requestId, conversation: conversationId, pack: config.pack, status: "failed", revision: config.revision, reason: "storage-failure" })
+      emitStatus({
+        requestId,
+        conversation: conversationId,
+        pack: config.pack,
+        status: "failed",
+        revision: config.revision,
+        reason: "storage-failure",
+      })
 
       return
     }
@@ -697,6 +712,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   }
 
   provider = ctx.provide(Kurisu, {
+    ...agentSettings,
     submit: (request) => execution.submit(request),
     interrupt: (request) => execution.interrupt(request),
     getReport: (request) => execution.getReport(request),
@@ -1122,9 +1138,9 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       const conversation = request.conversation
         ? state.conversations.find((item) => item.id === request.conversation)
-        : (state.activeConversationId
-            ? state.conversations.find((item) => item.id === state.activeConversationId)
-            : undefined)
+        : state.activeConversationId
+          ? state.conversations.find((item) => item.id === state.activeConversationId)
+          : undefined
 
       if (request.conversation && !conversation) return reject("unknown-conversation")
 
@@ -1192,8 +1208,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         return reject("history-full")
       }
 
-      const target: CharacterConversation =
-        selected ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
+      const target: CharacterConversation = selected ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
 
       const requestId = newID("ccr")
       const timestamp = Date.now()
@@ -1220,13 +1235,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       const next: CharacterStore = {
         version: 2,
-        conversations: (selected
+        conversations: selected
           ? checked.conversations.map((item) =>
               item.id === target.id
                 ? { ...item, messages: [...item.messages, userMessage, pending], updatedAt: timestamp }
                 : item,
             )
-          : [...checked.conversations, { ...target, messages: [userMessage, pending], updatedAt: timestamp }]),
+          : [...checked.conversations, { ...target, messages: [userMessage, pending], updatedAt: timestamp }],
         activeConversationId: target.id,
       }
 
@@ -1240,7 +1255,12 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       const controller = new AbortController()
       conversationInFlight.add(target.id)
-      activeGenerations.set(requestId, { controller, conversation: target.id, revision: config.revision, slot: reservation })
+      activeGenerations.set(requestId, {
+        controller,
+        conversation: target.id,
+        revision: config.revision,
+        slot: reservation,
+      })
 
       if (!conversations.save(next)) {
         activeGenerations.delete(requestId)
@@ -1385,6 +1405,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     state: () => companion.view(),
     pointer: (inside, caller) => companion.pointer(caller.window, inside),
     menu: (_input, caller) => companion.menu(caller.window),
+    openSettings: () => companion.openSettings(),
     move: (point, caller) => companion.move(caller.window, point),
     moved: (point, caller) => companion.moved(caller.window, point),
     input: (event) => companion.input(event),

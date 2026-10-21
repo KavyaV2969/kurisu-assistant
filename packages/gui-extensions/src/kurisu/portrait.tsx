@@ -18,8 +18,8 @@ export function Portrait(props: {
   name: string
   /** Accessible description, e.g. "Kurisu, thinking". */
   label: string
-  /** `small` (default): the panel header. `large`: the summonable companion's portrait. */
-  size?: "small" | "large"
+  /** `small` (default): panel header; `large`: expanded portrait; `taskbar`: the summon icon. */
+  size?: "small" | "large" | "taskbar"
   /** The data URL main returned for one expression, if it has arrived. */
   asset(expression: Expression): string | undefined
   /** Whether that expression's image failed to decode in this view. */
@@ -74,7 +74,8 @@ export function Portrait(props: {
     <div
       class="flex shrink-0 items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
       classList={{
-        "size-12 rounded-full text-16-medium": props.size !== "large",
+        "size-12 rounded-full text-16-medium": props.size === undefined || props.size === "small",
+        "size-24 rounded-full text-16-medium": props.size === "taskbar",
         "size-52 rounded-3xl text-[72px]": props.size === "large",
       }}
       role="img"
@@ -85,7 +86,10 @@ export function Portrait(props: {
         <Show
           when={source()}
           fallback={
-            <span aria-hidden="true" classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}>
+            <span
+              aria-hidden="true"
+              classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}
+            >
               {glyph() ?? props.name.slice(0, 1)}
             </span>
           }
