@@ -452,6 +452,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     setSummaries(list.conversations)
     setDegraded(list.degraded !== undefined)
     setActive(list.activeConversationId)
+
+    if (mounts > 0) claim()
     await load(list.activeConversationId, "replace")
   }
 
