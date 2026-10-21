@@ -1677,6 +1677,8 @@ export const CharacterNarration = Schema.Struct({
   reason: Schema.optional(NarrationReason),
   generation: NonNegativeInt,
   configRevision: NonNegativeInt,
+  /** The request identity captured for this text: the native commentary key or the final report/version key. */
+  request: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(96))),
   run: Schema.optional(RunId),
   submission: Schema.optional(SubmissionId),
   pack: Schema.optional(CharacterPackRef),

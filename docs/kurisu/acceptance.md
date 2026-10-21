@@ -623,5 +623,7 @@ new bounded attempt after automatic exhaustion.
 cross-window freshness, the collapsed Chat path, the task-card narration and the matching peek; desktop storage delayed
 or failed during admission; two real windows; a real character provider/model Chat/Live/Final run and the held-out
 evaluation; upstream cancellation tracing through a slow local provider; installed `resources/characters` reachability;
-and packaged-app smoke. The narrator still exposes the pre-existing `now`/`generate` injection parameters; durable
-coverage should move to the registered main boundary and the owning clock controls rather than expanding those seams.
+and packaged-app smoke. Narration text is rendered statically in the task card; the Silent/VN reveal and sound
+entitlement are not yet driven by narration freshness. The narrator still exposes the pre-existing `now`/`generate`
+injection parameters; durable coverage should move to the registered main boundary and the owning clock controls rather
+than expanding those seams.

@@ -255,6 +255,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     current.reason === next.reason &&
     current.run === next.run &&
     current.submission === next.submission &&
+    current.request === next.request &&
     sameSource(current.source, next.source) &&
     current.dialogue === next.dialogue
 
@@ -410,6 +411,12 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   const candidate = (scope: Scope, observation: Commentary) => {
     if (!isTarget(scope) || !liveEligible(scope, observation)) return
 
+    // Final explanation supersedes routine Live work for the same submission: a live candidate never replaces it.
+    if (scope.pending?.kind === "final" || scope.inflight?.captured.kind === "final") return
+
+    if (scope.shown === "final" || (scope.narration.state === "ready" && scope.narration.source?.kind === "final"))
+      return
+
     const key = observationKey(observation)
 
     if (scope.seen.has(key)) return
@@ -560,7 +567,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
             revision: next.report.revision,
           }
 
-    show(scope, { state: "pending", ...identity(scope), source })
+    show(scope, { state: "pending", ...identity(scope), source, request: captured.requestKey })
 
     const finish = () => {
       if (scope.inflight?.controller === controller) scope.inflight = undefined
@@ -634,7 +641,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           return
         }
 
-        accepted(scope, decoded.dialogue, source)
+        accepted(scope, decoded.dialogue, source, captured.requestKey)
       })
       .catch((error: Error) => {
         if (!valid(scope, captured)) return
@@ -716,7 +723,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           return
         }
 
-        accepted(scope, decoded.dialogue, source)
+        accepted(scope, decoded.dialogue, source, captured.requestKey)
       })
       .catch((error: Error) => {
         if (!valid(scope, captured)) return
@@ -729,7 +736,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       })
   }
 
-  const accepted = (scope: Scope, dialogue: Dialogue, source: NarrationSource) => {
+  const accepted = (scope: Scope, dialogue: Dialogue, source: NarrationSource, request: string) => {
     // Outcome categories only: never the prompt, the source body or the generated text.
     if (source.kind === "final")
       input.log.write("info", "kurisu final narration ready", {
@@ -747,6 +754,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       state: "ready",
       ...identity(scope),
       source,
+      request,
       dialogue,
     })
   }
