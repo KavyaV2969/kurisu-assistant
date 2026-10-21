@@ -495,9 +495,10 @@ ownership or the native decision and was left outside C's projection/recovery ch
 
 ## Milestone B6+B7: conversation mode and live narration (21 October 2026)
 
-Fixture-verified on `dev2` at `9426cf9a94` plus this documentation change, after merging `origin/execution-closeout`
-(`d56cd22b88`) and resolving the five conflicts by combining A, B and C ownership: one execution owner, one character
-owner and A's companion. The branch is based on `origin/main` (`b33f2c35c9`), not an upstream branch.
+Fixture-verified on `dev2` on the B6+B7 series ending at `e24f852d53` (this documentation change follows it), after
+merging `origin/execution-closeout` (`d56cd22b88`) and resolving the five conflicts by combining A, B and C ownership: one
+execution owner, one character owner and A's companion. The branch is based on `origin/main` (`b33f2c35c9`), not an
+upstream branch.
 
 - **B6 controller:** `chat.ts` is the window's one Conversation controller. Panel, Home dialog and the summonable
   companion share it. It submits only through `submitCharacterChat`, keeps a separate persisted `characterPending`
