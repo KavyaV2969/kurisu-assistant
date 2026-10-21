@@ -204,7 +204,6 @@ export default function SettingsView() {
                 class={field}
                 aria-label={ctx.t("settings.character.pack")}
                 disabled={saving() || live() === undefined}
-                value={config.latest ? `${config.latest.pack.id}${SEPARATOR}${config.latest.pack.version}` : ""}
                 onChange={(event) => void choosePack(event.currentTarget.value)}
               >
                 <Show when={config.latest === undefined}>
@@ -212,7 +211,11 @@ export default function SettingsView() {
                 </Show>
                 <For each={packs.latest?.packs ?? []}>
                   {(pack) => (
-                    <option value={`${pack.id}${SEPARATOR}${pack.version}`} disabled={!pack.available}>
+                    <option
+                      value={`${pack.id}${SEPARATOR}${pack.version}`}
+                      disabled={!pack.available}
+                      selected={pack.id === config.latest?.pack.id && pack.version === config.latest.pack.version}
+                    >
                       {pack.name} · {pack.version}
                       {pack.available ? "" : ` · ${ctx.t("settings.character.pack.unavailable")}`}
                     </option>
@@ -247,7 +250,6 @@ export default function SettingsView() {
                     class={field}
                     aria-label={ctx.t("settings.character.model")}
                     disabled={saving()}
-                    value={`${selectedModel().providerID}${SEPARATOR}${selectedModel().modelID}`}
                     onChange={(event) => {
                       const [providerID, modelID] = event.currentTarget.value.split(SEPARATOR)
                       setProvider(providerID ?? "")
@@ -255,11 +257,17 @@ export default function SettingsView() {
                     }}
                   >
                     <Show when={selectedModel().providerID === ""}>
-                      <option value="">{ctx.t("settings.character.model.choose")}</option>
+                      <option value="" selected>
+                        {ctx.t("settings.character.model.choose")}
+                      </option>
                     </Show>
                     <For each={modelOptions()}>
                       {(option) => (
-                        <option value={`${option.providerID}${SEPARATOR}${option.modelID}`}>
+                        // Selection is per option: a select's value set before its options render would fall back to the first.
+                        <option
+                          value={`${option.providerID}${SEPARATOR}${option.modelID}`}
+                          selected={same(option, selectedModel())}
+                        >
                           {option.name || option.modelID} · {option.providerID}
                         </option>
                       )}

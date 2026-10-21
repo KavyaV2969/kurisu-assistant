@@ -1144,10 +1144,21 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       // Leaving a target stops its optional work and drops queued narration; its facts and budget stay bounded.
       for (const scope of scopes.values()) {
         if (isTarget(scope)) continue
+        const cut = scope.inflight?.captured.kind === "final" ? scope.shownReport : undefined
         stopInflight(scope)
         clearTimer(scope)
         scope.pending = undefined
         scope.preserving = false
+
+        // An attempt cut short by leaving produced no text: returning may try that version once more.
+        if (cut && scope.finalAttempted === cut.version) scope.finalAttempted = cut.version - 1
+
+        // Work stopped here can never settle this scope's read model, so it must not stay "pending" for a return.
+        if (scope.narration.state === "pending") {
+          scope.shown = undefined
+          scope.shownReport = undefined
+          scope.narration = idle(scope.run, scope.submission)
+        }
       }
 
       if (!next || next.mode !== "agent" || !next.run || !next.submission) {

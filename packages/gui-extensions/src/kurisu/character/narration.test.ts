@@ -946,6 +946,47 @@ describe("final narration", () => {
     expect(host.snapshots.at(-1)).toMatchObject({ state: "skipped", reason: "limit-reached" })
   })
 
+  test("leaving a task mid-explanation never leaves it pending; returning tries that version once more", async () => {
+    let call = 0
+    const held = Promise.withResolvers<void>()
+
+    const host = harness({
+      answer: async () => {
+        call += 1
+
+        if (call === 1) await held.promise
+
+        return reply()
+      },
+    })
+
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "pending" })
+
+    // The view goes away while the provider is still answering; the late answer is never published.
+    host.owner.target(undefined)
+    held.resolve()
+    await flush()
+    await flush()
+
+    expect(host.owner.get({ run: RunId.make("krn_1"), submission: SubmissionId.make("ksb_1") }).state).not.toBe(
+      "pending",
+    )
+
+    host.target({ generation: 2 })
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(2)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
+  })
+
   test("a task that finished in the background gets one final attempt when it is presented again", async () => {
     const host = harness()
     host.reports.set(1, report(1))
