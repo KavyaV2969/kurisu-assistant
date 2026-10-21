@@ -531,6 +531,8 @@ owner and A's companion. The branch is based on `origin/main` (`b33f2c35c9`), no
 | `bun typecheck` in `packages/gui-extensions` | Passed after the integration and B6/B7 changes |
 | `bun test src/kurisu` in `packages/gui-extensions` | **416 pass, 0 fail**, 22 files |
 | `bun run lint:changed origin/main` at the repository root | 0 problems across 99 changed files |
+| Affected Core suites after the merge | 266 pass, 0 fail across `session-execution`, `session-runner` and `session-runner-recorded` |
+| Desktop host/extension and packaging configuration | 48 pass, 0 fail across four files |
 | Foreground presentation through production registered methods | Owner transfer, non-owner release and clearing pass; events carry only view identity |
 | Live narration scheduling and invalidation | Eleven fixture tests cover eligibility, dedupe, flood replacement, five-second spacing, twelve-call budget, terminal/interaction/failure precedence, new submission reset, target/contention skips and configuration changes |
 | Storage degradation through reads | Reads with writes still disabled report `recovery-unwritten` and settle ownerless work in memory; restoring writes persists it and the same key is never re-sent |
@@ -542,3 +544,7 @@ cancellation tracing through a slow fake provider, installed-pack `resources/cha
 component or app e2e rendering of the new conversation toolbar, portraits, cross-window freshness or two-window sound
 ownership. The unit suite proves the registered main boundary and pure narrator policy, not that the renderer applies
 them; those remain explicit gates. No paid provider request was made and no everyday service was touched.
+
+The component-test attempt after installing the Playwright browser could not start Storybook: esbuild failed to resolve
+`lodash-es@4.18.1` files such as `toString.js` in the existing local `node_modules` before any KURISU test ran. That is a
+local dependency-install defect, not a KURISU assertion, and it is not presented as renderer evidence.
