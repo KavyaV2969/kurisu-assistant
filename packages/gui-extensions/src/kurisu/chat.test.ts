@@ -19,12 +19,18 @@ type Submitter = { current: Submit }
 const createHarness = () => {
   const listeners = new Map<string, Set<(value: GenerationEvent) => void>>()
   const submit: Submitter = { current: async () => ({ result: "rejected", reason: "busy" }) }
+  const assetRequests: string[] = []
 
   const emit = (name: string, value: GenerationEvent) => {
     for (const listener of listeners.get(name) ?? []) listener(value)
   }
 
   const client = {
+    getCharacterAsset: async (request: { readonly expression: string }) => {
+      assetRequests.push(request.expression)
+
+      return { result: "available" as const, mimeType: "image/png" as const, data: "AA==", bytes: 1, width: 1, height: 1 }
+    },
     getCharacterConfig: async () => ({
       providerID: "provider",
       modelID: "model",
@@ -72,7 +78,7 @@ const createHarness = () => {
     t: (key: string) => key,
   } as never
 
-  return { ctx, emit, submit, restart }
+  return { ctx, emit, submit, restart, assetRequests }
 }
 
 const flush = async () => {
@@ -171,5 +177,29 @@ test("a settled reply never means generating", async () => {
   await flush()
 
   expect(chat.generating()).toBe(false)
+  dispose()
+})
+
+test("a portrait that asks for art before the configuration loads still gets it once it arrives", async () => {
+  const host = createHarness()
+  let chat: ReturnType<typeof createChat> | undefined
+
+  const dispose = createRoot((stop) => {
+    chat = createChat(host.ctx)
+
+    return stop
+  })
+
+  if (!chat) throw new Error("expected a controller")
+
+  // The taskbar icon mounts at once, before the window has read the selected pack.
+  chat.ensureAsset("neutral")
+
+  expect(host.assetRequests).toEqual([])
+
+  await flush()
+
+  expect(host.assetRequests).toEqual(["neutral"])
+  expect(chat.asset("neutral")).toBe("data:image/png;base64,AA==")
   dispose()
 })

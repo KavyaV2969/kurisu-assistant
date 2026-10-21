@@ -158,7 +158,7 @@ export interface Chat {
 export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const kurisu = ctx.uses.kurisu
 
-  const [config, setConfigValue] = createSignal<CharacterProviderConfig>()
+  const [config, storeConfig] = createSignal<CharacterProviderConfig>()
   const [packs, setPacks] = createSignal<ListCharacterPacksReply>()
   const [summaries, setSummaries] = createSignal<readonly CharacterConversationSummary[]>([])
   const [active, setActive] = createSignal<string>()
@@ -184,6 +184,18 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   let refreshing = false
   let again = false
   const assetsLoading = new Set<string>()
+  // Expressions a portrait asked for before this window knew the selected pack; fetched once the configuration arrives.
+  const deferredAssets = new Set<string>()
+
+  // A portrait that mounts before the configuration loads asks once; its request is retried when the configuration
+  // arrives. Called where the configuration is set, so the retry never depends on an effect re-running.
+  const setConfigValue = (value: CharacterProviderConfig) => {
+    storeConfig(value)
+    const waiting = [...deferredAssets]
+    deferredAssets.clear()
+    waiting.forEach((expression) => ensureAsset(expression))
+  }
+
   /** A dialogue event that arrived before the page read could show its message. */
   const completed = new Map<string, NonNullable<CharacterMessage["segments"]>>()
   /** Requests whose durable outcome already arrived; a late page or admission reply never revives them. */
@@ -785,6 +797,43 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     }
   }
 
+  const ensureAsset = (expression: string) => {
+    const live = client()
+    const selected = config()
+
+    if (!live || !selected) {
+      deferredAssets.add(expression)
+
+      return
+    }
+
+    const key = assetKey(selected, expression)
+
+    if (assets().has(key) || assetsLoading.has(key)) return
+    assetsLoading.add(key)
+
+    void live
+      .getCharacterAsset({ pack: selected.pack, expression }, { signal: ctx.signal })
+      .then((reply) => {
+        const asset: Asset =
+          reply.result === "available" ? { url: `data:${reply.mimeType};base64,${reply.data}` } : { failed: true }
+
+        setAssets((current) => {
+          const next = new Map(current)
+          next.set(key, asset)
+
+          while (next.size > ASSETS) next.delete(next.keys().next().value ?? "")
+
+          return next
+        })
+      })
+      .catch(() => {
+        if (ctx.signal.aborted) return
+        setAssets((current) => new Map(current).set(key, { failed: true }))
+      })
+      .finally(() => assetsLoading.delete(key))
+  }
+
   return {
     connection,
     config,
@@ -1050,39 +1099,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     },
     asset: (expression) => assets().get(assetKey(config(), expression))?.url,
     failed: (expression) => assets().get(assetKey(config(), expression))?.failed === true,
-    ensureAsset(expression) {
-      const live = client()
-      const selected = config()
-
-      if (!live || !selected) return
-      const key = assetKey(selected, expression)
-
-      if (assets().has(key) || assetsLoading.has(key)) return
-      assetsLoading.add(key)
-
-      void live
-        .getCharacterAsset({ pack: selected.pack, expression }, { signal: ctx.signal })
-        .then((reply) => {
-          const asset: Asset =
-            reply.result === "available"
-              ? { url: `data:${reply.mimeType};base64,${reply.data}` }
-              : { failed: true }
-
-          setAssets((current) => {
-            const next = new Map(current)
-            next.set(key, asset)
-
-            while (next.size > ASSETS) next.delete(next.keys().next().value ?? "")
-
-            return next
-          })
-        })
-        .catch(() => {
-          if (ctx.signal.aborted) return
-          setAssets((current) => new Map(current).set(key, { failed: true }))
-        })
-        .finally(() => assetsLoading.delete(key))
-    },
+    ensureAsset,
     failAsset(expression) {
       const key = assetKey(config(), expression)
       setAssets((current) => new Map(current).set(key, { failed: true }))
