@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
-import { ServiceUnavailableError } from "@opencode/protocol/errors"
+import { ProviderNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type { Ipc, IpcImpl, IpcSpec, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
 import type { Scope as ScopeType } from "../../sdk/main"
@@ -54,6 +54,8 @@ type GeneratedBody = { readonly prompt: string; readonly model?: { readonly prov
 /** A loopback OpenCode service exposing only the generate route, recording what the client actually sent. */
 const standFor = (answer: (body: GeneratedBody, call: number) => Response | Promise<Response>) => {
   const requests: GeneratedBody[] = []
+  // Keys the service's credential route received, by integration id.
+  const keys: Array<{ readonly integration: string; readonly body: string }> = []
 
   const server = Bun.serve({
     port: 0,
@@ -84,6 +86,26 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
 
       if (pathname === "/api/location") return Response.json({ directory: process.cwd() })
 
+      // `openai` stores its key under its own id; `azure-openai` shares the `openai-account` integration.
+      const provider = pathname.match(/^\/api\/provider\/([^/]+)$/)?.[1]
+
+      if (provider === "openai" || provider === "azure-openai")
+        return Response.json({
+          location: { directory: process.cwd() },
+          data: provider === "openai" ? { id: "openai" } : { id: "azure-openai", integrationID: "openai-account" },
+        })
+
+      if (provider)
+        return Response.json(ProviderNotFoundError.make({ providerID: provider, message: "no such provider" }), { status: 404 })
+
+      const integration = pathname.match(/^\/api\/integration\/([^/]+)\/connect\/key$/)?.[1]
+
+      if (integration && incoming.method === "POST") {
+        keys.push({ integration, body: await incoming.text() })
+
+        return new Response(null, { status: 204 })
+      }
+
       if (pathname === "/api/config")
         return Response.json([{ type: "document", info: { model: "openai/gpt-6-luna", default_agent: "build" } }])
 
@@ -99,7 +121,7 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
 
   servers.push(server)
 
-  return { url: server.url.origin, requests }
+  return { url: server.url.origin, requests, keys }
 }
 
 /** The service's model listing, carrying provider settings the character settings must never receive. */
@@ -1860,5 +1882,28 @@ describe("character memory boundary", () => {
     expect(usage).toMatchObject({ limit: 1, windowRequests: 1, refused: 1, usage: "unknown" })
     expect(usage.lanes.find((lane) => lane.lane === "chat")).toMatchObject({ requests: 1, ready: 1 })
     expect(await host.methods.getCharacterSettings(undefined, caller())).toMatchObject({ finalNarration: false })
+  })
+  test("a provider key goes to OpenCode's credential store for that provider and nowhere else", async () => {
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    const canary = "sk-test-character-key-canary"
+
+    expect(await host.methods.setCharacterProviderKey({ providerID: "openai", key: canary }, caller())).toEqual({
+      result: "saved",
+    })
+    expect(await host.methods.setCharacterProviderKey({ providerID: "azure-openai", key: canary }, caller())).toEqual({
+      result: "saved",
+    })
+    expect(stand.keys.map((item) => item.integration)).toEqual(["openai", "openai-account"])
+    expect(stand.keys.every((item) => item.body.includes(canary))).toBe(true)
+
+    expect(await host.methods.setCharacterProviderKey({ providerID: "nobody", key: canary }, caller())).toEqual({
+      result: "rejected",
+      reason: "provider-unknown",
+    })
+    expect(stand.keys).toHaveLength(2)
+    expect(JSON.stringify(host.logs)).not.toContain(canary)
+    expect(JSON.stringify(host.events)).not.toContain(canary)
+    expect(JSON.stringify(await host.methods.getCharacterConfig(undefined, caller()))).not.toContain(canary)
   })
 })

@@ -82,6 +82,14 @@ const ServiceModels = Schema.Struct({ data: Schema.Array(ServiceModel) })
 
 const ServiceDefaultModel = Schema.Struct({ data: Schema.NullOr(ServiceModel) })
 
+/** The provider fields main needs to find where its key is stored. */
+const ServiceProvider = Schema.Struct({
+  data: Schema.Struct({
+    id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    integrationID: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  }),
+})
+
 /**
  * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive development override. A packaged app reads only its
  * bundled resource directory; a source run reads only `cwd/characters`. The launch directory never contributes persona
@@ -792,6 +800,43 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       return execution ? { ...reply, execution } : reply
+    },
+
+    setCharacterProviderKey: async (request, caller) => {
+      const connection = connect(ctx.serverEndpoints, LocalServer)
+
+      if (!connection) return { result: "rejected" as const, reason: "unavailable" as const }
+
+      const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
+
+      const provider = decodedCall(
+        await call(
+          (inner) => connection.client.provider.get({ providerID: request.providerID }, { signal: inner }),
+          signal,
+        ),
+        ServiceProvider,
+      )
+
+      if (!provider.ok)
+        return {
+          result: "rejected" as const,
+          reason: provider.rejected || provider.missing ? ("provider-unknown" as const) : ("unavailable" as const),
+        }
+
+      // A provider may share its credential with another integration, as OpenCode's own Providers settings resolve it.
+      const integrationID = provider.value.data.integrationID ?? provider.value.data.id
+
+      const saved = await call(
+        (inner) => connection.client.integration.connect.key({ integrationID, key: request.key }, { signal: inner }),
+        signal,
+      )
+
+      if (!saved.ok) return { result: "rejected" as const, reason: saved.rejected ? ("refused" as const) : ("unavailable" as const) }
+
+      // The provider id only: never the key.
+      ctx.log.write("info", "kurisu character provider key saved", { providerID: request.providerID })
+
+      return { result: "saved" as const }
     },
 
     listCharacterPacks: () => {

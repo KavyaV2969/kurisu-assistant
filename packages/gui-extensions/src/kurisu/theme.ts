@@ -96,14 +96,30 @@ body, button, input, textarea, select, code, pre, kbd {
 ${effects}`
 }
 
-// Frameless KURISU windows move by their headers; controls inside stay clickable. A brief teal channel split now and
-// then, and a short vertical shake per visual-novel blip; both stop under reduced motion and the glitch is mostly still.
+// Frameless KURISU windows move by their headers; controls inside stay clickable. The glitch jitters the art and flashes
+// two teal-tinted copies of it in shifting slices for about a third of a second every few seconds; the copies sit inside
+// the portrait, so its rounded crop cannot hide them. The visual-novel shake runs on a separate wrapper, because two
+// animations on one element replace each other. Everything stops under reduced motion.
 const effects = `@keyframes kurisu-glitch {
-  0%, 91%, 100% { transform: none; filter: drop-shadow(0 0 0 transparent); clip-path: none; }
-  92% { transform: translateX(-1px); filter: drop-shadow(2px 0 0 #19e6c8cc) drop-shadow(-1px 0 0 #3dff8a99); }
-  93% { transform: translateX(1px); clip-path: inset(18% 0 52% 0); filter: drop-shadow(-2px 0 0 #19e6c8cc); }
-  94% { transform: translateX(0); clip-path: inset(62% 0 8% 0); filter: drop-shadow(2px 0 0 #19e6c8aa); }
-  95% { transform: none; clip-path: none; filter: drop-shadow(1px 0 0 #19e6c866); }
+  0%, 89%, 97%, 100% { transform: none; }
+  90% { transform: translate(-2px, 0) skewX(-2deg); }
+  92% { transform: translate(2px, 1px); }
+  94% { transform: translate(-1px, -1px) skewX(1deg); }
+  96% { transform: translate(1px, 0); }
+}
+@keyframes kurisu-ghost-a {
+  0%, 89%, 97%, 100% { opacity: 0; transform: none; clip-path: inset(0 0 100% 0); }
+  90% { opacity: 0.85; transform: translateX(4px); clip-path: inset(10% 0 55% 0); }
+  92% { opacity: 0.7; transform: translateX(-3px); clip-path: inset(48% 0 20% 0); }
+  94% { opacity: 0.8; transform: translateX(5px); clip-path: inset(70% 0 4% 0); }
+  96% { opacity: 0.45; transform: translateX(-2px); clip-path: inset(28% 0 42% 0); }
+}
+@keyframes kurisu-ghost-b {
+  0%, 89%, 97%, 100% { opacity: 0; transform: none; clip-path: inset(100% 0 0 0); }
+  90% { opacity: 0.6; transform: translateX(-4px); clip-path: inset(62% 0 12% 0); }
+  92% { opacity: 0.75; transform: translateX(3px); clip-path: inset(5% 0 70% 0); }
+  94% { opacity: 0.5; transform: translateX(-5px); clip-path: inset(35% 0 38% 0); }
+  96% { opacity: 0.3; transform: translateX(2px); clip-path: inset(80% 0 2% 0); }
 }
 @keyframes kurisu-vibrate {
   0% { transform: translateY(0); }
@@ -118,11 +134,24 @@ const effects = `@keyframes kurisu-glitch {
   -webkit-app-region: no-drag;
 }
 .kurisu-glitch {
-  animation: kurisu-glitch 4.7s steps(1, end) infinite;
+  animation: kurisu-glitch 4.2s steps(1, end) infinite;
+}
+.kurisu-ghost {
+  pointer-events: none;
+  opacity: 0;
+  mix-blend-mode: screen;
+  filter: grayscale(1) brightness(1.15) sepia(1) hue-rotate(135deg) saturate(6);
+}
+.kurisu-ghost-a {
+  animation: kurisu-ghost-a 4.2s steps(1, end) infinite;
+}
+.kurisu-ghost-b {
+  animation: kurisu-ghost-b 4.2s steps(1, end) infinite;
 }
 .kurisu-vibrate {
   animation: kurisu-vibrate 70ms linear 1;
 }
 @media (prefers-reduced-motion: reduce) {
-  .kurisu-glitch, .kurisu-vibrate { animation: none !important; }
+  .kurisu-glitch, .kurisu-ghost, .kurisu-vibrate { animation: none !important; }
+  .kurisu-ghost { opacity: 0 !important; }
 }`

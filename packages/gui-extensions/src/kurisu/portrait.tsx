@@ -70,6 +70,37 @@ export function Portrait(props: {
 
   const glyph = () => props.pack.emoji?.[props.expression] ?? props.pack.emoji?.[props.pack.fallback]
 
+  // The art itself, and the two glitch copies drawn over it. Only the visible copy reports a decode failure.
+  const content = (ghost: boolean) => (
+    <Show
+      when={source()}
+      fallback={
+        <span
+          aria-hidden="true"
+          classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}
+        >
+          {glyph() ?? props.name.slice(0, 1)}
+        </span>
+      }
+    >
+      {(url) => (
+        <img
+          src={url()}
+          alt=""
+          class="size-full object-cover"
+          draggable={false}
+          onError={() => {
+            if (ghost) return
+
+            const expression = props.asset(props.expression) === url() ? props.expression : props.pack.fallback
+            props.onFailed(expression)
+            setLost((current) => new Set([...current, expression]))
+          }}
+        />
+      )}
+    </Show>
+  )
+
   return (
     <div
       class="flex shrink-0 items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
@@ -82,32 +113,16 @@ export function Portrait(props: {
       aria-label={props.label}
       data-expression={props.expression}
     >
-      <div ref={art} class="kurisu-glitch flex size-full items-center justify-center">
-        <Show
-          when={source()}
-          fallback={
-            <span
-              aria-hidden="true"
-              classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}
-            >
-              {glyph() ?? props.name.slice(0, 1)}
-            </span>
-          }
-        >
-          {(url) => (
-            <img
-              src={url()}
-              alt=""
-              class="size-full object-cover"
-              draggable={false}
-              onError={() => {
-                const expression = props.asset(props.expression) === url() ? props.expression : props.pack.fallback
-                props.onFailed(expression)
-                setLost((current) => new Set([...current, expression]))
-              }}
-            />
-          )}
-        </Show>
+      <div ref={art} class="flex size-full items-center justify-center">
+        <div class="kurisu-glitch relative flex size-full items-center justify-center">
+          {content(false)}
+          <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-a absolute inset-0 flex items-center justify-center">
+            {content(true)}
+          </div>
+          <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-b absolute inset-0 flex items-center justify-center">
+            {content(true)}
+          </div>
+        </div>
       </div>
     </div>
   )

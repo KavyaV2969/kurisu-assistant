@@ -621,6 +621,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "setCharacterSettings",
     "getCharacterUsage",
     "listCharacterModels",
+    "setCharacterProviderKey",
     "listCharacterPacks",
     "selectCharacterPack",
     "getCharacterAsset",

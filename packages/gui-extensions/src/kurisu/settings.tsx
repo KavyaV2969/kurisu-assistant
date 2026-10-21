@@ -26,6 +26,9 @@ export default function SettingsView() {
   const [provider, setProvider] = createSignal<string>()
   const [model, setModel] = createSignal<string>()
   const [limit, setLimit] = createSignal<string>()
+  // The key is held only while typed: it goes to main once and the field clears, whatever the answer.
+  const [keyProvider, setKeyProvider] = createSignal<string>()
+  const [key, setKey] = createSignal("")
   const [notice, setNotice] = createSignal<string>()
   const [saving, setSaving] = createSignal(false)
 
@@ -89,6 +92,25 @@ export default function SettingsView() {
       }
     }
   }
+
+  const saveKey = () =>
+    run(async () => {
+      const client = live()
+      const providerID = (keyProvider() ?? selectedModel().providerID).trim()
+      const value = key().trim()
+
+      setKey("")
+
+      if (!client) return ctx.t("settings.character.unavailable")
+
+      if (providerID === "" || value === "") return ctx.t("settings.character.key.required")
+
+      const reply = await client.setCharacterProviderKey({ providerID, key: value }, { signal: ctx.signal })
+
+      return reply.result === "saved"
+        ? ctx.t("settings.character.key.saved", { provider: providerID })
+        : ctx.t(`settings.character.key.rejected.${reply.reason}`)
+    })
 
   const saveCharacter = () =>
     run(async () => {
@@ -292,6 +314,41 @@ export default function SettingsView() {
                   </Button>
                 </div>
               </div>
+            </Row>
+            <Row title={ctx.t("settings.character.key")} description={ctx.t("settings.character.key.description")}>
+              <form
+                class="flex items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void saveKey()
+                }}
+              >
+                <input
+                  class="w-28 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                  aria-label={ctx.t("settings.character.provider")}
+                  placeholder={ctx.t("settings.character.provider.placeholder")}
+                  value={keyProvider() ?? selectedModel().providerID}
+                  onInput={(event) => setKeyProvider(event.currentTarget.value)}
+                />
+                <input
+                  type="password"
+                  autocomplete="off"
+                  spellcheck={false}
+                  class="w-44 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                  aria-label={ctx.t("settings.character.key")}
+                  placeholder={ctx.t("settings.character.key.placeholder")}
+                  value={key()}
+                  onInput={(event) => setKey(event.currentTarget.value)}
+                />
+                <Button
+                  type="submit"
+                  size="small"
+                  variant="neutral"
+                  disabled={saving() || live() === undefined || key().trim() === ""}
+                >
+                  {ctx.t("settings.character.key.save")}
+                </Button>
+              </form>
             </Row>
           </div>
           <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.character.credentials")}</p>

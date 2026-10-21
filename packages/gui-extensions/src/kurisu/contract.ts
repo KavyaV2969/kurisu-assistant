@@ -2084,6 +2084,30 @@ export const ListCharacterModelsReply = Schema.Union([
 
 export type ListCharacterModelsReply = typeof ListCharacterModelsReply.Type
 
+/**
+ * An API key for the character's provider. Main hands it straight to OpenCode's own credential store (the call its
+ * Providers settings use); KURISU never stores, logs or returns it.
+ */
+export const SetCharacterProviderKeyRequest = Schema.Struct({
+  providerID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  key: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+}).check(WithinPayload)
+
+export type SetCharacterProviderKeyRequest = typeof SetCharacterProviderKeyRequest.Type
+
+/** `provider-unknown`: the service has no such provider. `refused`: it rejected the key. `unavailable`: no answer. */
+export const SetCharacterProviderKeyReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("saved") }),
+  Schema.Struct({
+    result: Schema.Literal("rejected"),
+    reason: Schema.Literals(["provider-unknown", "refused", "unavailable"]),
+  }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type SetCharacterProviderKeyReply = typeof SetCharacterProviderKeyReply.Type
+
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
 /**
@@ -2150,6 +2174,8 @@ export const Kurisu = Ipc.define({
     getCharacterUsage: { output: CharacterUsage },
     /** Lists the models the local service offers and its default execution model, without credentials. */
     listCharacterModels: { output: ListCharacterModelsReply },
+    /** Saves an API key for the character's provider in OpenCode's credential store; the key is never kept here. */
+    setCharacterProviderKey: { input: SetCharacterProviderKeyRequest, output: SetCharacterProviderKeyReply },
     /** Lists available character packs with the current selection, availability and whether discovery was truncated. */
     listCharacterPacks: { output: ListCharacterPacksReply },
     /** Validates and selects a character pack, then increments the configuration revision. */
