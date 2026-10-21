@@ -6,6 +6,7 @@ import { RunConfiguration, RunId, SubmissionId } from "./contract"
 import type { DialogueEntry } from "./model"
 import { defaultPack } from "./pack"
 import type { Presentation } from "./presentation"
+import type { NarrationPane } from "./task"
 import { Stage, type StageProps } from "./view"
 
 // Fixtures for layout review only. They show what the view renders once the character runtime and execution bridge
@@ -224,6 +225,49 @@ export const TurnEnded = story({
   agent,
   run: run({ status: "completed", interruptible: false, withheld: undefined, report: "ready", gaps: 1 }),
 })
+
+/**
+ * The exact report explanation arrives. "Add narration" marks the text fresh, so this owner reveals it with the
+ * normal typewriter and blips; a snapshot read or another window would show it at once and silently.
+ */
+export const FinalNarration = {
+  render: () => {
+    const [fresh, setFresh] = createSignal(false)
+
+    const narration = (): NarrationPane => ({
+      state: "ready",
+      reason: undefined,
+      text: "The tests pass, but I only read the changed file. The reported failure is not verified fixed.",
+      segments: [
+        { id: "narr.1", text: "The tests pass, but I only read the changed file.", expression: "thinking" },
+        {
+          id: "narr.2",
+          text: "The reported failure is not verified fixed.",
+          expression: "neutral",
+        },
+      ],
+      fresh: fresh(),
+      reportVersion: 2,
+      canRequest: true,
+      requesting: false,
+      onRequest: () => undefined,
+    })
+
+    return (
+      <div class="flex flex-col gap-2">
+        <button type="button" class="self-start underline" onClick={() => setFresh(true)}>
+          Add narration
+        </button>
+        {frame(() => ({
+          mode: "agent",
+          agent,
+          run: run({ status: "completed", interruptible: false, withheld: undefined, report: "ready", reportVersion: 2 }),
+          narration: narration(),
+        }))}
+      </div>
+    )
+  },
+}
 
 /** The connection was lost: state unknown, with when it was last seen, and no result badge. */
 export const Reconnecting = story({
