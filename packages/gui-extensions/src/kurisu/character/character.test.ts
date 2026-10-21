@@ -738,6 +738,15 @@ describe("character chat boundary", () => {
     expect(second.send.requestKey).not.toBe(first.send.requestKey)
     await host.methods.abandonCharacterSend({ requestKey: second.send.requestKey }, caller())
     expect(await host.methods.getCharacterPendingSend(undefined, caller())).toBeNull()
+
+    // Deleting the conversation a pending admission targets clears it too, so it can never block later sends.
+    const third = await host.methods.beginCharacterSend({ text: "delete me" }, caller())
+
+    if (third.result !== "prepared") throw new Error("expected a deletable admission")
+    expect(
+      await host.methods.deleteCharacterConversation({ conversation: third.send.conversation ?? "" }, caller()),
+    ).toEqual({ result: "deleted" })
+    expect(await host.methods.getCharacterPendingSend(undefined, caller())).toBeNull()
     expect(stand.requests).toHaveLength(1)
   })
 

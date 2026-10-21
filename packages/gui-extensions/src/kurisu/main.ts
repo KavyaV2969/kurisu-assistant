@@ -840,6 +840,9 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       for (const generation of activeGenerations.values())
         if (generation.conversation === request.conversation) generation.controller.abort()
 
+      // A pending admission into the deleted conversation can never be retried; clear it so it does not block sends.
+      if (pendingSend.value.send?.conversation === request.conversation) pendingSend.set({ send: null })
+
       const remaining = state.conversations.filter((conversation) => conversation.id !== request.conversation)
 
       const next: CharacterStore = {
