@@ -381,7 +381,7 @@ export default {
   "command.presentation.set": "Presentation for this mode: {{name}}.",
   "command.pending": "/{{name}} is not available yet: the part of Kurisu it needs is not connected.",
   "command.unknown": "/{{name}} is not a Kurisu command, so nothing was sent. Type /help.",
-  "settings.description": "How Kurisu presents dialogue. Presentation never changes what is generated or run.",
+  "settings.description": "Who Kurisu is, which model gives her a voice, where your text goes, what she remembers and how she presents.",
   "settings.presentation": "Presentation",
   "settings.character": "Character",
   "settings.character.description":

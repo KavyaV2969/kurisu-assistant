@@ -317,6 +317,27 @@ export function Stage(props: StageProps) {
     </Show>
   )
 
+  // The log follows the newest line (a reply, a typewriter reveal) while the reader is at its bottom; scrolling up to
+  // read stops following until they return.
+  let log: HTMLDivElement | undefined
+  let following = true
+
+  onMount(() => {
+    const element = log
+
+    if (!element) return
+
+    const follow = () => {
+      if (following) element.scrollTop = element.scrollHeight
+    }
+
+    const observer = new MutationObserver(follow)
+
+    observer.observe(element, { childList: true, subtree: true, characterData: true })
+    follow()
+    onCleanup(() => observer.disconnect())
+  })
+
   const mute = () => (
     <Button
       size="small"
@@ -391,7 +412,17 @@ export function Stage(props: StageProps) {
             )}
           </Show>
 
-          <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" role="log" aria-label={ctx.t("log")}>
+          <div
+            ref={log}
+            class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3"
+            role="log"
+            aria-label={ctx.t("log")}
+            onScroll={(event) => {
+              const element = event.currentTarget
+
+              following = element.scrollHeight - element.scrollTop - element.clientHeight < 32
+            }}
+          >
             <Show when={props.dialogue.length === 0}>
               <p class="m-auto text-center text-13-regular text-v2-text-text-muted">{ctx.t("empty")}</p>
             </Show>
