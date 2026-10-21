@@ -663,7 +663,7 @@ export function Stage(props: StageProps) {
         {portrait("small")}
         <div class="flex min-w-0 flex-1 flex-col">
           <h2 class="truncate text-14-medium">{props.name}</h2>
-          <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
+          <span class="truncate text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
         </div>
         <SegmentedControl
           value={props.presentation}

@@ -136,7 +136,7 @@ export function PlaceholderRenderer(props: {
           role="img"
           aria-label={label()}
           title={label()}
-          class={`relative flex size-24 items-center justify-center rounded-full text-[44px] ring-1 ring-[#19e6c866] ${grabbed() ? "bg-[#19e6c833]" : tints[state()]}`}
+          class={`relative flex size-24 items-center justify-center rounded-full text-[44px] ring-1 ring-v2-icon-icon-accent/40 ${grabbed() ? "bg-v2-icon-icon-accent/20" : tints[state()]}`}
           classList={{
             [motion[state()] ?? ""]: !grabbed() && !reduced() && !!motion[state()],
             "motion-reduce:animate-none": true,
@@ -167,7 +167,7 @@ export function PlaceholderRenderer(props: {
             class="absolute bottom-3 left-1/2 w-6 -translate-x-1/2 rounded-full bg-v2-text-text-base"
             style={{ height: `${Math.round(2 + mouth() * 10)}px`, opacity: mouth() > 0 ? 0.8 : 0 }}
           />
-          <div class="absolute -end-1 -top-1 flex gap-0.5" aria-hidden="true">
+          <div class="absolute end-0 top-0 flex gap-0.5" aria-hidden="true">
             <For each={overlays()}>{(overlay) => <span class="text-[18px]">{badges[overlay]}</span>}</For>
           </div>
         </div>

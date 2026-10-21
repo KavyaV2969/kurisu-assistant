@@ -10,8 +10,8 @@ export const launcherSizes = {
   expanded: { width: 960, height: 720 },
 } as const
 
-/** The smallest the user can resize the expanded companion to, DIPs. */
-export const expandedMinimum = { width: 520, height: 380 } as const
+/** The smallest the user can resize the expanded companion to, DIPs: below it the header and input clip in Courier. */
+export const expandedMinimum = { width: 720, height: 520 } as const
 
 /** The command bar stretches sideways only, between these widths, DIPs. The minimum still fits a usable input in Courier. */
 export const collapsedWidths = { minimum: 640, maximum: 1400 } as const
