@@ -1,0 +1,401 @@
+import type { BrowserWindow } from "electron"
+import os from "node:os"
+import type { ExecutionSnapshot, Observation } from "../contract"
+import type { Persisted } from "../../sdk/core"
+import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
+import { defaults } from "./config"
+import type { CompanionPrefs, CompanionView, Forwarded, OpenRequest, WindowEvent } from "./contract"
+import type { CompanionEvent } from "./events"
+import { createStateMachine } from "./machine"
+import type { Native } from "./native"
+import { place, type Edge } from "./placement"
+import { fromObservation, fromSnapshot } from "./source-execution"
+import { batteryFrom, cpuPercent, cpuTimes, isQuiet, memoryPercent, type CpuTimes } from "./system"
+import { createLauncher, type Launcher } from "./summon"
+
+/** The taskbar window's size, DIPs: the character in one corner and room for the peek card beside it. */
+export const taskbarSize = { width: 300, height: 240 }
+
+/** How often fullscreen apps are checked for, ms. */
+const fullscreenPoll = 2_000
+
+/** How often idle time, CPU, memory, battery and quiet hours are sampled, ms (Phase 3). */
+const systemPoll = 5_000
+
+/** What the companion owner needs from the KURISU main setup. */
+export interface CompanionInput {
+  readonly surfaces: Surfaces
+  readonly windows: Windows
+  readonly prefs: Persisted<CompanionPrefs, CompanionPrefs>
+  /** Loads the native helpers; called once, when the window first opens. */
+  native(): Promise<Native>
+  readonly signal: AbortSignal
+  t(key: string): string
+  /** Publishes the view to every companion window (the Ipc provider's `changed`). */
+  changed(): void
+  /** Asks one main window to open KURISU's full view or settings. */
+  open(request: OpenRequest, window: number): void
+  /** Sends a launcher submission to one app window (the Ipc `forward` event). */
+  forward(request: Forwarded, window: number): void
+  /** Asks one app window to show a session (the Ipc `session` event). */
+  session(target: { readonly server: string; readonly session: string }, window: number): void
+  now?(): number
+}
+
+/** The main-side companion: the single state machine, the taskbar window and the system sources that feed it. */
+export interface Companion {
+  /** The view windows render. */
+  view(): CompanionView
+  /**
+   * Feeds one of C's observations.
+   *
+   * @param observation - The observation, as the execution owner emits it.
+   */
+  observe(observation: Observation): void
+  /**
+   * Feeds one of C's run snapshots (preparation and queueing, before any observation).
+   *
+   * @param snapshot - The snapshot, as the execution owner emits it.
+   */
+  track(snapshot: ExecutionSnapshot): void
+  /**
+   * Applies a window's event.
+   *
+   * @param event - The event.
+   */
+  input(event: WindowEvent): void
+  /**
+   * The pointer entered or left the character in a companion window: only the character takes clicks.
+   *
+   * @param window - The calling window's id.
+   * @param inside - Whether the pointer is over the character.
+   */
+  pointer(window: number, inside: boolean): void
+  /**
+   * Shows the context menu over the calling companion window.
+   *
+   * @param window - The calling window's id.
+   */
+  menu(window: number): void
+  /**
+   * Switches the taskbar companion on or off.
+   *
+   * @param enabled - On.
+   */
+  setEnabled(enabled: boolean): void
+  /**
+   * Turns do-not-disturb on or off.
+   *
+   * @param dnd - On.
+   */
+  setDnd(dnd: boolean): void
+  /** The summonable companion (window, shortcut, tray). */
+  readonly launcher: Launcher
+}
+
+/**
+ * Creates the companion owner. It holds every timer, listener and window it makes until `input.signal` aborts.
+ *
+ * @param input - Its dependencies.
+ * @returns The companion.
+ */
+export function createCompanion(input: CompanionInput): Companion {
+  const now = () => input.now?.() ?? Date.now()
+  // Thresholds live in the companion store, so the settings page can change them without code (Phase 8).
+  const machine = createStateMachine(input.prefs.value.thresholds ?? defaults, now())
+  let revision = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let poll: ReturnType<typeof setInterval> | undefined
+  let systemTimer: ReturnType<typeof setInterval> | undefined
+  let cpuSample: CpuTimes | undefined
+  // The DND state last given to the machine: manual DND or quiet hours.
+  let dndApplied = false
+  let surface: SurfaceWindow | undefined
+  let fullscreen: boolean | undefined
+  let edge: Edge = "bottom"
+  let native: Promise<Native> | undefined
+  // Electron loads on first open, so an owner that never shows a window (switched off, or in tests) never needs it.
+  let electron: typeof import("electron") | undefined
+
+  const view = (): CompanionView => ({
+    ...machine.view(),
+    revision,
+    enabled: input.prefs.value.enabled,
+    dnd: input.prefs.value.dnd,
+    edge,
+    launcher: launcher.state(),
+    configuration: launcher.configuration(),
+  })
+
+  const publish = () => {
+    revision += 1
+    input.changed()
+  }
+
+  // The summonable companion (SPEC.md §3.5): a separate window from the taskbar character, same machine and view.
+  const launcher = createLauncher({
+    surfaces: input.surfaces,
+    windows: input.windows,
+    signal: input.signal,
+    t: (key) => input.t(key),
+    changed: publish,
+    forward: (request, window) => input.forward(request, window),
+    session: (target, window) => input.session(target, window),
+    tray: {
+      enabled: () => input.prefs.value.enabled,
+      dnd: () => input.prefs.value.dnd,
+      setEnabled: (enabled) => companion.setEnabled(enabled),
+      setDnd: (dnd) => companion.setDnd(dnd),
+    },
+  })
+
+  // The machine holds no timers: wake it when its next time-based change is due (short states, long tasks).
+  const schedule = () => {
+    clearTimeout(timer)
+    timer = undefined
+    const at = machine.nextChange()
+
+    if (at === undefined || input.signal.aborted) return
+    timer = setTimeout(
+      () => {
+        machine.tick(now())
+        schedule()
+      },
+      Math.max(0, at - now()),
+    )
+  }
+
+  // Requests waiting for the user, for the tray (the machine holds them too, but only exposes the state).
+  const waiting = new Set<string>()
+
+  const dispatch = (event: CompanionEvent) => {
+    if (input.signal.aborted) return
+    machine.dispatch(event, now())
+    schedule()
+
+    if (event.type !== "PERMISSION_REQUESTED" && event.type !== "PERMISSION_RESOLVED") return
+    const before = waiting.size
+
+    if (event.type === "PERMISSION_REQUESTED") waiting.add(event.id)
+    else waiting.delete(event.id)
+
+    if (waiting.size !== before) launcher.waiting(waiting.size)
+  }
+
+  // Places the window and publishes a new taskbar edge, so the surface lays the character and card out against it.
+  const apply = (window: BrowserWindow, screen: Electron.Screen) => {
+    const placement = place(screen.getPrimaryDisplay(), taskbarSize)
+    window.setBounds(placement.bounds)
+
+    if (placement.edge === edge) return
+    edge = placement.edge
+    publish()
+  }
+
+  const reposition = () => {
+    if (!surface || !electron) return
+    apply(surface.window, electron.screen)
+  }
+
+  // A minimised window still reports visible, so it is brought back explicitly.
+  const showOrHide = () => {
+    if (!surface) return
+    const hidden = machine.view().state === "hidden"
+
+    if (hidden && surface.window.isVisible()) surface.hide()
+
+    if (hidden) return
+
+    if (surface.window.isMinimized()) surface.window.restore()
+
+    if (!surface.window.isVisible()) surface.show()
+  }
+
+  const checkFullscreen = (native: Native) => {
+    const next = native.fullscreen()
+
+    if (next === undefined || next === fullscreen) return
+    fullscreen = next
+    dispatch({ type: next ? "FULLSCREEN_ON" : "FULLSCREEN_OFF" })
+  }
+
+  // Do-not-disturb is the user's switch or quiet hours; the machine hears only changes.
+  const syncDnd = () => {
+    const next = input.prefs.value.dnd || isQuiet(new Date(now()).getHours(), input.prefs.value.quiet)
+
+    if (next === dndApplied) return
+    dndApplied = next
+    dispatch({ type: next ? "DND_ON" : "DND_OFF" })
+  }
+
+  // System-wide idle time (not just this app's windows), CPU, memory and battery. The machine publishes only visible
+  // changes, so a sample that changes nothing sends nothing to the windows.
+  const sampleSystem = (loaded: Native) => {
+    if (!electron) return
+    const hour = new Date(now()).getHours()
+    const times = cpuTimes(os.cpus())
+    const cpu = cpuSample ? cpuPercent(cpuSample, times) : 0
+    const status = loaded.power()
+
+    cpuSample = times
+    dispatch({ type: "IDLE_TICK", idleSeconds: electron.powerMonitor.getSystemIdleTime(), hour })
+    dispatch({
+      type: "SYSTEM_STATS",
+      cpu,
+      memory: memoryPercent(os.freemem(), os.totalmem()),
+      battery: status ? batteryFrom(status) : undefined,
+    })
+    syncDnd()
+  }
+
+  // Display changes and polling run only while the window is open, so a switched-off companion costs nothing.
+  const watch = (screen: Electron.Screen) => {
+    screen.on("display-added", reposition)
+    screen.on("display-removed", reposition)
+    screen.on("display-metrics-changed", reposition)
+    native ??= input.native()
+
+    void native.then((loaded) => {
+      if (!surface || poll !== undefined) return
+      checkFullscreen(loaded)
+      sampleSystem(loaded)
+      poll = setInterval(() => checkFullscreen(loaded), fullscreenPoll)
+      systemTimer = setInterval(() => sampleSystem(loaded), systemPoll)
+    })
+  }
+
+  const unwatch = () => {
+    electron?.screen.off("display-added", reposition)
+    electron?.screen.off("display-removed", reposition)
+    electron?.screen.off("display-metrics-changed", reposition)
+    clearInterval(poll)
+    poll = undefined
+    clearInterval(systemTimer)
+    systemTimer = undefined
+    cpuSample = undefined
+
+    // Nothing reports fullscreen while closed; reopening starts from what the next check finds.
+    if (fullscreen) dispatch({ type: "FULLSCREEN_OFF" })
+    fullscreen = undefined
+  }
+
+  const openSurface = async () => {
+    if (surface || input.signal.aborted) return
+    electron ??= await import("electron")
+
+    // Switched off, closed or opened again while Electron loaded.
+    if (surface || input.signal.aborted || !input.prefs.value.enabled) return
+    const screen = electron.screen
+    const placement = place(screen.getPrimaryDisplay(), taskbarSize)
+    edge = placement.edge
+
+    const opened = input.surfaces.open({
+      id: "taskbar",
+      ...placement.bounds,
+      transparent: true,
+      alwaysOnTop: true,
+      focusable: false,
+      skipTaskbar: true,
+      resizable: false,
+    })
+
+    surface = opened
+    // Clicks pass through until the renderer reports the pointer over the character.
+    opened.window.setIgnoreMouseEvents(true, { forward: true })
+    // "Show desktop" (Win+D) and some fullscreen apps minimise every window; the companion returns at once.
+    opened.window.on("minimize", showOrHide)
+    // The host also closes it with the last app window; stop watching then.
+    opened.on("closed", () => {
+      if (surface !== opened) return
+      surface = undefined
+      unwatch()
+    })
+    watch(screen)
+    showOrHide()
+  }
+
+  const closeSurface = () => {
+    const current = surface
+
+    if (!current) return
+    surface = undefined
+    unwatch()
+    current.close()
+  }
+
+  const focusMain = (request: OpenRequest) => {
+    const target: BrowserWindow | undefined = input.windows.focused() ?? input.windows.list()[0]
+
+    if (!target) return
+
+    if (target.isMinimized()) target.restore()
+    target.show()
+    target.focus()
+    input.open(request, target.id)
+  }
+
+  machine.subscribe(() => {
+    publish()
+    showOrHide()
+  })
+
+  input.signal.addEventListener("abort", () => {
+    clearTimeout(timer)
+    closeSurface()
+  })
+
+  syncDnd()
+
+  if (input.prefs.value.enabled) void openSurface()
+
+  const companion: Companion = {
+    launcher,
+    view,
+    observe: (observation) => fromObservation(observation).forEach(dispatch),
+    track: (snapshot) => fromSnapshot(snapshot).forEach(dispatch),
+    input: (event) => dispatch(event),
+    pointer(window, inside) {
+      if (surface?.window.id !== window) return
+      surface.window.setIgnoreMouseEvents(!inside, { forward: true })
+    },
+    menu(window) {
+      if (surface?.window.id !== window || !electron) return
+      const { app, Menu } = electron
+
+      Menu.buildFromTemplate([
+        { label: input.t("companion.menu.full"), click: () => focusMain("full") },
+        {
+          label: input.t("companion.menu.dnd"),
+          type: "checkbox",
+          checked: input.prefs.value.dnd,
+          click: () => companion.setDnd(!input.prefs.value.dnd),
+        },
+        { label: input.t("companion.menu.settings"), click: () => focusMain("settings") },
+        { label: input.t("companion.menu.hide"), click: () => companion.setEnabled(false) },
+        { type: "separator" },
+        // Quits the desktop app. OpenCode's background service is a separate process the app adopts or starts
+        // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
+        // observing until the next start. Not yet verified end to end.
+        { label: input.t("companion.menu.quit"), click: () => app.quit() },
+      ]).popup({ window: surface.window })
+    },
+    setEnabled(enabled) {
+      input.prefs.update((draft) => {
+        draft.enabled = enabled
+      })
+
+      if (enabled) void openSurface()
+      else closeSurface()
+      publish()
+    },
+    setDnd(dnd) {
+      input.prefs.update((draft) => {
+        draft.dnd = dnd
+      })
+      syncDnd()
+      publish()
+    },
+  }
+
+  return companion
+}

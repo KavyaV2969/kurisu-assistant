@@ -1,0 +1,145 @@
+{
+  "date": "2026-10-20",
+  "branch": "developer-a1-v1",
+  "base": "39470e4b281402bac57895faf11a8c9a58905dc6",
+  "sourceDiffSha256": "a0af336bb9d432d3ad114872c608472d3bb0fb8568f1d4725a706d9342d4ef2f",
+  "scope": "Agent path only; B runtime not integrated",
+  "profile": "kurisu-c-real-20261020",
+  "launch": "bun run kurisu:dev",
+  "provider": "openai",
+  "model": "gpt-6-luna",
+  "approvedCeilingUSD": 10,
+  "ceilingSource": "User reports platform cap; no platform billing setting was inspected",
+  "recordedSessionCostUSD": 0.0019528899999999997,
+  "usageSource": "Native session aggregate, including title usage; not an invoice",
+  "tokens": {
+    "input": 2885,
+    "output": 177,
+    "reasoning": 33,
+    "cache": {
+      "read": 26239,
+      "write": 10376
+    }
+  },
+  "task": "ktk_a2c9cd1a-d403-4646-b817-0345756a17ba",
+  "run": "krn_e676368f-4764-41f5-9956-89e6bffc2775",
+  "submission": "ksb_4647f7ee-7ac0-4b10-a83c-00c9f74ab73b",
+  "submissionKey": "f54701db-4294-447a-aecc-d441faa86dcd",
+  "prompt": "msg_1577f447f001mV5bZRJYWBp3sn",
+  "native": {
+    "server": "sidecar",
+    "session": "ses_ea880bb7effekDYxmFZkKxCjBJ"
+  },
+  "question": {
+    "text": "Should the disposable file contain alpha or beta?",
+    "form": "frm_1577f7469001Cv1xDu2XrvV8NX",
+    "answer": "alpha",
+    "method": "Native question radio and Submit button via synthetic DOM clicks",
+    "hideAndResummon": "Same question and exact native session retained"
+  },
+  "permission": {
+    "request": "per_157812e98001OFHV84q3cXrKnU",
+    "resource": "smoke.txt",
+    "disposition": "allowed-once",
+    "method": "Request card Open in OpenCode, then native Allow once via synthetic DOM click"
+  },
+  "toolSummary": {
+    "read": "smoke.txt",
+    "patch": "Name only: patch has no supported command/path field; patch source is not exposed",
+    "beforeOutput": "Mock command coverage retained in smoke.json; real read result was coalesced, so no new pre-output-summary claim"
+  },
+  "terminal": {
+    "at": 1792469518283,
+    "end": {
+      "kind": "completed"
+    },
+    "lastObservedAt": 1792469518307,
+    "ref": {
+      "event": "evt_1578247cb0017LOZxjrBD4FTQl",
+      "seq": 35,
+      "server": "sidecar",
+      "session": "ses_ea880bb7effekDYxmFZkKxCjBJ"
+    },
+    "state": "ended"
+  },
+  "terminalObservation": {
+    "activity": "ended",
+    "association": {
+      "certainty": "exact",
+      "run": "krn_e676368f-4764-41f5-9956-89e6bffc2775",
+      "submission": "ksb_4647f7ee-7ac0-4b10-a83c-00c9f74ab73b",
+      "task": "ktk_a2c9cd1a-d403-4646-b817-0345756a17ba"
+    },
+    "at": 1792469518288,
+    "attribution": {
+      "certainty": "exact",
+      "role": "run",
+      "session": "ses_ea880bb7effekDYxmFZkKxCjBJ"
+    },
+    "change": "ended",
+    "delivery": "live",
+    "end": {
+      "kind": "completed"
+    },
+    "id": "kob_888c6508-2222-4a6d-9d53-97bfe415b7ed",
+    "kind": "execution",
+    "origin": "kurisu",
+    "revision": 29,
+    "source": {
+      "event": "evt_1578247cb0017LOZxjrBD4FTQl",
+      "seq": 35,
+      "server": "sidecar",
+      "session": "ses_ea880bb7effekDYxmFZkKxCjBJ"
+    }
+  },
+  "report": {
+    "id": "krp_33d30c8b-c521-489e-9184-58e7780b5617",
+    "version": 1,
+    "revision": 34,
+    "sha256BeforeAndAfterReload": "095a4b2fae493e7ae4488fc86fc3ad30b6e515bd408ad1cae3fa25058e09e044",
+    "assessment": {
+      "state": "unassessed"
+    },
+    "complete": true
+  },
+  "reload": {
+    "runSubmissionKeyAndTerminalIdentical": true,
+    "reportByteEquivalent": true,
+    "snapshotRevisionBefore": 36,
+    "snapshotRevisionAfter": 42,
+    "freshCommentaryOrToolEvents": 0
+  },
+  "independentFileCheck": {
+    "path": "C:/Users/Lenovo/kurisu-c-real-20261020/workspace/smoke.txt",
+    "bytesHex": "616c7068610a",
+    "sha256": "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060",
+    "onlyFileInWorkspace": true
+  },
+  "isolation": {
+    "ProtocolUnchanged": true,
+    "InstalledPidsUnchanged": true,
+    "CredentialLikeFiles": 0
+  },
+  "cleanup": "Closed agent-browser session and stopped only verified isolated launcher PID 33460 and its tree after completion",
+  "setup": "Empty native session selected the disposable workspace; no prompt sent to setup session. Fresh profile draft storage was seeded, and an invalid padded route was corrected before submission.",
+  "screenshots": [
+    "real-model-completed.png",
+    "real-model-report-reloaded.png"
+  ],
+  "limits": [
+    "No B runtime, voice, remote-server, physical-input or packaged-build acceptance",
+    "Optional koffi unavailable; existing fallback used",
+    "One sandboxed GUI rerun could not reach localhost; unsandboxed GUI rerun passed 479 tests after unrelated Office timing failure",
+    "Installed app PIDs and protocol handler compared; installed state/config file timestamps were not remeasured",
+    "Native request cards briefly said more requests were waiting with one pending permission and a resolved question; this existing UI count was not changed"
+  ],
+  "verification": {
+    "guiTests": "479 pass, 0 fail",
+    "coreTests": "350 pass, 0 fail across seven focused suites",
+    "officeTimingRepeat": "60 pass, 0 fail across ten repetitions",
+    "affectedPackageTypechecks": "pass",
+    "rootCheck": "35 successful tasks; no lint errors",
+    "changedFileLint": "0 problems",
+    "diffCheck": "pass"
+  }
+}

@@ -121,7 +121,7 @@ Native facts map as follows:
 | `session.inbox.delivered` for the prompt ID | delivery `delivered` |
 | `session.execution.started` | execution `running` |
 | `succeeded` / `failed` / `interrupted(user\|inactivity\|superseded)` | `ended` with `completed` / `error` / `interrupted { by }` |
-| `interrupted(shutdown)` (includes a plain permission denial and a cancelled question until the upstream fix lands) | `suspended { cause: "native-shutdown" }`: the service may resume it at its next start |
+| `interrupted(shutdown)` (also used for denials by an unpatched backend) | `suspended { cause: "native-shutdown" }`: the service may resume it at its next start |
 | Stream lost, then no terminal and no activity on reconnect | `unknown { reason: "disconnected" }`, then `unknown { reason: "not-inspectable" }` or `suspended { cause: "process-lost" }` when the service restarted (new registration) |
 | Restart notice (`session.synthetic`, `metadata.notice: "restart"`) followed by activity | `running` again; a `recovery` observation and an `event-stream` gap for the missed start |
 
@@ -234,9 +234,9 @@ missing.
 
 Milestone 2 status; Milestone 3 additions are in section 12.
 
-- **Upstream recovery fix**: tracked separately on the local branch `decline-interrupt-reason` (not merged). The
-  contract represents both behaviours: before the fix a denial appears as `suspended { cause: "native-shutdown" }`,
-  after it as `ended { interrupted { by: "user" } }`.
+- **Recovery fix**: `cb35924026` from `decline-interrupt-reason` is integrated into `developer-a1-v1`. The contract
+  still represents both behaviours: an unpatched backend's denial appears as `suspended { cause: "native-shutdown" }`,
+  a patched backend's as `ended { interrupted { by: "user" } }`. Never guess from a disappearing request.
 - **Proven here** (schema tests in `contract.test.ts`): requests decode and survive JSON round trips; missing identity
   or configuration and continuation overrides are rejected; admission, delivery and execution are independent;
   disconnection keeps the last observation; interactions keep distinct identities and owners; a vanished interaction
@@ -552,9 +552,9 @@ session, request or form ID) to the native UI. Code map: `execution/README.md`.
   activity keep arriving and are attributed as before. Residual work is `known` while a child is active or input is
   pending, `none-known` after a quiet reconciliation (which never means every process stopped), else
   `not-inspectable`.
-- Pending inbox input is preserved and reported: interruption is never inbox cancellation. A native denial or question
-  cancellation still suspends (`interrupted(shutdown)`) as documented in Milestone 1; it is not turned into an
-  interruption or a permanent end.
+- Pending inbox input is preserved and reported: interruption is never inbox cancellation. The integrated Core fix
+  classifies a native denial or question cancellation as `interrupted(user)`. An unpatched backend may still emit
+  `interrupted(shutdown)`; the bridge preserves that as suspension, never inventing a permanent end.
 - Native limitation: interruption targets a session. The service offers no "only if this busy period is still running"
   precondition, so a stop checked against the current submission can still reach work that started in between; the
   outcome is observed, never assumed.
@@ -597,6 +597,27 @@ session, request or form ID) to the native UI. Code map: `execution/README.md`.
 Version 4 adds `interruptions` per run and optional report manifests per submission. Version 1–3 envelopes migrate
 explicitly at startup, keeping every association, submission key, cancellation fact and revision reservation; an
 unreadable envelope is left unchanged and blocks new work. No report body, transcript or request text is stored.
+
+### Interface integration follow-up (Developer C, 20 October 2026)
+
+- Question fields project `description`, then `title`, then `key`, matching the native question tool's full text
+  versus short header. Interaction observations summarise the questions, not the generic form title. Bounds and
+  completeness still apply; only native OpenCode answers the request.
+- Tool observations add optional `summary: Excerpt`, capped at `ExecutionLimits.label` (512 UTF-16 code units), with
+  `complete` and the original selected field's `total` when truncated. Live `tool.called` and recovered native tool
+  inputs use the same projection: `shell.command`, or `path` for `read`, `write`, `edit`, `glob`, `grep`. Other inputs
+  stay omitted; no arbitrary input JSON, file contents, execute scripts or new persisted transcript is introduced.
+  Output/error excerpts remain separate. The activity UI shows at most 120 characters of the summary with an ellipsis.
+- Tool rows and companion tools use the full server/session/message/call identity. Commentary keeps the native
+  message/ordinal plus server/session; requests keep server/session/kind/request-or-form. Text is never identity.
+- An idle snapshot's message id is matched to the exact stored terminal event before preserving its end reason and
+  source reference. This retains an observed `interrupted(user)` after reconciliation/reload; a different idle marker
+  with no observed reason remains `interrupted(unknown)`, never borrowing a prior busy period's reason.
+- A/B merge gate: preserve source references, association certainty/origin and `delivery`. Recovered history is not
+  new narration. Existing terminal/report ordering, run revision reservations and submission-scoped report versions
+  must survive the merge. B's character-configuration revision is not an execution revision: generation derived from
+  execution must retain its run/submission and source revision (plus report id/version when applicable), and be
+  discarded if superseded before presentation. Do not add a second execution owner or make execution wait for B.
 
 ### Development harness
 

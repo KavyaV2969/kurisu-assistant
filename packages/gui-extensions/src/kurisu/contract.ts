@@ -1095,6 +1095,8 @@ export const Observation = Schema.Union([
     tool: NativeToolRef,
     name: Label,
     phase: Schema.Literals(["called", "progress", "succeeded", "failed"]),
+    /** Recognised native command or path only; never arbitrary tool input or file content. */
+    summary: Schema.optional(Schema.Struct({ ...Excerpt.fields, text: Text(ExecutionLimits.label) })),
     content: Schema.optional(Excerpt),
     error: Schema.optional(NativeError),
     ...ObservationBase,

@@ -115,7 +115,11 @@ const execution = (llmClient: Layer.Layer<LLMClientService>) =>
     Effect.gen(function* () {
       const sessionRunner = yield* SessionRunner.Service
       const coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError>({
-        drain: (sessionID, force) => sessionRunner.drain({ sessionID, force }).pipe(Effect.asVoid),
+        drain: (sessionID, force) =>
+          sessionRunner.drain({ sessionID, force }).pipe(
+            Effect.asVoid,
+            Effect.catchTag("Session.StepDeclinedError", () => Effect.interrupt),
+          ),
       })
       return SessionExecution.Service.of({
         active: coordinator.active,

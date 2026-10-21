@@ -38,11 +38,12 @@ import { createInstalled } from "../src/runtime/extension/installed"
 import { extensionEnabled } from "@opencode/gui-extensions/sdk/bridge"
 import { createRegion, RegionContent } from "../src/runtime/extension/panels"
 import { ExtensionSlot } from "../src/runtime/extension/render"
+import { ExtensionSurface } from "../src/runtime/extension/surface"
 import { persistedHandle } from "../src/runtime/extension/stores"
 import { LanguageProvider } from "../src/runtime/i18n/language"
 import { GuiExtensionsSettings } from "../src/runtime/extension/settings-page-dev"
 
-export { bindExtension, useExtension, Contract, createKeyed, Panel, Slot, Store } from "@opencode/gui-extensions/sdk"
+export { bindExtension, useExtension, Contract, createKeyed, Panel, Slot, Store, Surface } from "@opencode/gui-extensions/sdk"
 
 export { Schema }
 
@@ -100,7 +101,7 @@ function fakeApis(storage: (extension: string) => Storage): HostApiFactories {
     servers: () => servers,
     workspaces: () => workspaces,
     desktop: () => undefined,
-    sessions: () => ({ list: () => [], current: () => undefined }),
+    sessions: () => ({ list: () => [], current: () => undefined, open() {} }),
     screen: () => ({ current: () => undefined }),
     layout: () => layout,
     storage,
@@ -205,6 +206,8 @@ export function mountExtensions(input: {
   stored?: Readonly<Record<string, Json>>
   /** Shows the production developer settings page for status-label contracts. */
   settings?: boolean
+  /** Renders as a surface window would: only this extension surface, after the window-bottom slot. */
+  surface?: { readonly extension: string; readonly id: string }
 }) {
   const held = Promise.withResolvers<void>()
   const [disabled, setDisabled] = createSignal<ReadonlySet<string>>(new Set(input.disabled ?? []))
@@ -281,6 +284,9 @@ export function mountExtensions(input: {
           <GuiExtensionsSettings />
         </Show>
         <ExtensionSlot at="window.bottom" input={{}} />
+        <Show when={input.surface}>
+          {(surface) => <ExtensionSurface extension={surface().extension} id={surface().id} />}
+        </Show>
       </Show>
     )
   }
@@ -349,6 +355,7 @@ function standIn(overrides: Partial<Interface>): Interface {
     matches: () => false,
     servers: () => ["local"],
     server: () => undefined,
+    open() {},
     ...overrides,
   }
 }
@@ -517,6 +524,7 @@ export function mountHostApis(input: { definitions: readonly Definition[] }) {
       scroll: { get: () => undefined, set: (_session, key) => void writes.push(`scroll ${key}`) },
     },
     settings: (page) => void writes.push(`settings ${page}`),
+    open: (server, session) => void writes.push(`session ${server} ${session}`),
   })
 
   function Capture() {

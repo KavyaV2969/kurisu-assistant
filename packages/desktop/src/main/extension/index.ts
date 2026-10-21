@@ -9,6 +9,8 @@ import { Shutdown } from "../lifecycle/shutdown"
 const LEVELS = { debug: "Debug", info: "Info", warn: "Warn", error: "Error" } as const
 
 import { DesktopCli } from "../service/desktop-cli"
+import { openExternalURL } from "../files"
+import { DesktopPaths } from "../paths"
 import { DesktopStorage } from "../storage"
 import { setAppQuitting } from "../windows"
 import { setExtensionAssets } from "../windows/protocol"
@@ -39,6 +41,7 @@ export const layer = Layer.effect(
     const shutdown = yield* Shutdown.Service
     const lifecycle = yield* ApplicationLifecycle.Service
     const desktopCli = yield* DesktopCli.Service
+    const paths = yield* DesktopPaths.resolve
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
@@ -83,6 +86,7 @@ export const layer = Layer.effect(
           subscriptions,
           servers,
           restart,
+          surfaces: { preload: paths.preloadPath, openExternal: (url) => runFork(openExternalURL(url)) },
           log: (message, data) => runFork(Effect.logError(message, data)),
           write: (level, message, data) => runFork(Effect.logWithLevel(LEVELS[level])(message, data)),
         })

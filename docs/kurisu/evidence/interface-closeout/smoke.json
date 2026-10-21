@@ -1,0 +1,68 @@
+{
+  "date": "2026-10-20",
+  "branch": "developer-a1-v1",
+  "base": "39470e4b28",
+  "sourceDiffSha256": "a0af336bb9d432d3ad114872c608472d3bb0fb8568f1d4725a706d9342d4ef2f",
+  "sourceDiffCommand": "git diff --binary HEAD -- packages/core packages/gui-extensions",
+  "profile": "kurisu-c-interface-20261020",
+  "provider": "kurisu-mock/scripted",
+  "launch": "bun run kurisu:dev --mock",
+  "ui": {
+    "driver": "agent-browser over isolated CDP 9333; native controls clicked, no permission/form reply API",
+    "question": "Which branch should I use? appeared in both activity and the request card, not only Branch",
+    "summary": "Companion-submitted MOCK:BASH showed shell echo kurisu-mock-ok while permission was pending; output stayed separate",
+    "echo": "Native allowed-once event and completed report observed; allowance was not driven by this script",
+    "screenshots": [
+      "C:/Users/Lenovo/AppData/Local/Temp/opencode/developer-c-question.png",
+      "C:/Users/Lenovo/AppData/Local/Temp/opencode/developer-c-denied.png"
+    ]
+  },
+  "restart": {
+    "method": "Verified own kurisu:dev launcher PID and stopped only its process tree; relaunched the same isolated profile",
+    "rendererReloadAlsoChecked": true,
+    "denial": {
+      "action": "Native Deny",
+      "run": "krn_44e11865-e49d-431b-a091-4043228d84cf",
+      "submission": "ksb_378a61e0-6b6c-4668-a740-1246fbcda311",
+      "session": "ses_ea89e73bfffdXghBIA7RWy1aGC",
+      "terminal": "evt_1576201240010rav2hURChSwNW",
+      "terminalSeq": 15,
+      "terminalObservationRevision": 19,
+      "end": { "kind": "interrupted", "by": "user" },
+      "afterRestartSnapshotRevision": 261,
+      "report": "krp_b4c7c71e-da5f-403d-a145-2c214393543b",
+      "reportVersion": 1,
+      "reportRevision": 24,
+      "reportSha256BeforeAndAfterRestartAndReload": "86c5c3b418d19a6ea01fd9003f9ddcadb243a85aa5add5a4213501beee7f6152",
+      "messagesBeforeAndAfterRestart": 3,
+      "claimBeforeAndAfterRestart": null,
+      "resumeAttemptsBeforeAndAfterRestart": 0
+    },
+    "questionCancellation": {
+      "action": "Native Dismiss",
+      "run": "krn_730feae6-e172-4a9f-a1d6-19d69e678e43",
+      "submission": "ksb_fcc33855-8331-4786-a069-304191778df1",
+      "session": "ses_ea89b80c6ffdD2d9hPl9IUhv2e",
+      "terminal": "evt_157652593001jLcG6VUKaQt4oY",
+      "terminalSeq": 15,
+      "terminalObservationRevision": 19,
+      "end": { "kind": "interrupted", "by": "user" },
+      "afterRestartSnapshotRevision": 264,
+      "report": "krp_80180246-7214-48ef-8a01-40fe3cc6dce0",
+      "reportVersion": 1,
+      "reportRevision": 24,
+      "reportSha256BeforeAndAfterRestartAndReload": "2edb14e1af534746473c0a20f66c7af7524f11262ecd9e8a9b2f533669354f1b",
+      "messagesBeforeAndAfterRestart": 3,
+      "claimBeforeAndAfterRestart": null,
+      "resumeAttemptsBeforeAndAfterRestart": 0
+    }
+  },
+  "limits": [
+    "Mock provider only; real-model provider/model/credential use/spend cap still needs approval",
+    "B is not integrated; Agent path only, not character/voice acceptance",
+    "Question dismissal exposed a snapshot reason/source downgrade, fixed and checked after restart",
+    "Companion screenshot timed out; main-window screenshots and surface accessibility snapshots were used",
+    "Optional koffi was unavailable; native OS-awareness/hotkey behaviour not accepted here",
+    "No physical-click, remote-server, real-provider or packaging acceptance"
+  ]
+}

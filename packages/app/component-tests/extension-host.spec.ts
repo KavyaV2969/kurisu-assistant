@@ -315,6 +315,7 @@ story(
                 // Setup runs before the interface mounts, as every built-in's does.
                 ctx.layout.open("fixture:main", session)
                 ctx.layout.settings("fixture")
+                ctx.sessions.open("local", "ses_fixture")
                 // A dialog waits for the interface too; one its handle closes meanwhile never shows.
                 ctx.dialogs.open(text("kept"))
                 ctx.dialogs.open(text("cancelled")).close()
@@ -351,7 +352,7 @@ story(
       await wait(300)
       const before = read()
       host.attach()
-      await until(() => host.writes.length === 2 && shown().length > 0)
+      await until(() => host.writes.length === 3 && shown().length > 0)
       const after = read()
       host.unmount()
 
@@ -365,7 +366,7 @@ story(
         font: "fixture mono",
         prefs: 1,
         ready: true,
-        writes: ["open fixture:main", "settings fixture"],
+        writes: ["open fixture:main", "settings fixture", "session local ses_fixture"],
         dialogs: ["kept"],
       },
     })
@@ -521,6 +522,47 @@ story(
     expect(result).toEqual({ during: 1, ended: 0, late: 0 })
   },
 )
+
+story("a surface window shows only the surface it was opened for", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountExtensions, until, Surface } = await import(fixture)
+    const text = (value: string) => () => Object.assign(document.createElement("p"), { textContent: value })
+
+    const definitions = [
+      {
+        id: "fixture",
+        renderer: async () => ({
+          default: (ctx: Context) => {
+            ctx.add(Surface, { id: "companion", render: text("companion") })
+            ctx.add(Surface, { id: "other", render: text("other surface") })
+          },
+        }),
+      },
+      {
+        id: "second",
+        renderer: async () => ({
+          default: (ctx: Context) => void ctx.add(Surface, { id: "companion", render: text("second companion") }),
+        }),
+      },
+    ]
+
+    const surface = mountExtensions({ definitions, surface: { extension: "fixture", id: "companion" } })
+    await until(() => surface.status("fixture") === "active" && surface.status("second") === "active")
+    await until(() => !!surface.container.textContent?.includes("companion"))
+    const shown = surface.container.textContent
+    surface.unmount()
+
+    // An app window (no surface) renders none of them.
+    const app = mountExtensions({ definitions })
+    await until(() => app.status("fixture") === "active" && app.status("second") === "active")
+    const appText = app.container.textContent
+    app.unmount()
+
+    return { shown, appText }
+  }, fixture)
+
+  expect(result).toEqual({ shown: "companion", appText: "" })
+})
 
 story("a contribution that throws renders nothing and records the error; the others stay", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {

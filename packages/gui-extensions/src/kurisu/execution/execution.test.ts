@@ -1,9 +1,9 @@
-import { GlobalRegistrator } from "@happy-dom/global-registrator"
+﻿import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bun:test"
 import { Option, Schema } from "effect"
 import { MessageNotFoundError, SessionNotFoundError, UnauthorizedError } from "@opencode/protocol/errors"
 import { SessionID } from "@opencode/schema/session-id"
-import type { IpcImpl, Persisted } from "../../sdk/core"
+import type { Ipc, IpcImpl, IpcSpec, Persisted } from "../../sdk/core"
 import {
   ContinueRunRequest,
   ExecutionLimits,
@@ -21,6 +21,7 @@ import {
   type Observation,
 } from "../contract"
 import { createExecution } from "./execution"
+import { KurisuCompanion } from "../companion/contract"
 import setup from "../main"
 
 // A stand-in OpenCode service on a loopback port. The execution owner talks to it through the real public promise
@@ -829,7 +830,15 @@ const wire = {
         sessionID: session,
         title: "Questions",
         metadata: { kind: "question" },
-        fields: [{ key: "q0", type: "string", title: "Which branch?", options: [{ value: "main", label: "main" }] }],
+        fields: [
+          {
+            key: "q0",
+            type: "string",
+            title: "Branch",
+            description: "Which branch?",
+            options: [{ value: "main", label: "main" }],
+          },
+        ],
       },
     }),
   child: (child: string, parent: string, seq: number) =>
@@ -982,6 +991,149 @@ describe("milestone 3 review corrections", () => {
 })
 
 describe("live observation", () => {
+  test("questions keep their full text and fallbacks in live and reconciled projections", async () => {
+    const stand = service()
+    const watch = observed({ url: stand.url, store: memoryStore().store })
+    const run = await readyRun(watch)
+
+    const fields = [
+      { key: "q0", type: "string", title: "Branch", description: "Which branch should I use?" },
+      { key: "q1", type: "string", title: "A title-only question" },
+      { key: "q2", type: "string" },
+      { key: "q3", type: "string", title: "Long", description: "x".repeat(2_000) },
+    ]
+
+    const forms = fields.map((field, index) => ({
+      id: `frm_projection_${index}`,
+      sessionID: run.session,
+      title: "Questions",
+      metadata: { kind: "question" },
+      fields: [field],
+    }))
+
+    stand.forms.set(run.session, forms)
+    stand.push(...forms.map((form) => ephemeral("form.created", { form })))
+    await until(() => watch.observations.filter((item) => item.kind === "interaction").length === forms.length)
+
+    expect(watch.observations.filter((item) => item.kind === "interaction").map((item) => item.summary)).toEqual([
+      { text: "Which branch should I use?", complete: true },
+      { text: "A title-only question", complete: true },
+      { text: "q2", complete: true },
+      { text: "x".repeat(ExecutionLimits.label), complete: false, total: 1_024 },
+    ])
+
+    const live = watch.latest(run.run)?.interactions
+    expect(live).toMatchObject([
+      { form: forms[0]?.id, session: run.session, questions: [{ key: "q0", question: "Which branch should I use?" }] },
+      { questions: [{ question: "A title-only question" }] },
+      { questions: [{ question: "q2" }] },
+      { questions: [{ question: "x".repeat(1_024) }], complete: false },
+    ])
+    await watch.execution.reconcile(run.run)
+    expect(watch.latest(run.run)?.interactions.map((item) => (item.kind === "question" ? item.questions : []))).toEqual(
+      live?.map((item) => (item.kind === "question" ? item.questions : [])),
+    )
+  })
+
+  test("tool summaries use only bounded recognised input and match recovered history", async () => {
+    const stand = service()
+    const watch = observed({ url: stand.url, store: memoryStore().store })
+    const run = await readyRun(watch)
+    const assistant = id("msg")
+
+    const cases = [
+      {
+        name: "shell",
+        input: { command: "bun test login.test.ts" },
+        summary: { text: "bun test login.test.ts", complete: true },
+      },
+      { name: "read", input: { path: "src/login.ts" }, summary: { text: "src/login.ts", complete: true } },
+      {
+        name: "write",
+        input: { path: "x".repeat(600), content: "PRIVATE CONTENT" },
+        summary: { text: "x".repeat(ExecutionLimits.label), complete: false, total: 600 },
+      },
+      { name: "shell", input: { command: 42 }, summary: undefined },
+      { name: "execute", input: { code: "PRIVATE CODE", command: "not a shell tool" }, summary: undefined },
+    ]
+
+    stand.messages.set(run.session, [
+      {
+        ...message.assistant(),
+        id: assistant,
+        content: cases.map((item, index) => ({
+          type: "tool",
+          id: `call_${index}`,
+          name: item.name,
+          time: { created: Date.now() },
+          state: { status: "completed", input: item.input, content: [{ type: "text", text: "ok" }] },
+        })),
+      },
+    ])
+
+    cases.forEach((item, index) =>
+      stand.push(
+        durable(
+          "session.tool.input.started",
+          run.session,
+          { assistantMessageID: assistant, id: `call_${index}`, name: item.name },
+          index * 3 + 1,
+        ),
+        durable(
+          "session.tool.called",
+          run.session,
+          { assistantMessageID: assistant, id: `call_${index}`, input: item.input, executed: true },
+          index * 3 + 2,
+        ),
+      ),
+    )
+    await until(() => watch.observations.filter((item) => item.kind === "tool").length === cases.length)
+    expect(watch.observations.flatMap((item) => (item.kind === "tool" ? [item.summary] : []))).toEqual(
+      cases.map((item) => item.summary),
+    )
+    cases.forEach((_, index) =>
+      stand.push(
+        durable(
+          "session.tool.success",
+          run.session,
+          {
+            assistantMessageID: assistant,
+            id: `call_${index}`,
+            content: [{ type: "text", text: "ok" }],
+            executed: true,
+          },
+          cases.length * 3 + index,
+          2,
+        ),
+      ),
+    )
+    await until(
+      () =>
+        watch.observations.filter((item) => item.kind === "tool" && item.phase === "succeeded").length === cases.length,
+    )
+
+    const live = watch.observations.flatMap((item) =>
+      item.kind === "tool" && item.phase === "succeeded" ? [item] : [],
+    )
+
+    expect(live.map((item) => item.summary)).toEqual(cases.map((item) => item.summary))
+    const recovered = await watch.execution.getActivity(run.run)
+
+    if (recovered.result !== "available") throw new Error("expected activity")
+
+    expect(recovered.page.items.flatMap((item) => (item.kind === "tool" ? [item.summary] : []))).toEqual(
+      cases.map((item) => item.summary),
+    )
+    expect<unknown>(live.map((item) => item.tool)).toEqual(
+      cases.map((_, index) => ({
+        server: "sidecar",
+        session: run.session,
+        message: assistant,
+        call: `call_${index}`,
+      })),
+    )
+  })
+
   test("two runs on one server and reads from several windows share one native stream", async () => {
     const stand = service()
     const watch = observed({ url: stand.url, store: memoryStore().store })
@@ -1507,6 +1659,16 @@ const finishedRun = async (stand: ReturnType<typeof service>, watch: ReturnType<
   return { ...reply, session }
 }
 
+// The checked token fixes the implementation's contract; TypeScript cannot narrow the host's generic spec by itself.
+function isKurisu<S extends IpcSpec>(
+  token: Ipc<S>,
+  _impl: IpcImpl<S>,
+): _impl is IpcImpl<S> & IpcImpl<typeof Kurisu.spec> {
+  const expected: IpcSpec = Kurisu.spec
+
+  return token.spec === expected
+}
+
 describe("submission", () => {
   test("the main entry registers submit with the declared IPC schemas and keeps it main-owned", async () => {
     const stand = service()
@@ -1568,6 +1730,8 @@ describe("submission", () => {
             characterConversations = value
           },
         },
+        // Switched off: the companion opens no window and touches no Electron API in this test.
+        companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
       },
       scope: { signal: lifetime(), addFinalizer: () => () => undefined, fork: unused, close: unused },
       storage: { store: unused, remove: unused },
@@ -1580,13 +1744,14 @@ describe("submission", () => {
       },
       windows: { get: unused, list: unused, focused: unused, on: unused },
       embeds: { create: unused },
+      surfaces: { open: unused },
       cli: { version: "test", command: [], development: true },
-      provide(token, impl) {
+      provide(token, methods) {
+        // The companion Ipc gets an inert provider; only the execution contract is exercised here.
+        if (token.id === KurisuCompanion.id) return { changed: () => undefined, emit: () => undefined, dispose: unused }
         expect(token.id).toBe(Kurisu.id)
 
-        if (token.spec !== Kurisu.spec) throw new Error("unexpected IPC contract")
-        // SAFETY: the checked token fixes the implementation's contract; TypeScript cannot narrow the host's generic S.
-        const methods = impl as IpcImpl<typeof Kurisu.spec>
+        if (!isKurisu(token, methods)) throw new Error("unexpected IPC contract")
         registered.resolve(async (request) => {
           const answer = await methods.submit(Schema.decodeUnknownSync(Kurisu.spec.methods.submit.input)(request), {
             window: 1,
@@ -3125,9 +3290,13 @@ describe("milestone 6 acceptance", () => {
     // Acknowledged is not ended: the busy period is still observed as running until native says otherwise.
     expect(watch.latest(run.run)?.interruption?.ending).toEqual({ state: "not-observed" })
 
+    const terminal = interruptedBy(run.session, "user", 6)
     stand.active.delete(run.session)
-    stand.messages.set(run.session, [...(stand.messages.get(run.session) ?? []), message.idle("interrupted")])
-    stand.push(interruptedBy(run.session, "user", 6))
+    stand.messages.set(run.session, [
+      ...(stand.messages.get(run.session) ?? []),
+      { ...message.idle("interrupted"), id: terminal.id.replace(/^evt_/, "msg_") },
+    ])
+    stand.push(terminal)
     await until(() => watch.latest(run.run)?.submission?.released !== undefined)
 
     expect(watch.latest(run.run)?.interruption).toMatchObject({
@@ -3135,6 +3304,11 @@ describe("milestone 6 acceptance", () => {
       acknowledgement: { state: "acknowledged", interrupted: true },
       ending: { state: "observed", end: { kind: "interrupted", by: "user" } },
       residual: "none-known",
+    })
+    expect(watch.latest(run.run)?.execution).toMatchObject({
+      state: "ended",
+      end: { kind: "interrupted", by: "user" },
+      ref: { event: terminal.id },
     })
 
     const report = await availableReport(watch.execution, { run: run.run })
@@ -3160,9 +3334,21 @@ describe("milestone 6 acceptance", () => {
     const restored = observed({ url: stand.url, store: memory.store })
     await restored.execution.restore()
     await until(() => restored.latest(run.run)?.observation.readiness === "ready")
+    expect(restored.latest(run.run)?.execution).toMatchObject({
+      state: "ended",
+      end: { kind: "interrupted", by: "user" },
+      ref: { event: terminal.id },
+    })
     expect(await availableReport(restored.execution, { run: run.run })).toEqual(report)
 
     expect(stand.interrupts).toHaveLength(1)
+    // Another terminal has no observed reason: never borrow the previous busy period's user interruption.
+    stand.messages.get(run.session)?.push(message.idle("interrupted"))
+    await restored.execution.reconcile(run.run)
+    expect(restored.latest(run.run)?.execution).toMatchObject({
+      state: "ended",
+      end: { kind: "interrupted", by: "unknown" },
+    })
     expect(stand.prompted).toHaveLength(1)
     // Interruption never became inbox cancellation or anything else the bridge may not send.
     expect(stand.requests.every((line) => stopping.test(line))).toBe(true)

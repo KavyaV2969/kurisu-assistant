@@ -224,6 +224,7 @@ SDK icon fields use `IconName` from `@opencode/ui/icons/catalog`, a dependency-f
 | [`TitlebarItem`](src/sdk/registries.ts) | window  | A titlebar pill, or the dev channel badge as a toggle                                       |
 | [`Slot`](src/sdk/registries.ts)         | window  | Content for `window.bottom`, `session.header`, `session.panel.end`, `session.panel.sidebar` |
 | [`Style`](src/sdk/registries.ts)        | window  | CSS imported with `?inline`                                                                 |
+| [`Surface`](src/sdk/registries.ts)      | window  | The whole content of a surface window its main entry opened (`ctx.surfaces`); no app shell |
 | [`MenubarItem`](src/sdk/main.ts)        | main    | An item of the native app menu                                                              |
 
 ### Host APIs
@@ -254,6 +255,7 @@ SDK icon fields use `IconName` from `@opencode/ui/icons/catalog`, a dependency-f
 | `ctx.serverEndpoints` (main) | `ServerEndpoints`                                              | URL and credentials of a server the windows use                   |
 | `ctx.windows` (main)         | `Windows`                                                      | The app's main windows                                            |
 | `ctx.embeds` (main)          | `Embeds`                                                       | `create(view, window)` places a web page                          |
+| `ctx.surfaces` (main)        | `Surfaces`                                                     | `open(options)` opens a frameless window showing one `Surface`    |
 | `ctx.cli` (main)             | `Cli`                                                          | The opencode CLI the app runs                                     |
 
 ## Ipc: main ↔ window

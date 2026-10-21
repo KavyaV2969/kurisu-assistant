@@ -40,3 +40,9 @@
 .settings-extension-link {
   cursor: pointer;
 }
+
+/* Surface windows (gui-extensions Surfaces) draw their own background; a transparent window must stay see-through. */
+html[data-surface],
+html[data-surface] body {
+  background: transparent !important;
+}

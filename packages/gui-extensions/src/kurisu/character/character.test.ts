@@ -20,6 +20,7 @@ import {
   type CharacterMessage,
   type SubmitCharacterChatReply,
 } from "../contract"
+import { KurisuCompanion } from "../companion/contract"
 import setup from "../main"
 
 // Main-process code runs on the runtime's own fetch, Response and AbortSignal, as Electron's main process does.
@@ -244,6 +245,8 @@ const start = async (
           conversations = value
         },
       } satisfies Persisted<unknown, unknown>,
+      // Switched off: the companion opens no window and touches no Electron API in this test.
+      companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
     },
     scope,
     storage: { store: unused, remove: unused },
@@ -259,11 +262,14 @@ const start = async (
     },
     windows: { get: unused, list: unused, focused: unused, on: unused },
     embeds: { create: unused },
+    surfaces: { open: unused },
     cli: { version: "test", command: [], development: true },
     provide(token, impl) {
+      // The companion Ipc gets an inert provider; character tests exercise only the Kurisu contract.
+      if (token.id === KurisuCompanion.id) return { changed: unused, emit: () => undefined, dispose: unused }
       if (token.id !== Kurisu.id || token.spec !== Kurisu.spec) throw new Error("unexpected IPC contract")
       // SAFETY: the checked token fixes the implementation's contract; the host's generic S cannot narrow it.
-      const methods = impl as IpcImpl<typeof Kurisu.spec>
+      const methods = impl as unknown as IpcImpl<typeof Kurisu.spec>
       registered.resolve(methods)
 
       return {

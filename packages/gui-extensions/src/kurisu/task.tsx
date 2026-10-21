@@ -1,0 +1,295 @@
+import { Button } from "@opencode/ui/button"
+import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
+import { createSignal, For, Show } from "solid-js"
+import { useExtension } from "../sdk"
+import type { SessionRef } from "../sdk"
+import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
+import type { Report, RunConfiguration } from "./contract"
+import type definition from "./index"
+import type { ActivityLine } from "./activity"
+import { ActivityList } from "./activity-view"
+import { ReportView } from "./report"
+
+/**
+ * What the card's report area shows.
+ * - `hidden`: not requested.
+ * - `loading`: requested, no answer yet.
+ * - `shown`: the report.
+ * - `message`: why it cannot be shown now.
+ */
+export type ReportPane =
+  | { readonly state: "hidden" }
+  | { readonly state: "loading" }
+  | { readonly state: "shown"; readonly report: Report }
+  | { readonly state: "message"; readonly text: string }
+
+/** Whether the next Agent submission continues the shown run or starts a new task. */
+export type Target = "continue" | "new"
+
+const time = (locale: string, at: number) =>
+  new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", second: "2-digit" }).format(at)
+
+/**
+ * One line naming where work runs: backend, model, agent, workspace and environment. Each value is isolated
+ * (`<bdi>`), so a path or model id keeps its own direction inside right-to-left text.
+ */
+function ConfigurationLine(props: { configuration: RunConfiguration }) {
+  const ctx = useExtension<typeof definition>()
+
+  const full = () =>
+    ctx.t("agent.configuration", {
+      model: modelLabel(props.configuration),
+      agent: props.configuration.agent,
+      workspace: props.configuration.workspace,
+      environment: props.configuration.target.environment,
+    })
+
+  return (
+    <span class="truncate text-12-regular text-v2-text-text-muted" title={full()} aria-label={full()}>
+      OpenCode · <bdi>{modelLabel(props.configuration)}</bdi> · <bdi>{props.configuration.agent}</bdi> ·{" "}
+      <bdi>{props.configuration.workspace}</bdi> · <bdi>{props.configuration.target.environment}</bdi>
+    </span>
+  )
+}
+
+/**
+ * The Agent-mode bar above the input: which run the next message goes to, and the execution configuration it uses.
+ * The configuration is always visible, so a compact window never hides which project will be affected.
+ */
+export function AgentBar(props: {
+  /** The run shown, if any. */
+  run: RunCard | undefined
+  /** New task or continuation. */
+  target: Target
+  /** The configuration a new task would use. */
+  configuration: ResolvedConfiguration
+  /**
+   * Selects new task or continuation.
+   *
+   * @param target - The selection.
+   */
+  onTarget(target: Target): void
+}) {
+  const ctx = useExtension<typeof definition>()
+  const continuing = () => props.target === "continue" && !!props.run
+
+  return (
+    <div class="flex flex-col gap-1">
+      <Show when={props.run}>
+        <SegmentedControl
+          value={props.target}
+          aria-label={ctx.t("agent.target")}
+          onChange={(value) => {
+            if (value === "continue" || value === "new") props.onTarget(value)
+          }}
+        >
+          <SegmentedControlItem value="continue">{ctx.t("agent.continue")}</SegmentedControlItem>
+          <SegmentedControlItem value="new">{ctx.t("agent.new")}</SegmentedControlItem>
+        </SegmentedControl>
+      </Show>
+      <Show
+        when={continuing() ? props.run?.configuration : props.configuration.state === "ready" ? props.configuration.configuration : undefined}
+        fallback={
+          <span class="text-12-regular text-text-danger-base" role="status">
+            {props.configuration.state === "loading"
+              ? ctx.t("agent.configuration.loading")
+              : ctx.t(`agent.configuration.missing.${props.configuration.state === "missing" ? props.configuration.missing : "invalid"}`)}
+          </span>
+        }
+      >
+        {(configuration) => <ConfigurationLine configuration={configuration()} />}
+      </Show>
+      <Show when={continuing() ? props.run?.withheld : undefined}>
+        {(reason) => (
+          <span class="text-12-regular text-v2-text-text-muted" role="status">
+            {ctx.t(`agent.withheld.${reason()}`)}
+          </span>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+/**
+ * The factual task card: status, configuration, pending interactions, stop action and report state, read from C's
+ * snapshot only. It shows facts at once, independent of any narration, and says when they may be stale.
+ */
+export function TaskCard(props: {
+  /** The run's facts. */
+  run: RunCard
+  /** The routed session's id, so a request in it can say it is shown there. */
+  currentSession: string | undefined
+  /** A stop action is being recorded. */
+  stopping: boolean
+  /** Records a stop action for the latest submission. Undefined while the coordinator cannot answer. */
+  onInterrupt: (() => void) | undefined
+  /** The report area. */
+  report: ReportPane
+  /** The routed session, when it is the run's own, for opening changed files. */
+  session: SessionRef | undefined
+  /** Shows the report, or hides it when shown. Undefined while the coordinator cannot answer. */
+  onReport: (() => void) | undefined
+  /** Fetches the newest report version. */
+  onRefreshReport(): void
+  /** The run's activity lines, oldest first. */
+  activity: readonly ActivityLine[]
+  /**
+   * Opens a request's own session in OpenCode, where it is answered; resolves with why it could not, else undefined.
+   * Undefined hides the control.
+   */
+  onOpenSession?: (server: string, session: string) => Promise<string | undefined>
+}) {
+  const ctx = useExtension<typeof definition>()
+  const locale = () => ctx.locale.locale()
+  // Facts may be old while KURISU is not connected to the run's server; say when they were last seen.
+  const stale = () => props.run.connection !== "connected" || props.run.status === "unknown"
+
+  return (
+    <section
+      class="mx-4 mt-3 flex shrink-0 flex-col gap-1.5 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+      aria-label={ctx.t("task.label")}
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="truncate text-13-regular" data-status={props.run.status}>
+          {ctx.t(`run.status.${props.run.status}`)}
+        </span>
+        <Show when={props.run.interruptible && props.onInterrupt}>
+          {(stop) => (
+            <Button size="small" variant="danger" disabled={props.stopping} onClick={() => stop()()}>
+              {ctx.t("run.stop")}
+            </Button>
+          )}
+        </Show>
+      </div>
+      <ConfigurationLine configuration={props.run.configuration} />
+      <Show when={props.run.error}>
+        {(error) => (
+          <span class="text-12-regular text-text-danger-base" role="alert">
+            {error()}
+          </span>
+        )}
+      </Show>
+      <Show when={props.run.status === "completed"}>
+        <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.unverified")}</span>
+      </Show>
+      <Show when={props.run.divergent.length > 0}>
+        <span class="text-12-regular text-text-danger-base" role="alert">
+          {ctx.t("run.divergent", { fields: props.run.divergent.join(", ") })}
+        </span>
+      </Show>
+      <Show when={props.run.interruption}>
+        {(stop) => <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`run.interruption.${stop()}`)}</span>}
+      </Show>
+      <Show when={stale()}>
+        <span class="text-12-regular text-v2-text-text-muted">
+          {ctx.t("run.observed", {
+            connection: ctx.t(`run.connection.${props.run.connection}`),
+            time: time(locale(), props.run.observedAt),
+          })}
+        </span>
+      </Show>
+      <ActivityList lines={props.activity} />
+      <Show when={props.run.interactions.length > 0}>
+        <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
+          <For each={props.run.interactions}>
+            {(item) => (
+              <InteractionRow item={item} here={item.session === props.currentSession} onOpen={props.onOpenSession} />
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={props.run.interactionTotal > props.run.interactions.length && props.run.interactions.length > 0}>
+        <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.interactions.more")}</span>
+      </Show>
+      <div class="flex flex-wrap items-center gap-x-3 text-12-regular text-v2-text-text-muted">
+        <span>{ctx.t(`run.report.${props.run.report}`)}</span>
+        <Show when={props.run.gaps > 0}>
+          <span>{ctx.plural("run.gaps", props.run.gaps)}</span>
+        </Show>
+        <Show when={(props.run.report === "ready" || props.run.report === "incomplete") && props.onReport}>
+          {(toggle) => (
+            <button
+              type="button"
+              class="ms-auto text-v2-text-text-base underline-offset-2 hover:underline"
+              aria-expanded={props.report.state !== "hidden"}
+              onClick={() => toggle()()}
+            >
+              {props.report.state === "hidden" ? ctx.t("report.show") : ctx.t("report.hide")}
+            </button>
+          )}
+        </Show>
+      </div>
+      <Show when={props.report.state === "loading"}>
+        <span class="text-12-regular text-v2-text-text-muted" role="status">
+          {ctx.t("report.loading")}
+        </span>
+      </Show>
+      <Show when={props.report.state === "message" ? props.report.text : undefined}>
+        {(text) => <span class="text-12-regular text-v2-text-text-muted">{text()}</span>}
+      </Show>
+      <Show when={props.report.state === "shown" ? props.report.report : undefined}>
+        {(report) => (
+          <ReportView
+            report={report()}
+            latest={latestVersion(report(), props.run)}
+            session={props.session}
+            onRefresh={() => props.onRefreshReport()}
+          />
+        )}
+      </Show>
+    </section>
+  )
+}
+
+/**
+ * One pending request, with its exact details. The answer is given in OpenCode's own prompt, so this row never offers
+ * an approval of its own and never rewrites what is being authorised.
+ */
+function InteractionRow(props: {
+  item: PendingInteraction
+  here: boolean
+  onOpen: ((server: string, session: string) => Promise<string | undefined>) | undefined
+}) {
+  const ctx = useExtension<typeof definition>()
+  const [failure, setFailure] = createSignal<string>()
+
+  return (
+    <li class="flex flex-col gap-0.5 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="alert">
+      <span class="text-12-medium">
+        {ctx.t(`run.interaction.${props.item.kind}`)}: {props.item.title}
+      </span>
+      <For each={props.item.details}>
+        {(detail) => (
+          <span class="break-all font-mono text-12-regular text-v2-text-text-muted" dir="ltr">
+            {detail}
+          </span>
+        )}
+      </For>
+      <Show when={!props.item.complete}>
+        <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.interaction.truncated")}</span>
+      </Show>
+      <span class="text-12-regular text-v2-text-text-muted">
+        {props.here ? ctx.t("run.interaction.here") : ctx.t("run.interaction.elsewhere", { session: props.item.session })}
+      </span>
+      <Show when={props.here ? undefined : props.onOpen}>
+        {(open) => (
+          <Button
+            class="self-start"
+            size="small"
+            variant="neutral"
+            onClick={async () => setFailure(await open()(props.item.server, props.item.session))}
+          >
+            {ctx.t("run.interaction.open")}
+          </Button>
+        )}
+      </Show>
+      <Show when={failure()}>
+        {(message) => (
+          <span class="text-12-regular text-text-danger-base" role="alert">
+            {message()}
+          </span>
+        )}
+      </Show>
+    </li>
+  )
+}

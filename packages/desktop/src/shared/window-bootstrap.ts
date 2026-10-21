@@ -5,6 +5,8 @@ export type WindowBootstrap = {
   firstLaunchPending?: boolean
   /** The app runs packaged (`app.isPackaged`), as extensions' `Build.packaged` reports in both processes. */
   packaged?: boolean
+  /** Set for a surface window: the extension `Surface` it shows instead of the app shell. */
+  surface?: { extension: string; id: string }
 }
 
 const prefix = "--opencode-window="

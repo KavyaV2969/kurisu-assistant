@@ -1,6 +1,9 @@
 import path from "node:path"
 import type { IpcProvider } from "../sdk"
 import type { MainSetup } from "../sdk/main"
+import { KurisuCompanion } from "./companion/contract"
+import { loadNative } from "./companion/native"
+import { createCompanion } from "./companion/owner"
 import { Kurisu, ServerId } from "./contract"
 import type {
   CharacterConversation,
@@ -101,6 +104,22 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const conversations = createCharacterStore(ctx.stores.characterConversations, ctx.log)
   const packRoot = packRoots(ctx.build.packaged)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
+  let companionProvider: IpcProvider<typeof KurisuCompanion.spec> | undefined
+
+  // The companion's single state machine and taskbar window (docs/companion). It reads C's live observations below.
+  const companion = createCompanion({
+    surfaces: ctx.surfaces,
+    windows: ctx.windows,
+    prefs: ctx.stores.companion,
+    native: () =>
+      loadNative(process.platform, (error) => ctx.log.write("warn", "kurisu companion native unavailable", { error })),
+    signal: ctx.scope.signal,
+    t: (key) => ctx.t(key),
+    changed: () => companionProvider?.changed(),
+    open: (request, window) => companionProvider?.emit("open", request, window),
+    forward: (request, window) => companionProvider?.emit("forward", request, window),
+    session: (target, window) => companionProvider?.emit("session", target, window),
+  })
 
   const execution = createExecution({
     store: ctx.stores.executionReferences,
@@ -109,8 +128,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     signal: ctx.scope.signal,
     log: ctx.log,
     emit: {
-      snapshot: (snapshot) => provider?.emit("executionChanged", snapshot),
-      observation: (observation) => provider?.emit("observation", observation),
+      snapshot: (snapshot) => {
+        companion.track(snapshot)
+        provider?.emit("executionChanged", snapshot)
+      },
+      observation: (observation) => {
+        companion.observe(observation)
+        provider?.emit("observation", observation)
+      },
     },
   })
 
@@ -823,6 +848,24 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
   })
 
+  companionProvider = ctx.provide(KurisuCompanion, {
+    state: () => companion.view(),
+    pointer: (inside, caller) => companion.pointer(caller.window, inside),
+    menu: (_input, caller) => companion.menu(caller.window),
+    input: (event) => companion.input(event),
+    setEnabled: (enabled) => companion.setEnabled(enabled),
+    setDnd: (dnd) => companion.setDnd(dnd),
+    summon: () => companion.launcher.summon(),
+    dismiss: () => companion.launcher.dismiss(),
+    expand: () => companion.launcher.expand(),
+    collapse: () => companion.launcher.collapse(),
+    submit: (submission) => companion.launcher.submit(submission),
+    answer: ({ id, ...reply }) => companion.launcher.answer(id, reply),
+    configuration: (configuration, caller) => companion.launcher.report(caller.window, configuration),
+    openSession: (target) => companion.launcher.openSession(target),
+  })
+
+  // Read-only validation of saved associations, then observation of the verified ones.
   void execution.restore().catch(() => ctx.log.write("error", "kurisu execution restore failed", {}))
 }
 
