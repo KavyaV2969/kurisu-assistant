@@ -467,7 +467,7 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
   settings, accessibility, lifecycle). The old Phase 4 (quick bubble)
   and Phase 5 (full window) are replaced: the bubble is an optional extra, the full window is the expanded companion.
 - Phase 3 is done (committed); the review fixes and doc rewrite above are the latest work.
-- **Phase 4b is done (committed, verified live).** 
+- **Phase 4b is done (committed, verified live).**
   Next: Phase 3 (idle and system awareness) or Phase 4 (quick bubble), plan mode first.
 - **Phase 2 is done (committed).** Run the manual guide (`phase2-manual-tests.md`) cases 11-16 and 19
   with a real mouse. Next: Phase 4b (summonable companion, priority) or Phase 3 (idle and

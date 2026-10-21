@@ -4,16 +4,23 @@ import {
   type CharacterPackRef,
   type CharacterProviderConfig,
   type ExecutionSnapshot,
+  type GetReportReply,
+  type GetReportRequest,
   type NarrationReason,
+  type NarrationSource,
   type Observation,
+  type ObservationStatus,
+  type Report,
+  type ReportId,
   type RunId,
   type ServerId,
   type SubmissionId,
 } from "../contract"
 import { decodeDialogue, type Dialogue } from "./dialogue"
 import { CharacterPackError, type LoadedPack } from "./pack"
-import { assembleCharacterPrompt, PROMPT_REPAIRS, type PromptContext } from "./prompts"
+import { assembleCharacterPrompt, PROMPT_REPAIRS, repairInstruction, type PromptContext } from "./prompts"
 import { CharacterGenerationError, generateCharacterText } from "./provider"
+import type { GenerationSlot, GenerationSlots } from "./scheduler"
 
 /** Smallest interval between routine live narration starts, ms. A slow generation retains only the newest candidate. */
 export const NARRATION_INTERVAL_MS = 5_000
@@ -24,27 +31,75 @@ export const NARRATION_CALLS = 12
 /** One live call's deadline. Shorter than chat: the next progress may supersede it. */
 export const NARRATION_TIMEOUT_MS = 20_000
 
+/** One final attempt's deadline, covering its one permitted structural repair. */
+export const FINAL_TIMEOUT_MS = 45_000
+
+/** Automatic final attempts per submission across rapid report revisions. */
+export const FINAL_AUTOMATIC_VERSIONS = 2
+
+/** How long final narration waits for a physical slot before reporting contention. */
+export const FINAL_SLOT_WAIT_MS = 4_000
+
 /** Native source identities remembered for deduplication per submission. */
 const NARRATION_SEEN = 64
 
+/** Submissions whose bounded bookkeeping this process keeps. Older, non-presented scopes are dropped first. */
+const NARRATION_SCOPES = 8
+
+/** Explicit request keys remembered per submission so a repeated click reuses the same attempt. */
+const NARRATION_REQUESTS = 8
+
 type Commentary = Extract<Observation, { kind: "commentary" }>
 
-/** One reduced narration candidate: its source observation and the material facts that must stay qualified. */
-type Candidate = {
+type ReportObservation = Extract<Observation, { kind: "report" }>
+
+/** The typed foreground target. `chat` presentation never narrates; Agent work names its exact run/submission. */
+export type NarrationTarget = {
+  readonly mode: "chat" | "agent"
+  readonly conversation?: string
+  readonly run?: RunId
+  readonly submission?: SubmissionId
+  /** The presentation generation the claim was granted at. */
+  readonly generation: number
+}
+
+type LiveCandidate = {
+  readonly kind: "live"
   readonly observation: Commentary
   readonly constraints: readonly PromptContext[]
   readonly validity: number
 }
 
+type FinalCandidate = {
+  readonly kind: "final"
+  readonly report: Report
+  readonly requestKey: string
+  readonly previous: readonly string[]
+  readonly validity: number
+}
+
+type Candidate = LiveCandidate | FinalCandidate
+
 /** What a request captured so a late answer can be rejected without trusting wall-clock order. */
 type Captured = {
+  readonly kind: "live" | "final"
   readonly validity: number
   readonly revision: number
+  readonly targetEpoch: number
+  readonly requestKey: string
   readonly run: RunId
   readonly submission: SubmissionId
 }
 
-type Current = {
+type Inflight = {
+  readonly controller: AbortController
+  readonly captured: Captured
+  readonly slot: GenerationSlot
+}
+
+type Waiting = { readonly report: ReportId; readonly version: number }
+
+type Scope = {
   readonly run: RunId
   readonly submission: SubmissionId
   nativeSession: string
@@ -52,26 +107,59 @@ type Current = {
   pack: CharacterPackRef
   execution: "running" | "suspended" | "ended" | "unknown"
   connected: boolean
+  ready: boolean
+  origin: ObservationStatus["origin"]
+  reconciliation: ObservationStatus["reconciliation"]["state"]
+  interruption: boolean
   pendingInteraction: boolean
   failure?: string
   incomplete: boolean
   validity: number
+  finalValidity: number
+  calls: number
+  lastStart: number
+  automaticVersions: number
+  /** The newest report version announced for this submission; an out-of-order older announcement is ignored. */
+  finalVersion?: number
+  seen: Set<string>
+  finalSeen: Set<string>
+  requests: Set<string>
+  waiting?: Waiting
+  pending?: Candidate
+  inflight?: Inflight
+  preserving: boolean
+  shown?: "live" | "final"
+  shownReport?: { readonly report: ReportId; readonly version: number }
+  narration: CharacterNarration
+  timer?: ReturnType<typeof setTimeout>
+  at: number
 }
+
+/** The result of one deliberate final-narration request. */
+export type NarrationRequestResult = "started" | "pending" | "ready" | { readonly rejected: NarrationReason }
 
 export type NarrationOwner = {
   /** Feeds one of C's run snapshots. Synchronous and bounded: it never reads a pack or awaits generation. */
   track(snapshot: ExecutionSnapshot): void
   /** Feeds one live observation. Synchronous and isolated; it never blocks C's factual publication. */
   observe(observation: Observation): void
-  /** The current snapshot consumers read. */
-  get(): CharacterNarration
-  /** A foreground target became visible or hidden; hiding clears queued work. */
-  target(visible: boolean): void
+  /** The narration read model for one exact run/submission, else the current foreground target. */
+  get(query?: { readonly run?: RunId; readonly submission?: SubmissionId }): CharacterNarration
+  /** Sets the typed foreground target. A snapshot from another task can never select it. */
+  target(target: NarrationTarget | undefined): void
   /** The character configuration revision changed. */
   configurationChanged(): void
-  /** A chat generation needs the shared slot; narration yields. */
+  /** A chat generation needs the shared slots; optional narration yields. */
   yieldToChat(): void
-  /** Whether a live request holds a generation slot. */
+  /** Requests a deliberate final attempt for one exact report version. */
+  request(request: {
+    readonly run: RunId
+    readonly submission: SubmissionId
+    readonly report: ReportId
+    readonly version: number
+    readonly requestKey: string
+  }): NarrationRequestResult
+  /** Whether any physical generation request is outstanding. */
   running(): boolean
   /** Aborts all work; the next instance starts suppressed. */
   dispose(): void
@@ -85,110 +173,200 @@ export type NarrationInput = {
   readonly config: () => CharacterProviderConfig
   /** Resolves the configured pack; throws `CharacterPackError` when unavailable. */
   readonly pack: (reference: CharacterPackRef) => LoadedPack
-  /** Whether any visible foreground presentation target exists. */
-  readonly targetVisible: () => boolean
-  /** False while chat uses the whole shared desktop generation cap. */
-  readonly sharedSlot: () => boolean
+  /** The one capacity authority shared with chat. */
+  readonly slots: GenerationSlots
+  /** Reads C's exact report version. Synchronous in main; never a second report implementation. */
+  readonly report: (request: GetReportRequest) => GetReportReply
   readonly publish: (value: CharacterNarration) => void
   readonly now?: () => number
   /** Test seam: the transport, defaulting to the production tool-free generate call. */
   readonly generate?: typeof generateCharacterText
 }
 
+type Next = Omit<CharacterNarration, "revision" | "at" | "generation" | "configRevision">
+
 /**
- * The live narrator: eligibility, one in-flight request, one replaceable pending candidate, interval and call bounds,
- * execution-bound invalidation and a bounded read model. It consumes C's existing snapshots and observations; it has
- * no stream, session controller or durable journal of its own. Completed user-facing commentary is its only model-call
- * category in this slice.
+ * The character narrator. It keeps bounded state per run/submission, so a routine snapshot from another task cannot
+ * select the foreground task, reset another task's budget or contaminate its prompt. Only a live, managed, exactly
+ * associated report announcement can start automatic final narration; only a live, managed, exactly associated
+ * completed commentary can start live narration. Completed user-facing commentary and one final report explanation are
+ * its only model-call categories. Chat, final and live share one physical slot authority (see `scheduler.ts`).
  */
 export function createNarration(input: NarrationInput): NarrationOwner {
   const now = () => input.now?.() ?? Date.now()
+  const scopes = new Map<string, Scope>()
   let revision = 0
-  let current: Current | undefined
-  let snapshot: CharacterNarration = { revision: 0, at: now(), state: "idle", reason: "no-commentary" }
-  let pending: Candidate | undefined
-  let inflight: { readonly controller: AbortController; readonly captured: Captured } | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let lastStart = 0
-  let calls = 0
-  let seen = new Set<string>()
-  let target = false
+  let target: NarrationTarget | undefined
+  let targetEpoch = 0
   let disposed = false
 
-  const identity = (state: Current | undefined) =>
-    state ? { run: state.run, submission: state.submission, pack: state.pack } : {}
+  const keyOf = (run: RunId, submission: SubmissionId) => `${run}\n${submission}`
 
-  const publish = (next: Omit<CharacterNarration, "revision" | "at">) => {
+  const configRevision = () => input.config().revision
+
+  const idle = (run?: RunId, submission?: SubmissionId): CharacterNarration => {
+    const value: CharacterNarration = {
+      revision: 0,
+      at: now(),
+      generation: target?.generation ?? 0,
+      configRevision: configRevision(),
+      state: "idle",
+      reason: "no-commentary",
+    }
+
+    if (run === undefined) return value
+
+    return submission === undefined ? { ...value, run } : { ...value, run, submission }
+  }
+
+  const find = (run: RunId, submission: SubmissionId) => scopes.get(keyOf(run, submission))
+
+  const isTarget = (scope: Scope) =>
+    target !== undefined &&
+    target.mode === "agent" &&
+    target.run === scope.run &&
+    target.submission === scope.submission
+
+  const identity = (scope: Scope) => ({ run: scope.run, submission: scope.submission, pack: scope.pack })
+
+  const sameSource = (left: NarrationSource | undefined, right: NarrationSource | undefined) => {
+    if (left === undefined || right === undefined) return left === right
+
+    if (left.kind !== right.kind) return false
+
+    if (left.kind === "final" && right.kind === "final")
+      return left.report === right.report && left.version === right.version && left.revision === right.revision
+
+    if (left.kind === "live" && right.kind === "live")
+      return (
+        left.message === right.message &&
+        left.ordinal === right.ordinal &&
+        left.server === right.server &&
+        left.session === right.session &&
+        left.range.start === right.range.start &&
+        left.range.end === right.range.end
+      )
+
+    return false
+  }
+
+  const same = (current: CharacterNarration, next: Next) =>
+    current.state === next.state &&
+    current.reason === next.reason &&
+    current.run === next.run &&
+    current.submission === next.submission &&
+    sameSource(current.source, next.source) &&
+    current.dialogue === next.dialogue
+
+  const publish = (scope: Scope, next: Next) => {
     revision += 1
-    snapshot = { ...next, revision, at: now() }
-    input.publish(snapshot)
+
+    const value: CharacterNarration = {
+      ...next,
+      revision,
+      at: now(),
+      generation: target?.generation ?? 0,
+      configRevision: scope.revision,
+    }
+
+    scope.narration = value
+
+    if (isTarget(scope)) input.publish(value)
   }
 
-  const same = (a: CharacterNarration, b: Omit<CharacterNarration, "revision" | "at">) =>
-    a.state === b.state &&
-    a.reason === b.reason &&
-    a.run === b.run &&
-    a.submission === b.submission &&
-    a.source?.message === b.source?.message &&
-    a.source?.ordinal === b.source?.ordinal &&
-    a.dialogue === b.dialogue
-
-  const show = (next: Omit<CharacterNarration, "revision" | "at">) => {
-    if (same(snapshot, next)) return
-    publish(next)
+  const show = (scope: Scope, next: Next) => {
+    if (same(scope.narration, next)) return
+    publish(scope, next)
   }
 
-  const clearTimer = () => {
-    if (timer !== undefined) clearTimeout(timer)
-    timer = undefined
+  const publishIdle = (run?: RunId, submission?: SubmissionId) => {
+    revision += 1
+    input.publish({ ...idle(run, submission), revision, at: now() })
   }
 
-  const stop = () => {
-    clearTimer()
-    pending = undefined
-    inflight?.controller.abort()
-    inflight = undefined
+  const clearTimer = (scope: Scope) => {
+    if (scope.timer !== undefined) clearTimeout(scope.timer)
+    scope.timer = undefined
   }
 
-  const invalidate = (reason: NarrationReason) => {
-    stop()
+  const stopInflight = (scope: Scope, kind?: "live" | "final") => {
+    if (!scope.inflight) return
 
-    if (current) current.validity += 1
-    show({ state: "invalidated", reason, ...identity(current) })
+    if (kind !== undefined && scope.inflight.captured.kind !== kind) return
+    scope.inflight.controller.abort()
   }
 
-  const valid = (captured: Captured) =>
-    !disposed &&
-    !input.signal.aborted &&
-    current !== undefined &&
-    current.validity === captured.validity &&
-    current.revision === captured.revision &&
-    current.run === captured.run &&
-    current.submission === captured.submission &&
-    current.execution === "running" &&
-    current.connected &&
-    !current.pendingInteraction &&
-    input.config().revision === captured.revision
+  const supersede = (scope: Scope, reason: NarrationReason, announce = true) => {
+    clearTimer(scope)
+    const wasActive = scope.shown !== undefined || scope.narration.state === "pending" || scope.inflight !== undefined
+    stopInflight(scope)
+    scope.pending = undefined
+    scope.validity += 1
+    scope.finalValidity += 1
 
-  /** The fixed material qualifiers that must survive observation reduction. */
-  const constraints = (state: Current): PromptContext[] => {
+    if (announce && wasActive && isTarget(scope))
+      show(scope, { state: "invalidated", reason, ...identity(scope) })
+  }
+
+  const invalidateLive = (scope: Scope, reason: NarrationReason) => {
+    clearTimer(scope)
+    const wasActive = scope.shown === "live" || scope.narration.state === "pending"
+    stopInflight(scope, "live")
+
+    if (scope.pending?.kind === "live") scope.pending = undefined
+    scope.validity += 1
+
+    // A ready final explanation is report content, not live progress: a later live invalidation does not replace it.
+    if (isTarget(scope) && wasActive && scope.shown !== "final")
+      show(scope, { state: "invalidated", reason, ...identity(scope) })
+  }
+
+  const supersedeFinal = (scope: Scope, reason: NarrationReason) => {
+    const wasActive = scope.shown === "final" || scope.narration.state === "pending"
+    stopInflight(scope, "final")
+
+    if (scope.pending?.kind === "final") scope.pending = undefined
+    scope.finalValidity += 1
+
+    if (isTarget(scope) && wasActive) {
+      if (scope.shown === "final") {
+        scope.shown = undefined
+        scope.shownReport = undefined
+      }
+
+      show(scope, { state: "invalidated", reason, ...identity(scope) })
+    }
+  }
+
+  const trim = () => {
+    while (scopes.size > NARRATION_SCOPES) {
+      const victim = [...scopes.values()]
+        .filter((scope) => !isTarget(scope) && !scope.inflight)
+        .sort((left, right) => left.at - right.at)[0]
+
+      if (!victim) return
+      scopes.delete(keyOf(victim.run, victim.submission))
+    }
+  }
+
+  const constraints = (scope: Scope): PromptContext[] => {
     const values: PromptContext[] = []
 
-    if (state.pendingInteraction)
+    if (scope.pendingInteraction)
       values.push({
         source: "interaction",
         text: "A permission or question is waiting for the user; do not imply that work continues or that it was approved.",
         complete: true,
       })
 
-    if (state.failure)
+    if (scope.failure)
       values.push({
         source: "failure",
-        text: `A tool or operation failed: ${state.failure}. Do not claim that it succeeded.`,
+        text: `A tool or operation failed: ${scope.failure}. Do not claim that it succeeded.`,
         complete: true,
       })
 
-    if (state.incomplete)
+    if (scope.incomplete)
       values.push({
         source: "incomplete",
         text: "The observed source was truncated or incomplete; do not claim more than is shown.",
@@ -198,7 +376,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     return values
   }
 
-  const keyOf = (observation: Commentary) =>
+  const observationKey = (observation: Commentary) =>
     JSON.stringify([
       observation.source.server,
       observation.source.session,
@@ -208,135 +386,218 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       observation.range.end,
     ])
 
-  const eligible = (observation: Observation): observation is Commentary => {
-    if (observation.kind !== "commentary") return false
+  const liveEligible = (scope: Scope, observation: Commentary) =>
+    observation.phase === "final" &&
+    observation.delivery === "live" &&
+    observation.origin === "kurisu" &&
+    observation.content.complete &&
+    observation.content.text.trim().length > 0 &&
+    observation.association.certainty === "exact" &&
+    observation.association.run === scope.run &&
+    observation.association.submission === scope.submission &&
+    observation.source.session === scope.nativeSession &&
+    scope.execution === "running" &&
+    scope.connected &&
+    scope.ready &&
+    scope.origin === "managed" &&
+    !scope.pendingInteraction
 
-    if (observation.phase !== "final") return false
+  const previous = (scope: Scope) =>
+    scope.narration.state === "ready" && scope.narration.dialogue
+      ? scope.narration.dialogue.segments.map((segment) => segment.text)
+      : []
 
-    if (observation.delivery !== "live") return false
+  const candidate = (scope: Scope, observation: Commentary) => {
+    if (!isTarget(scope) || !liveEligible(scope, observation)) return
 
-    if (observation.origin !== "kurisu") return false
+    const key = observationKey(observation)
 
-    if (!observation.content.complete) return false
+    if (scope.seen.has(key)) return
+    scope.seen.add(key)
 
-    if (observation.content.text.trim().length === 0) return false
+    if (scope.seen.size > NARRATION_SEEN) {
+      const oldest = scope.seen.values().next().value
 
-    if (observation.association.certainty !== "exact") return false
+      if (oldest !== undefined) scope.seen.delete(oldest)
+    }
 
-    if (!current) return false
-
-    if (observation.association.run !== current.run) return false
-
-    if (observation.association.submission !== current.submission) return false
-
-    // Only the run's own session is exactly associated here; child commentary stays factual activity.
-    if (observation.source.session !== current.nativeSession) return false
-
-    if (!current.connected || current.execution !== "running" || current.pendingInteraction) return false
-
-    return true
+    // One replaceable live candidate: newer eligible progress replaces older queued progress instead of appending work.
+    scope.pending = { kind: "live", observation, constraints: constraints(scope), validity: scope.validity }
+    schedule(scope)
   }
 
-  const candidate = (observation: Commentary) => {
-    if (!current || !eligible(observation)) return
+  const schedule = (scope: Scope) => {
+    if (disposed || input.signal.aborted || !isTarget(scope) || scope.inflight || scope.preserving) return
+    clearTimer(scope)
 
-    const key = keyOf(observation)
+    const next = scope.pending
 
-    if (seen.has(key)) return
-    seen.add(key)
+    if (!next) return
 
-    if (seen.size > NARRATION_SEEN) {
-      const oldest = seen.values().next().value
+    if (next.kind === "live") {
+      if (scope.calls >= NARRATION_CALLS) {
+        scope.pending = undefined
+        show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
 
-      if (oldest !== undefined) seen.delete(oldest)
+        return
+      }
+
+      const wait = scope.lastStart + NARRATION_INTERVAL_MS - now()
+
+      if (wait > 0) {
+        scope.timer = setTimeout(() => {
+          scope.timer = undefined
+          schedule(scope)
+        }, wait)
+
+        return
+      }
+
+      const slot = input.slots.tryReserve("live")
+
+      if (!slot) {
+        scope.pending = undefined
+        show(scope, { state: "skipped", reason: "contended", ...identity(scope) })
+
+        return
+      }
+
+      void start(scope, next, slot)
+
+      return
     }
 
-    // One replaceable candidate: newer eligible progress replaces older queued progress instead of appending work.
-    pending = { observation, constraints: constraints(current), validity: current.validity }
-    schedule()
+    // Final waits a bounded time for a physical slot; a newer revision keeps only the newest candidate.
+    scope.preserving = true
+    const wait = AbortSignal.any([input.signal, AbortSignal.timeout(FINAL_SLOT_WAIT_MS)])
+
+    void input.slots.reserve("final", wait).then((slot) => {
+      scope.preserving = false
+
+      if (!slot) {
+        if (scope.pending === next) {
+          scope.pending = undefined
+          show(scope, { state: "skipped", reason: "contended", ...identity(scope) })
+        } else if (scope.pending && isTarget(scope)) {
+          schedule(scope)
+        }
+
+        return
+      }
+
+      if (scope.pending !== next || !isTarget(scope) || disposed) {
+        slot.release()
+
+        if (scope.pending && isTarget(scope)) schedule(scope)
+
+        return
+      }
+
+      void start(scope, next, slot)
+    })
   }
 
-  const schedule = () => {
-    if (disposed || input.signal.aborted) return
+  const valid = (scope: Scope, captured: Captured) =>
+    !disposed &&
+    !input.signal.aborted &&
+    isTarget(scope) &&
+    targetEpoch === captured.targetEpoch &&
+    scope.revision === captured.revision &&
+    input.config().revision === captured.revision &&
+    (captured.kind === "final" ? scope.finalValidity === captured.validity : scope.validity === captured.validity) &&
+    (captured.kind === "final" ||
+      (scope.execution === "running" &&
+        scope.connected &&
+        scope.ready &&
+        scope.origin === "managed" &&
+        !scope.pendingInteraction))
 
-    if (inflight || !pending) return
-
-    if (!target || !input.targetVisible()) {
-      pending = undefined
-      show({ state: "skipped", reason: "no-target", ...identity(current) })
-
-      return
-    }
-
-    if (!input.sharedSlot()) {
-      pending = undefined
-      show({ state: "skipped", reason: "contended", ...identity(current) })
-
-      return
-    }
-
-    if (calls >= NARRATION_CALLS) {
-      pending = undefined
-      show({ state: "skipped", reason: "budget", ...identity(current) })
-
-      return
-    }
-
-    const wait = lastStart + NARRATION_INTERVAL_MS - now()
-
-    if (wait > 0) {
-      clearTimer()
-      timer = setTimeout(() => {
-        timer = undefined
-        schedule()
-      }, wait)
-
-      return
-    }
-
-    void start()
-  }
-
-  const start = async () => {
-    const next = pending
-    const state = current
-
-    if (!next || !state) return
-    pending = undefined
-
-    if (!valid({ validity: next.validity, revision: state.revision, run: state.run, submission: state.submission })) {
-      show({ state: "skipped", reason: "superseded", ...identity(state) })
-
-      return
-    }
+  const start = async (scope: Scope, next: Candidate, slot: GenerationSlot) => {
+    if (scope.inflight || !isTarget(scope)) return slot.release()
+    scope.pending = undefined
 
     const config = input.config()
 
     const captured: Captured = {
+      kind: next.kind,
       validity: next.validity,
       revision: config.revision,
-      run: state.run,
-      submission: state.submission,
+      targetEpoch,
+      requestKey: next.kind === "final" ? next.requestKey : `knr_${crypto.randomUUID()}`,
+      run: scope.run,
+      submission: scope.submission,
     }
+
+    if (!valid(scope, captured)) return slot.release()
 
     const controller = new AbortController()
     const signal = AbortSignal.any([input.signal, controller.signal])
 
-    inflight = { controller, captured }
-    lastStart = now()
-    calls += 1
-    show({ state: "pending", ...identity(state) })
+    scope.inflight = { controller, captured, slot }
+    scope.shown = next.kind
+    scope.shownReport =
+      next.kind === "final" ? { report: next.report.id, version: next.report.version } : undefined
 
-    // Generation starts outside ingestion; nothing below can escape into C's publisher.
+    if (next.kind === "live") {
+      scope.lastStart = now()
+      scope.calls += 1
+    }
+
+    const source: NarrationSource | undefined =
+      next.kind === "live"
+        ? {
+            kind: "live",
+            server: next.observation.source.server,
+            session: next.observation.source.session,
+            message: next.observation.message,
+            ordinal: next.observation.ordinal,
+            range: next.observation.range,
+          }
+        : {
+            kind: "final",
+            report: next.report.id,
+            version: next.report.version,
+            revision: next.report.revision,
+          }
+
+    show(scope, { state: "pending", ...identity(scope), source })
+
+    const finish = () => {
+      if (scope.inflight?.controller === controller) scope.inflight = undefined
+
+      if (captured.kind === "final") scope.requests.delete(captured.requestKey)
+
+      slot.release()
+
+      if (!disposed && isTarget(scope) && scope.pending) schedule(scope)
+    }
+
+    if (next.kind === "live") {
+      await runLive(scope, next, captured, controller, signal, config, source).finally(finish)
+
+      return
+    }
+
+    await runFinal(scope, next, captured, controller, signal, config, source).finally(finish)
+  }
+
+  const runLive = async (
+    scope: Scope,
+    next: LiveCandidate,
+    captured: Captured,
+    controller: AbortController,
+    signal: AbortSignal,
+    config: CharacterProviderConfig,
+    source: NarrationSource,
+  ) => {
     await Promise.resolve()
       .then(async () => {
         const pack = input.pack(config.pack)
-        const observations = [next.observation]
 
         const prompt = assembleCharacterPrompt({
           prompts: pack.prompts,
           mode: "live",
-          observations,
+          observations: [next.observation],
           constraints: next.constraints,
           expressions: Object.keys(pack.manifest.expressions),
           fallbackExpression: pack.manifest.fallbackExpression,
@@ -353,7 +614,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           model: { providerID: config.providerID, modelID: config.modelID },
           signal,
           timeoutMs: NARRATION_TIMEOUT_MS,
-          requestId: `knr_${crypto.randomUUID()}`,
+          requestId: captured.requestKey,
         })
 
         // Live output gets zero repair requests: one decode, then skip.
@@ -364,136 +625,347 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           requestId: generated.requestId,
         })
 
+        // An obsolete or disposed continuation returns without touching state, logs, timers or publication.
+        if (!valid(scope, captured)) return
+
         if (decoded.result === "invalid") {
-          if (valid(captured)) show({ state: "skipped", reason: "invalid-output", ...identity(state) })
+          show(scope, { state: "skipped", reason: "invalid-output", ...identity(scope) })
 
           return
         }
 
-        if (!valid(captured)) {
-          if (snapshot.state !== "invalidated") show({ state: "invalidated", reason: "superseded", ...identity(state) })
-
-          return
-        }
-
-        accepted(
-          decoded.dialogue,
-          pack.manifest.id,
-          pack.manifest.version,
-          state,
-          {
-            server: next.observation.source.server,
-            session: next.observation.source.session,
-            message: next.observation.message,
-            ordinal: next.observation.ordinal,
-            range: next.observation.range,
-          },
-        )
+        accepted(scope, decoded.dialogue, source)
       })
       .catch((error: Error) => {
-        if (valid(captured)) show({ state: "skipped", reason: classify(error), ...identity(state) })
+        if (!valid(scope, captured)) return
+        show(scope, { state: "skipped", reason: classify(error, "live"), ...identity(scope) })
 
         if (!(error instanceof CharacterGenerationError) && !(error instanceof CharacterPackError) && !disposed)
           input.log.write("warn", "kurisu live narration failed", {})
       })
-      .finally(() => {
-        if (inflight?.controller === controller) inflight = undefined
+  }
 
-        if (pending) schedule()
+  const runFinal = async (
+    scope: Scope,
+    next: FinalCandidate,
+    captured: Captured,
+    controller: AbortController,
+    signal: AbortSignal,
+    config: CharacterProviderConfig,
+    source: NarrationSource,
+  ) => {
+    const started = now()
+    const deadline = started + FINAL_TIMEOUT_MS
+    const remaining = () => Math.max(1, Math.round(deadline - now()))
+
+    await Promise.resolve()
+      .then(async () => {
+        const pack = input.pack(config.pack)
+        const expressions = Object.keys(pack.manifest.expressions)
+        const fallbackExpression = pack.manifest.fallbackExpression
+
+        const promptInput = {
+          prompts: pack.prompts,
+          mode: "final" as const,
+          report: next.report,
+          previousNarration: next.previous,
+          expressions,
+          fallbackExpression,
+        }
+
+        const generate = (prompt: string) =>
+          (input.generate ?? generateCharacterText)({
+            endpoints: input.endpoints,
+            server: input.server,
+            prompt,
+            model: { providerID: config.providerID, modelID: config.modelID },
+            signal,
+            timeoutMs: remaining(),
+            requestId: captured.requestKey,
+          })
+
+        let generated = await generate(assembleCharacterPrompt(promptInput))
+
+        let decoded = decodeDialogue({
+          text: generated.text,
+          expressions,
+          fallbackExpression,
+          requestId: generated.requestId,
+        })
+
+        // At most one structural repair, inside the same deadline and ownership. The malformed output is never echoed.
+        if (decoded.result === "invalid" && PROMPT_REPAIRS.final > 0 && valid(scope, captured) && now() < deadline) {
+          generated = await generate(
+            assembleCharacterPrompt({ ...promptInput, repair: repairInstruction(decoded.summary) }),
+          )
+          decoded = decodeDialogue({
+            text: generated.text,
+            expressions,
+            fallbackExpression,
+            requestId: generated.requestId,
+          })
+        }
+
+        if (!valid(scope, captured)) return
+
+        if (decoded.result === "invalid") {
+          scope.shown = undefined
+          scope.shownReport = undefined
+          show(scope, { state: "failed", reason: "invalid-output", ...identity(scope) })
+
+          return
+        }
+
+        accepted(scope, decoded.dialogue, source)
+      })
+      .catch((error: Error) => {
+        if (!valid(scope, captured)) return
+        scope.shown = undefined
+        scope.shownReport = undefined
+        show(scope, { state: "skipped", reason: classify(error, "final"), ...identity(scope) })
+
+        if (!(error instanceof CharacterGenerationError) && !(error instanceof CharacterPackError) && !disposed)
+          input.log.write("warn", "kurisu final narration failed", {})
       })
   }
 
-  const accepted = (
-    dialogue: Dialogue,
-    id: string,
-    version: string,
-    state: Current,
-    source: NonNullable<CharacterNarration["source"]>,
-  ) => {
-    show({
+  const accepted = (scope: Scope, dialogue: Dialogue, source: NarrationSource) => {
+    // Outcome categories only: never the prompt, the source body or the generated text.
+    if (source.kind === "final")
+      input.log.write("info", "kurisu final narration ready", {
+        run: scope.run,
+        submission: scope.submission,
+        version: source.version,
+      })
+    else
+      input.log.write("info", "kurisu live narration ready", {
+        run: scope.run,
+        submission: scope.submission,
+      })
+
+    show(scope, {
       state: "ready",
-      run: state.run,
-      submission: state.submission,
-      pack: { id, version },
+      ...identity(scope),
       source,
       dialogue,
     })
   }
 
-  const reset = () => {
-    stop()
-    current = undefined
-    seen = new Set()
-    calls = 0
+  const resolveFinal = (scope: Scope, reportID: ReportId, version: number, requestKey: string) => {
+    const reply = input.report({ run: scope.run, submission: scope.submission, version })
+
+    if (reply.result === "available") {
+      const report = reply.report
+
+      if (report.id !== reportID || report.version !== version) {
+        scope.waiting = undefined
+        show(scope, { state: "skipped", reason: "source-unavailable", ...identity(scope) })
+
+        return
+      }
+
+      scope.waiting = undefined
+      const previousNarration = previous(scope)
+
+      // Final supersedes Live for the same submission; facts remain visible throughout.
+      invalidateLive(scope, "superseded")
+      supersedeFinal(scope, "superseded")
+      scope.pending = {
+        kind: "final",
+        report,
+        requestKey,
+        previous: previousNarration,
+        validity: scope.finalValidity,
+      }
+      scope.at = now()
+      schedule(scope)
+
+      return
+    }
+
+    if (reply.result === "pending") {
+      scope.waiting = { report: reportID, version }
+      show(scope, { state: "skipped", reason: "source-pending", ...identity(scope) })
+
+      return
+    }
+
+    scope.waiting = undefined
+    show(scope, { state: "skipped", reason: "source-unavailable", ...identity(scope) })
+  }
+
+  const announceFinal = (scope: Scope, observation: ReportObservation) => {
+    const status = observation.status
+
+    if (status.state !== "ready" && status.state !== "incomplete") return
+
+    if (observation.association.certainty !== "exact") return
+
+    if (observation.association.run !== scope.run || observation.association.submission !== scope.submission) return
+
+    const key = `${observation.report}/${observation.version}`
+
+    // A pending exact source becomes readable on a later announcement; this retry does not spend another automatic slot.
+    if (scope.waiting?.report === observation.report && scope.waiting.version === observation.version) {
+      resolveFinal(scope, observation.report, observation.version, key)
+
+      return
+    }
+
+    if (scope.finalSeen.has(key)) return
+
+    if (scope.finalVersion !== undefined && observation.version < scope.finalVersion) return
+    scope.finalVersion = Math.max(scope.finalVersion ?? 0, observation.version)
+
+    scope.finalSeen.add(key)
+
+    if (scope.finalSeen.size > NARRATION_SEEN) {
+      const oldest = scope.finalSeen.values().next().value
+
+      if (oldest !== undefined) scope.finalSeen.delete(oldest)
+    }
+
+    if (scope.automaticVersions >= FINAL_AUTOMATIC_VERSIONS) {
+      // A newer report supersedes the older explanation; exhaustion is explicit rather than leaving stale text current.
+      supersedeFinal(scope, "budget")
+
+      if (isTarget(scope)) show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
+
+      return
+    }
+
+    scope.automaticVersions += 1
+    resolveFinal(scope, observation.report, observation.version, key)
+  }
+
+  const scopeOf = (snapshot: ExecutionSnapshot): Scope => {
+    const submission = snapshot.submission
+
+    if (!submission) throw new Error("scopeOf requires a submission")
+
+    const existing = find(snapshot.run, submission.id)
+
+    if (existing) return existing
+
+    const scope: Scope = {
+      run: snapshot.run,
+      submission: submission.id,
+      nativeSession: snapshot.native.session ?? "",
+      revision: input.config().revision,
+      pack: input.config().pack,
+      execution: phaseOf(snapshot.execution.state),
+      connected: snapshot.connection.state === "connected",
+      ready: snapshot.observation.readiness === "ready",
+      origin: snapshot.observation.origin,
+      reconciliation: snapshot.observation.reconciliation.state,
+      interruption: snapshot.interruption !== undefined,
+      pendingInteraction: snapshot.interactions.some((item) => item.status.state === "pending"),
+      incomplete: snapshot.gaps.length > 0,
+      validity: 0,
+      finalValidity: 0,
+      calls: 0,
+      lastStart: 0,
+      automaticVersions: 0,
+      seen: new Set(),
+      finalSeen: new Set(),
+      requests: new Set(),
+      preserving: false,
+      narration: idle(snapshot.run, submission.id),
+      at: now(),
+    }
+
+    scopes.set(keyOf(scope.run, scope.submission), scope)
+    trim()
+
+    return scope
   }
 
   return {
-    track(next) {
+    track(snapshot) {
       if (disposed || input.signal.aborted) return
-
-      const submission = next.submission
+      const submission = snapshot.submission
 
       if (!submission) {
-        reset()
-        show({ state: "idle", reason: "no-commentary" })
-
-        return
-      }
-
-      if (!current || current.run !== next.run || current.submission !== submission.id) {
-        // A new submission supersedes queued and in-flight work; deduplication and budget start again.
-        const had = current !== undefined
-        reset()
-        current = {
-          run: next.run,
-          submission: submission.id,
-          nativeSession: next.native.session ?? "",
-          revision: input.config().revision,
-          pack: input.config().pack,
-          execution: next.execution.state === "running" ? "running" : "suspended",
-          connected: next.connection.state === "connected",
-          pendingInteraction: next.interactions.some((item) => item.status.state === "pending"),
-          incomplete: next.gaps.length > 0,
-          validity: 0,
+        for (const scope of [...scopes.values()]) {
+          if (scope.run !== snapshot.run) continue
+          supersede(scope, "terminal")
+          scopes.delete(keyOf(scope.run, scope.submission))
         }
 
-        if (had) show({ state: "idle", reason: "superseded", ...identity(current) })
+        if (target?.mode === "agent" && target.run === snapshot.run) publishIdle(snapshot.run)
 
         return
       }
 
-      const wasPending = current.pendingInteraction
-      const wasConnected = current.connected
-      const wasExecution = current.execution
+      const previousScope = [...scopes.values()].find(
+        (scope) => scope.run === snapshot.run && scope.submission !== submission.id,
+      )
 
-      current.nativeSession = next.native.session ?? current.nativeSession
-      current.execution = phaseOf(next.execution.state)
-      current.connected = next.connection.state === "connected"
-      current.pendingInteraction = next.interactions.some((item) => item.status.state === "pending")
-      current.incomplete = next.gaps.length > 0
-      current.revision = input.config().revision
-      current.pack = input.config().pack
+      if (previousScope) {
+        supersede(previousScope, "superseded")
+        scopes.delete(keyOf(previousScope.run, previousScope.submission))
+      }
 
-      // Only material changes invalidate; routine snapshot revisions do not starve a slow narrator.
-      if (current.pendingInteraction && !wasPending) return invalidate("interaction-pending")
+      const scope = scopeOf(snapshot)
+      const wasPendingInteraction = scope.pendingInteraction
+      const wasConnected = scope.connected
+      const wasExecution = scope.execution
+      const wasReady = scope.ready
+      const wasOrigin = scope.origin
 
-      if (!current.connected && wasConnected) return invalidate("disconnected")
+      scope.nativeSession = snapshot.native.session ?? scope.nativeSession
+      scope.execution = phaseOf(snapshot.execution.state)
+      scope.connected = snapshot.connection.state === "connected"
+      scope.ready = snapshot.observation.readiness === "ready"
+      scope.origin = snapshot.observation.origin
+      scope.reconciliation = snapshot.observation.reconciliation.state
+      scope.pendingInteraction = snapshot.interactions.some((item) => item.status.state === "pending")
+      scope.incomplete = snapshot.gaps.length > 0
+      scope.interruption = snapshot.interruption !== undefined
+      scope.revision = input.config().revision
+      scope.pack = input.config().pack
+      scope.at = now()
 
-      if ((current.execution === "unknown" || current.execution === "suspended") && wasExecution === "running")
-        return invalidate("disconnected")
+      const disconnected = !scope.connected && wasConnected
+      const suspended = (scope.execution === "unknown" || scope.execution === "suspended") && wasExecution === "running"
+      const lostReady = !scope.ready && wasReady
+      const lostManaged = scope.origin !== "managed" && wasOrigin === "managed"
+      const failedReconciliation = scope.reconciliation === "failed"
 
-      if (current.execution === "ended") return invalidate("terminal")
+      if (scope.pendingInteraction && !wasPendingInteraction) invalidateLive(scope, "interaction-pending")
+      else if (disconnected) invalidateLive(scope, "disconnected")
+      else if (suspended) invalidateLive(scope, "disconnected")
+      else if (scope.execution === "ended") invalidateLive(scope, "terminal")
+      else if (scope.interruption) invalidateLive(scope, "terminal")
+      else if (lostReady || failedReconciliation) invalidateLive(scope, "not-ready")
+      else if (lostManaged) invalidateLive(scope, "superseded")
 
-      if (next.interruption) return invalidate("terminal")
+      // Resumed execution supersedes a final explanation of the earlier report; the new report will speak for itself.
+      if (wasExecution === "ended" && (scope.execution === "running" || scope.execution === "suspended"))
+        supersedeFinal(scope, "superseded")
+
+      if (isTarget(scope) && scope.pending) schedule(scope)
     },
+
     observe(observation) {
       if (disposed || input.signal.aborted) return
 
       if (observation.delivery !== "live") return
 
+      const run = observation.association.run
+      const submission = observation.association.submission
+
+      // Material events are scoped to their own exact association; there is no fallback to whichever task arrived last.
+      if (!run || !submission || observation.association.certainty !== "exact") return
+      const scope = find(run, submission)
+
+      if (!scope) return
+
       if (observation.kind === "commentary") {
+        if (observation.origin !== "kurisu") return
+
         try {
-          candidate(observation)
+          candidate(scope, observation)
         } catch {
           if (!disposed) input.log.write("warn", "kurisu live narration candidate failed", {})
         }
@@ -501,57 +973,188 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         return
       }
 
+      if (observation.kind === "report") {
+        if (observation.origin !== "kurisu") return
+        announceFinal(scope, observation)
+
+        return
+      }
+
+      if (observation.origin !== "kurisu") return
+
       if (observation.kind === "tool" && observation.phase === "failed") {
-        // Work that assumed this tool succeeded is no longer current.
-        if (current) {
-          current.failure = observation.error?.type ?? observation.name
-          invalidate("superseded")
-        }
+        scope.failure = observation.error?.type ?? observation.name
+        invalidateLive(scope, "superseded")
 
         return
       }
 
       if (observation.kind === "interaction" && observation.status.state === "pending") {
-        invalidate("interaction-pending")
+        scope.pendingInteraction = true
+        invalidateLive(scope, "interaction-pending")
 
         return
       }
 
       if (observation.kind === "execution") {
-        if (observation.change === "ended") invalidate("terminal")
-        else if (observation.change === "suspended" || observation.change === "unknown") invalidate("disconnected")
-      }
-    },
-    get() {
-      return snapshot
-    },
-    target(visible) {
-      if (visible === target) return
-      target = visible
+        if (observation.change === "ended") invalidateLive(scope, "terminal")
+        else if (observation.change === "suspended" || observation.change === "unknown")
+          invalidateLive(scope, "disconnected")
 
-      if (!visible) invalidate("no-target")
+        return
+      }
+
+      if (observation.kind === "connection" && observation.change !== "connected")
+        invalidateLive(scope, "disconnected")
     },
+
+    get(query) {
+      const run = query?.run ?? (target?.mode === "agent" ? target.run : undefined)
+      const submission = query?.submission ?? (target?.mode === "agent" ? target.submission : undefined)
+
+      if (run && submission) {
+        const scope = find(run, submission)
+
+        return scope ? scope.narration : idle(run, submission)
+      }
+
+      return idle()
+    },
+
+    target(next) {
+      const sameTarget =
+        target !== undefined &&
+        next !== undefined &&
+        target.mode === next.mode &&
+        target.run === next.run &&
+        target.submission === next.submission
+
+      if (sameTarget) {
+        target = next
+
+        return
+      }
+
+      target = next
+      targetEpoch += 1
+
+      // Leaving a target stops its optional work and drops queued narration; its facts and budget stay bounded.
+      for (const scope of scopes.values()) {
+        if (isTarget(scope)) continue
+        stopInflight(scope)
+        clearTimer(scope)
+        scope.pending = undefined
+        scope.preserving = false
+      }
+
+      if (!next || next.mode !== "agent" || !next.run || !next.submission) {
+        publishIdle()
+
+        return
+      }
+
+      const scope = find(next.run, next.submission)
+
+      if (scope) {
+        revision += 1
+        scope.narration = {
+          ...scope.narration,
+          revision,
+          at: now(),
+          generation: next.generation,
+          configRevision: scope.revision,
+        }
+        input.publish(scope.narration)
+
+        if (scope.pending) schedule(scope)
+
+        return
+      }
+
+      publishIdle(next.run, next.submission)
+    },
+
     configurationChanged() {
-      if (inflight || pending || snapshot.state === "ready") invalidate("configuration-changed")
+      for (const scope of scopes.values()) supersede(scope, "configuration-changed")
     },
+
     yieldToChat() {
-      if (inflight || pending) invalidate("contended")
+      for (const scope of scopes.values()) supersede(scope, "contended")
     },
+
+    request(request) {
+      if (disposed || input.signal.aborted) return { rejected: "not-ready" }
+      const scope = find(request.run, request.submission)
+
+      if (!scope || !isTarget(scope)) return { rejected: "not-ready" }
+
+      if (
+        scope.narration.state === "ready" &&
+        scope.narration.source?.kind === "final" &&
+        scope.narration.source.report === request.report &&
+        scope.narration.source.version === request.version
+      )
+        return "ready"
+
+      if (scope.requests.has(request.requestKey)) return "pending"
+
+      if (scope.inflight?.captured.kind === "final" && scope.inflight.captured.requestKey === request.requestKey)
+        return "pending"
+
+      if (scope.pending?.kind === "final" && scope.pending.requestKey === request.requestKey) return "pending"
+
+      const reply = input.report({ run: request.run, submission: request.submission, version: request.version })
+
+      if (reply.result !== "available")
+        return { rejected: reply.result === "pending" ? "source-pending" : "source-unavailable" }
+
+      if (reply.report.id !== request.report || reply.report.version !== request.version)
+        return { rejected: "source-unavailable" }
+
+      scope.requests.add(request.requestKey)
+
+      if (scope.requests.size > NARRATION_REQUESTS) {
+        const oldest = scope.requests.values().next().value
+
+        if (oldest !== undefined) scope.requests.delete(oldest)
+      }
+
+      supersedeFinal(scope, "superseded")
+      scope.pending = {
+        kind: "final",
+        report: reply.report,
+        requestKey: request.requestKey,
+        previous: previous(scope),
+        validity: scope.finalValidity,
+      }
+      schedule(scope)
+
+      return "started"
+    },
+
     running() {
-      return inflight !== undefined
+      return [...scopes.values()].some((scope) => scope.inflight !== undefined)
     },
+
     dispose() {
       disposed = true
-      stop()
-      clearTimer()
 
-      if (current) current.validity += 1
+      for (const scope of scopes.values()) {
+        clearTimer(scope)
+        scope.inflight?.controller.abort()
+        scope.inflight = undefined
+        scope.pending = undefined
+        scope.validity += 1
+        scope.finalValidity += 1
+      }
+
+      scopes.clear()
     },
   }
 }
 
-/** The narrator's phase for a native execution state: only `running` is narratable. */
-function phaseOf(state: ExecutionSnapshot["execution"]["state"]): Current["execution"] {
+/** The narrator's phase for a native execution state. Only `running` is narratable live. */
+function phaseOf(state: ExecutionSnapshot["execution"]["state"]): Scope["execution"] {
   switch (state) {
     case "running":
       return "running"
@@ -564,8 +1167,13 @@ function phaseOf(state: ExecutionSnapshot["execution"]["state"]): Current["execu
   }
 }
 
-function classify(error: Error): NarrationReason {
-  if (error instanceof CharacterPackError) return error.kind === "too-large" ? "budget" : "provider-unavailable"
+/** Maps a transport, pack or validator failure to a bounded reason with the mode's own vocabulary. */
+function classify(error: Error, mode: "live" | "final"): NarrationReason {
+  if (error instanceof CharacterPackError) {
+    if (error.kind === "too-large") return "budget"
+
+    return error.kind === "invalid" ? "prompt-unavailable" : "provider-unavailable"
+  }
 
   if (error instanceof CharacterGenerationError) {
     switch (error.kind) {
@@ -581,7 +1189,7 @@ function classify(error: Error): NarrationReason {
       case "empty-input":
       case "oversized-input":
       case "oversized-output":
-        return "not-ready"
+        return mode === "final" ? "invalid-output" : "not-ready"
     }
   }
 

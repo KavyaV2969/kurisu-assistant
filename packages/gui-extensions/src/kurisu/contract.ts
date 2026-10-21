@@ -1539,7 +1539,11 @@ export const CancelCharacterGenerationRequest = Schema.Struct({
 
 export type CancelCharacterGenerationRequest = typeof CancelCharacterGenerationRequest.Type
 
-/** A chat send kept across views and reloads until its admission reply is known. */
+/**
+ * A chat send kept in main, durably and synchronously, until its admission reply is known. Main allocates the key
+ * before any transport work, so a lost reply or a renderer reload can recover the exact identity instead of replacing
+ * it. `conversation` is resolved and, when none existed, created before the record is written.
+ */
 export const PendingCharacterSend = Schema.Struct({
   requestKey: SubmissionKey,
   text: Text(ExecutionLimits.contextText),
@@ -1551,23 +1555,60 @@ export const PendingCharacterSend = Schema.Struct({
 
 export type PendingCharacterSend = typeof PendingCharacterSend.Type
 
+/** Reserves one durable chat admission before dispatch; an unresolved record is returned rather than replaced. */
+export const BeginCharacterSendRequest = Schema.Struct({
+  text: Text(ExecutionLimits.contextText),
+  /** Omitted selects the active conversation, creating one only when none exists. */
+  conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+}).check(WithinPayload)
+
+export type BeginCharacterSendRequest = typeof BeginCharacterSendRequest.Type
+
 /**
- * Which KURISU view may start fresh reveal cues and sound. Main records the calling window itself, so a view id is an
- * identity for display decisions, never window authority.
+ * `prepared` is a newly recorded admission. `pending` means an unresolved send already exists and was not replaced;
+ * retry or discard it. `rejected` records nothing.
+ */
+export const BeginCharacterSendReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("prepared"), send: PendingCharacterSend }),
+  Schema.Struct({ result: Schema.Literal("pending"), send: PendingCharacterSend }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type BeginCharacterSendReply = typeof BeginCharacterSendReply.Type
+
+/** Identifies the one durable pending admission a settlement or discard applies to. */
+export const CharacterSendKeyRequest = Schema.Struct({
+  requestKey: SubmissionKey,
+}).check(WithinPayload)
+
+export type CharacterSendKeyRequest = typeof CharacterSendKeyRequest.Type
+
+/**
+ * Which KURISU view may start fresh reveal cues and sound, and which foreground work it presents. Main records the
+ * calling window itself, so a view id is an identity for display decisions, never window authority. `mode` decides
+ * whether character or execution presentation owns the foreground; `run`/`submission` identify the exact Agent work.
  */
 export const CharacterPresentationTarget = Schema.Struct({
   view: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  mode: Schema.Literals(["chat", "agent"]),
   conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  run: Schema.optional(RunId),
+  submission: Schema.optional(SubmissionId),
   visible: Schema.Boolean,
 }).check(WithinPayload)
 
 export type CharacterPresentationTarget = typeof CharacterPresentationTarget.Type
 
-/** The current foreground owner's view id, if any. Every window compares it with its own view id. */
+/** The current foreground owner and its typed target, if any. Every window compares `owner` with its own view id. */
 export const CharacterPresentation = Schema.Struct({
   generation: NonNegativeInt,
   owner: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  mode: Schema.optional(Schema.Literals(["chat", "agent"])),
   conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  run: Schema.optional(RunId),
+  submission: Schema.optional(SubmissionId),
 })
 
 export type CharacterPresentation = typeof CharacterPresentation.Type
@@ -1583,6 +1624,9 @@ export const NarrationReason = Schema.Literals([
   "superseded",
   "invalid-output",
   "provider-unavailable",
+  "prompt-unavailable",
+  "source-unavailable",
+  "source-pending",
   "timeout",
   "cancelled",
   "budget",
@@ -1597,32 +1641,87 @@ export const NarrationReason = Schema.Literals([
 export type NarrationReason = typeof NarrationReason.Type
 
 /**
- * Live narration for the current managed submission. `ready` is available text, not speech: speaking is actual audio
- * playback in a later voice milestone. A snapshot read after a renderer reload is historical and must not be replayed
- * as fresh sound.
+ * The exact source one narration explains. `live` names the native commentary span; `final` names the report id,
+ * version and source revision. Source identity is never model-generated, so consumers can link or reject it.
+ */
+export const NarrationSource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("live"),
+    server: ServerId,
+    session: SessionID,
+    message: SessionMessage.ID,
+    ordinal: NonNegativeInt,
+    range: Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("final"),
+    report: ReportId,
+    version: PositiveInt,
+    revision: Revision,
+  }),
+]).pipe(Schema.toTaggedUnion("kind"))
+
+export type NarrationSource = typeof NarrationSource.Type
+
+/**
+ * One bounded narration read model for an exact run/submission. `ready` is available text, not speech: speaking is
+ * actual audio playback in a later voice milestone. `generation` is the foreground presentation generation the text
+ * belongs to; a renderer compares it with its own claim so an old reply cannot restore ownership after a transfer.
+ * `configRevision` names the character configuration the request captured. A snapshot read after a reload is
+ * historical and must not be replayed as fresh sound.
  */
 export const CharacterNarration = Schema.Struct({
   revision: NonNegativeInt,
   at: Timestamp,
   state: Schema.Literals(["idle", "pending", "ready", "skipped", "failed", "invalidated"]),
   reason: Schema.optional(NarrationReason),
+  generation: NonNegativeInt,
+  configRevision: NonNegativeInt,
   run: Schema.optional(RunId),
   submission: Schema.optional(SubmissionId),
   pack: Schema.optional(CharacterPackRef),
-  /** The exact native source of the text in `dialogue`, for provenance and deduplication. */
-  source: Schema.optional(
-    Schema.Struct({
-      server: ServerId,
-      session: SessionID,
-      message: SessionMessage.ID,
-      ordinal: NonNegativeInt,
-      range: Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt }),
-    }),
-  ),
+  source: Schema.optional(NarrationSource),
   dialogue: Schema.optional(Dialogue),
 }).check(WithinPayload)
 
 export type CharacterNarration = typeof CharacterNarration.Type
+
+/** Selects the narration read model for one run/submission; omitted targets read the current foreground target. */
+export const GetCharacterNarrationRequest = Schema.Struct({
+  run: Schema.optional(RunId),
+  submission: Schema.optional(SubmissionId),
+}).check(WithinPayload)
+
+export type GetCharacterNarrationRequest = typeof GetCharacterNarrationRequest.Type
+
+/**
+ * A deliberate final-narration request for one exact report version. `requestKey` makes repeated clicks idempotent
+ * while the request is pending; a new key after completion is a new bounded attempt.
+ */
+export const RequestCharacterNarration = Schema.Struct({
+  run: RunId,
+  submission: SubmissionId,
+  report: ReportId,
+  version: PositiveInt,
+  requestKey: OperationKey,
+}).check(WithinPayload)
+
+export type RequestCharacterNarration = typeof RequestCharacterNarration.Type
+
+/**
+ * `started` admitted the attempt. `pending` means the same key or version is already being generated. `ready` means
+ * that exact version already has text. `rejected` names a bounded reason; the factual report is untouched.
+ */
+export const RequestCharacterNarrationReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("started") }),
+  Schema.Struct({ result: Schema.Literal("pending") }),
+  Schema.Struct({ result: Schema.Literal("ready") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: NarrationReason }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type RequestCharacterNarrationReply = typeof RequestCharacterNarrationReply.Type
 
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
@@ -1688,9 +1787,20 @@ export const Kurisu = Ipc.define({
     },
     /** Reserves and dispatches one chat request. Outcomes arrive by event and in the durable conversation. */
     submitCharacterChat: { input: SubmitCharacterChatRequest, output: SubmitCharacterChatReply },
+    /**
+     * Records the exact admission identity in main before dispatch. An unresolved send is returned as `pending` and
+     * is never replaced; only retry or discard resolves it.
+     */
+    beginCharacterSend: { input: BeginCharacterSendRequest, output: BeginCharacterSendReply },
+    /** Clears the pending admission that this exact key owns, after a definitive submit reply arrived. */
+    confirmCharacterSend: { input: CharacterSendKeyRequest },
+    /** Forgets the pending admission; a request main already recorded still runs. */
+    abandonCharacterSend: { input: CharacterSendKeyRequest },
+    /** The unresolved admission main still holds, if any. Read after reload or a lost reply. */
+    getCharacterPendingSend: { output: Schema.NullOr(PendingCharacterSend) },
     /** Cancels an in-flight character generation by request id. */
     cancelCharacterGeneration: { input: CancelCharacterGenerationRequest },
-    /** Claims or withdraws this view's foreground presentation target. Main records the calling window itself. */
+    /** Claims or withdraws this view's typed foreground target. Main records the calling window itself. */
     claimCharacterPresentation: {
       input: CharacterPresentationTarget,
       output: CharacterPresentation,
@@ -1700,8 +1810,10 @@ export const Kurisu = Ipc.define({
       input: Schema.Struct({ view: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) }),
       output: CharacterPresentation,
     },
-    /** The current live narration snapshot for the active managed submission, or an explicit idle state. */
-    getCharacterNarration: { output: CharacterNarration },
+    /** The narration read model for one exact run/submission, or the current foreground target. */
+    getCharacterNarration: { input: GetCharacterNarrationRequest, output: CharacterNarration },
+    /** Starts one deliberate final-narration attempt for an exact report version. */
+    requestCharacterNarration: { input: RequestCharacterNarration, output: RequestCharacterNarrationReply },
     /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
     inspectServer: { input: InspectServerRequest, output: InspectServerReply },
     /** A page of saved task/run/session associations, for restoring the interface. */

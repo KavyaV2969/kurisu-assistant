@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron"
 import os from "node:os"
-import type { CharacterNarration, ExecutionSnapshot, Observation, RunId } from "../contract"
+import type { CharacterNarration, ExecutionSnapshot, Observation, RunId, SubmissionId } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import { defaults } from "./config"
@@ -20,6 +20,7 @@ type NarrationLine = {
   state: CharacterNarration["state"]
   text?: string
   run?: RunId
+  submission?: SubmissionId
 }
 
 type MutableCompanionView = { -readonly [K in keyof CompanionView]: CompanionView[K] }
@@ -32,6 +33,8 @@ const narrationView = (value: CharacterNarration): NarrationLine => {
     result.text = value.dialogue.segments.map((segment) => segment.text).join(" ").slice(0, 12_000)
 
   if (value.run) result.run = value.run
+
+  if (value.submission) result.submission = value.submission
 
   return result
 }

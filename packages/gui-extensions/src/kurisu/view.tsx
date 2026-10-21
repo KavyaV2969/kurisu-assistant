@@ -3,7 +3,7 @@ import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-c
 import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
 import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
-import { createLatest, useExtension, type SessionRef } from "../sdk"
+import { createKeyed, createLatest, useExtension, type SessionRef } from "../sdk"
 import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
@@ -14,8 +14,8 @@ import type { Connection, DialogueEntry, Expression, Mode } from "./model"
 import type { Chat } from "./chat"
 import type { Pack } from "./pack"
 import { Portrait } from "./portrait"
-import { OperationKey, type CharacterConversationSummary } from "./contract"
-import { AgentBar, TaskCard, type ReportPane, type Target } from "./task"
+import { OperationKey, type CharacterConversationSummary, type CharacterNarration } from "./contract"
+import { AgentBar, TaskCard, type NarrationPane, type ReportPane, type Target } from "./task"
 import { effective, Presentation, requested, type Reveal } from "./presentation"
 import type { Submitter } from "./submit"
 import type { WindowState } from "./window"
@@ -86,6 +86,11 @@ export interface StageProps {
   onRefreshReport(): void
   /** The shown run's activity lines, oldest first. */
   readonly activity: readonly ActivityLine[]
+  /**
+   * The matching final explanation for the shown task, or undefined while the foreground target owns another task.
+   * Facts stay visible independently: a missing or failed explanation never hides the report or its requests.
+   */
+  readonly narration: NarrationPane | undefined
   /** The expression the run's facts suggest while no dialogue is revealing (see `mood`). */
   readonly mood: Expression | undefined
   /** The text of a submission whose reply was lost, if any. */
@@ -114,6 +119,8 @@ export interface StageProps {
     readonly hasEarlier: boolean
     /** That page is loading. */
     readonly loadingEarlier: boolean
+    /** The reading window is detached from the newest page. */
+    readonly hasLatest: boolean
     /** The data URL for one expression of the selected pack. */
     asset(expression: Expression): string | undefined
     /** That expression's image failed to decode here. */
@@ -138,6 +145,8 @@ export interface StageProps {
     onDelete(conversation: string): void
     /** Fetches the preceding page. */
     onEarlier(): void
+    /** Returns to the newest page. */
+    onLatest(): void
   }
   /** A send whose admission reply was lost, kept for an exact retry. */
   readonly chatPending: string | undefined
@@ -350,6 +359,7 @@ export function Stage(props: StageProps) {
                 onReport={props.onReport}
                 onRefreshReport={() => props.onRefreshReport()}
                 activity={props.activity}
+                narration={props.narration}
                 onOpenSession={props.onOpenSession}
               />
             )}
@@ -371,6 +381,8 @@ export function Stage(props: StageProps) {
               hasEarlier={props.character.hasEarlier}
               earlier={props.character.loadingEarlier}
               onEarlier={() => props.character.onEarlier()}
+              hasLatest={props.character.hasLatest}
+              onLatest={() => props.character.onLatest()}
               onExpression={setRevealing}
             />
             <Show when={props.character.degraded}>
@@ -762,6 +774,129 @@ export default function View(props: {
   const shown = submitter.shown
   const [stopping, setStopping] = createSignal(false)
 
+  // Narration is read for the exact shown run/submission; an event for another target never reaches this card.
+  const [narration, setNarration] = createSignal<CharacterNarration>()
+  const [requesting, setRequesting] = createSignal(false)
+  let narrationRequest: { readonly key: OperationKey; readonly report: string; readonly version: number } | undefined
+
+  // The typed foreground target follows the mode and the exact task the card displays.
+  const targetMode = (): "chat" | "agent" => (mode() === "agent" ? "agent" : "chat")
+
+  createKeyed(
+    () => ({ mode: targetMode(), run: shown()?.run, submission: shown()?.submission }),
+    (target) => chat.present(target),
+    {
+      equals: (previous, next) =>
+        previous.mode === next.mode && previous.run === next.run && previous.submission === next.submission,
+    },
+  )
+
+  createKeyed(kurisu, (live) => {
+    const off = live.on("characterNarrationChanged", setNarration)
+    onCleanup(off)
+  })
+
+  createKeyed(
+    () => {
+      const current = shown()
+
+      return current?.submission ? `${current.run}\n${current.submission}` : ""
+    },
+    () => {
+      const live = kurisu()
+      const current = shown()
+
+      if (live.status !== "active" || !current?.submission) return setNarration(undefined)
+
+      void live.value
+        .getCharacterNarration({ run: current.run, submission: current.submission }, { signal: ctx.signal })
+        .then((value) => {
+          const now = shown()
+
+          if (now?.run === current.run && now.submission === current.submission) setNarration(value)
+        })
+        .catch(() => undefined)
+    },
+  )
+
+  const narrationPane = createMemo<NarrationPane | undefined>(() => {
+    if (mode() !== "agent") return undefined
+
+    const current = shown()
+
+    if (!current?.submission) return undefined
+
+    const value = narration()
+
+    const matching =
+      value !== undefined && value.run === current.run && value.submission === current.submission ? value : undefined
+
+    const reportable = current.report === "ready" || current.report === "incomplete"
+
+    if (!matching && !reportable) return undefined
+
+    const dialogue = matching?.state === "ready" ? matching.dialogue : undefined
+
+    return {
+      state: matching?.state ?? "idle",
+      reason: matching?.reason ?? "no-commentary",
+      text: dialogue?.segments.map((segment) => segment.text).join(" "),
+      reportVersion: matching?.source?.kind === "final" ? matching.source.version : current.reportVersion,
+      canRequest: mode() === "agent" && reportable,
+      requesting: requesting(),
+      onRequest: () => void requestNarration(),
+    }
+  })
+
+  const requestNarration = async () => {
+    const live = kurisu()
+    const current = shown()
+
+    if (live.status !== "active" || !current?.submission || requesting()) return
+    setRequesting(true)
+    setError(undefined)
+
+    try {
+      const reply = await live.value.getReport(
+        { run: current.run, submission: current.submission },
+        { signal: ctx.signal },
+      )
+
+      if (reply.result !== "available") {
+        setError(reply.result === "pending" ? ctx.t("report.pending") : ctx.t(`report.unavailable.${reply.reason}`))
+
+        return
+      }
+
+      // Repeated clicks on the same version reuse one request identity while pending.
+      const previous = narrationRequest
+
+      const key =
+        previous?.report === reply.report.id && previous.version === reply.report.version
+          ? previous.key
+          : OperationKey.make(crypto.randomUUID())
+
+      narrationRequest = { key, report: reply.report.id, version: reply.report.version }
+
+      const answer = await live.value.requestCharacterNarration(
+        {
+          run: current.run,
+          submission: current.submission,
+          report: reply.report.id,
+          version: reply.report.version,
+          requestKey: key,
+        },
+        { signal: ctx.signal },
+      )
+
+      if (answer.result === "rejected") setError(ctx.t(`narration.reason.${answer.reason}`))
+    } catch {
+      if (!ctx.signal.aborted) setError(ctx.t("narration.requestFailed"))
+    } finally {
+      if (!ctx.signal.aborted) setRequesting(false)
+    }
+  }
+
   // The report the user opened, bound to the run and submission it belongs to (see `openedFor`).
   const [opened, setOpened] = createSignal<OpenedReport<ReportPane>>()
 
@@ -865,6 +1000,7 @@ export default function View(props: {
       onReport={kurisu().status === "active" ? toggleReport : undefined}
       onRefreshReport={() => void fetchReport()}
       activity={props.shared.activity()}
+      narration={narrationPane()}
       mood={mood(shown())}
       pending={mode() === "agent" ? submitter.pending()?.text : undefined}
       onRetryPending={() => submitter.retry()}
@@ -889,6 +1025,9 @@ export default function View(props: {
         get loadingEarlier() {
           return chat.loadingEarlier()
         },
+        get hasLatest() {
+          return chat.hasLatest()
+        },
         asset: (expression) => chat.asset(expression),
         failed: (expression) => chat.failed(expression),
         ensure: (expression) => chat.ensureAsset(expression),
@@ -897,6 +1036,7 @@ export default function View(props: {
         onNew: () => void chat.create(),
         onDelete: (conversation) => void chat.remove(conversation),
         onEarlier: () => void chat.earlier(),
+        onLatest: () => void chat.latest(),
       }}
       chatPending={mode() === "chat" ? chat.pending()?.text : undefined}
       onRetryChat={() => chat.retry()}

@@ -33,6 +33,10 @@ export interface DialogueProps {
   readonly earlier?: boolean
   /** Fetches the preceding page. */
   onEarlier?(): void
+  /** Whether the reading window is detached from the newest page. */
+  readonly hasLatest?: boolean
+  /** Returns to the newest page. */
+  onLatest?(): void
   /**
    * The expression of the segment being revealed, or undefined when nothing is revealing.
    *
@@ -62,6 +66,11 @@ export function Dialogue(props: DialogueProps) {
       <Show when={props.hasEarlier}>
         <Button class="self-center" size="small" variant="ghost" disabled={props.earlier} onClick={() => props.onEarlier?.()}>
           {props.earlier ? ctx.t("dialogue.loadingEarlier") : ctx.t("dialogue.loadEarlier")}
+        </Button>
+      </Show>
+      <Show when={props.hasLatest}>
+        <Button class="self-center" size="small" variant="neutral" onClick={() => props.onLatest?.()}>
+          {ctx.t("dialogue.loadLatest")}
         </Button>
       </Show>
       <For each={history()}>

@@ -30,8 +30,12 @@ export default Extension.define({
     presentation: Store.global(Prefs, defaults),
     // The submission whose reply was lost, kept across views and reloads so a retry repeats the same action.
     pending: Store.global(Schema.Struct({ submission: Schema.NullOr(Pending) }), { submission: null }),
-    // A character chat whose admission reply was lost, kept separately from Agent's pending submission.
+    // A character chat whose admission reply was lost, kept separately from Agent's pending submission. Main owns the
+    // authoritative record below (`characterPendingSend`); this window value is a legacy home kept readable.
     characterPending: Store.global(Schema.Struct({ send: Schema.NullOr(PendingCharacterSend) }), { send: null }),
+    // The one durable, main-owned chat admission awaiting a definitive outcome. Main storage writes reach the database
+    // before they return, so a lost IPC reply or a renderer reload recovers this exact key instead of replacing it.
+    characterPendingSend: Store.main(Schema.Struct({ send: Schema.NullOr(PendingCharacterSend) }), { send: null }),
     // The taskbar companion's on/off and do-not-disturb choices; main owns them (companion/owner.ts).
     companion: Store.main(CompanionPrefs, companionDefaults),
   },

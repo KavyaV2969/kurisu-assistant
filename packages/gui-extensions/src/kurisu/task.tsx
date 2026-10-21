@@ -1,10 +1,11 @@
 import { Button } from "@opencode/ui/button"
+import { Spinner } from "@opencode/ui/spinner"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { createSignal, For, Show } from "solid-js"
 import { useExtension } from "../sdk"
 import type { SessionRef } from "../sdk"
 import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
-import type { Report, RunConfiguration } from "./contract"
+import type { NarrationReason, Report, RunConfiguration } from "./contract"
 import type definition from "./index"
 import type { ActivityLine } from "./activity"
 import { ActivityList } from "./activity-view"
@@ -110,6 +111,73 @@ export function AgentBar(props: {
   )
 }
 
+/** The matching final explanation for one exact task, as the task card shows it. */
+export type NarrationPane = {
+  /** The narration read model's state. */
+  readonly state: "idle" | "pending" | "ready" | "skipped" | "failed" | "invalidated"
+  /** Why there is no current text, when bounded. */
+  readonly reason: NarrationReason | undefined
+  /** The available text, when ready. */
+  readonly text: string | undefined
+  /** The exact report version the text explains. */
+  readonly reportVersion: number | undefined
+  /** A deliberate attempt is meaningful now. */
+  readonly canRequest: boolean
+  /** A deliberate attempt is being recorded. */
+  readonly requesting: boolean
+  /** Starts one deliberate attempt for the exact report version. */
+  onRequest(): void
+}
+
+/**
+ * The character's explanation of the shown task's exact report. It never replaces the factual report or a pending
+ * request: while narration is pending or unavailable, the facts above stay exactly as they are.
+ */
+function NarrationLine(props: { narration: NarrationPane | undefined }) {
+  const ctx = useExtension<typeof definition>()
+  const text = () => (props.narration?.state === "ready" ? props.narration.text : undefined)
+
+  return (
+    <Show when={props.narration}>
+      {(value) => (
+        <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="status">
+          <Show when={text()}>
+            {(line) => <span class="text-12-regular text-v2-text-text-base">{line()}</span>}
+          </Show>
+          <Show when={value().state === "pending"}>
+            <span class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+              <Spinner class="size-3.5 text-v2-icon-icon-muted" />
+              {ctx.t("narration.pending")}
+            </span>
+          </Show>
+          <Show when={value().state === "skipped" || value().state === "failed" || value().state === "invalidated"}>
+            <span class="text-12-regular text-v2-text-text-muted">
+              {value().reason === undefined
+                ? ctx.t(`narration.state.${value().state}`)
+                : ctx.t(`narration.reason.${value().reason}`)}
+            </span>
+          </Show>
+          <div class="flex items-center gap-3 text-12-regular text-v2-text-text-muted">
+            <Show when={value().reportVersion}>
+              {(version) => <span>{ctx.t("narration.report", { version: String(version()) })}</span>}
+            </Show>
+            <Show when={value().canRequest && value().state !== "ready" && value().state !== "pending"}>
+              <button
+                type="button"
+                class="text-v2-text-text-base underline-offset-2 hover:underline"
+                disabled={value().requesting}
+                onClick={() => value().onRequest()}
+              >
+                {ctx.t("narration.request")}
+              </button>
+            </Show>
+          </div>
+        </div>
+      )}
+    </Show>
+  )
+}
+
 /**
  * The factual task card: status, configuration, pending interactions, stop action and report state, read from C's
  * snapshot only. It shows facts at once, independent of any narration, and says when they may be stale.
@@ -133,6 +201,8 @@ export function TaskCard(props: {
   onRefreshReport(): void
   /** The run's activity lines, oldest first. */
   activity: readonly ActivityLine[]
+  /** The matching final explanation, or undefined while another target owns narration. */
+  narration: NarrationPane | undefined
   /**
    * Opens a request's own session in OpenCode, where it is answered; resolves with why it could not, else undefined.
    * Undefined hides the control.
@@ -189,6 +259,7 @@ export function TaskCard(props: {
         </span>
       </Show>
       <ActivityList lines={props.activity} />
+      <NarrationLine narration={props.narration} />
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
           <For each={props.run.interactions}>

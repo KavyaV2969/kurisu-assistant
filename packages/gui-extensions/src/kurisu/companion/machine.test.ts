@@ -272,4 +272,3 @@ describe("summoned surfaces", () => {
     expect(machine.view()).toMatchObject({ overlays: [], revealed: { state: "idle", overlays: ["disconnected"] } })
   })
 })
-

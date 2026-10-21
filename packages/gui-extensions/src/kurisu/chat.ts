@@ -6,11 +6,16 @@ import {
   type CharacterFailure,
   type CharacterMessage,
   type CharacterProviderConfig,
+  type CharacterGenerationStatus,
+  type CharacterRequestStatus,
   type ListCharacterPacksReply,
   type PendingCharacterSend,
+  type RunId,
+  type SubmissionId,
 } from "./contract"
 import type definition from "./index"
-import type { Connection, DialogueEntry } from "./model"
+import type { Connection, DialogueEntry, DialogueSegment } from "./model"
+import { pageWindow } from "./character/paging"
 import { packOf, type Pack } from "./pack"
 
 /** How many messages the window keeps in memory; earlier pages are re-fetched from main. */
@@ -22,9 +27,20 @@ const ASSETS = 24
 /** How long conversation-change notifications are coalesced before one bounded refresh, ms. */
 const REFRESH_COALESCE = 40
 
+/** How many settled request ids are remembered to stop a late page or reply reviving them. */
+const SETTLED = 64
+
 type Client = Extract<ReturnType<SetupContext<typeof definition>["uses"]["kurisu"]>, { status: "active" }>["value"]
 
 type Asset = { readonly url?: string; readonly failed?: boolean }
+
+type PageMode = "replace" | "prepend" | "newest"
+
+type PresentedTarget = {
+  readonly mode: "chat" | "agent"
+  readonly run?: RunId
+  readonly submission?: SubmissionId
+}
 
 /**
  * The window's one Conversation-mode controller: main-owned conversation selection and pages, durable send identity,
@@ -50,11 +66,13 @@ export interface Chat {
   readonly hasEarlier: Accessor<boolean>
   /** An earlier page is being fetched. */
   readonly loadingEarlier: Accessor<boolean>
+  /** The reading window is detached from the newest page; `latest` returns to it. */
+  readonly hasLatest: Accessor<boolean>
   /** The active conversation is generating. */
   readonly generating: Accessor<boolean>
   /** A deliberate send is awaiting its admission reply. */
   readonly sending: Accessor<boolean>
-  /** The send whose reply was lost, kept for an exact retry. */
+  /** The exact unresolved send main holds, kept for a retry. */
   readonly pending: Accessor<PendingCharacterSend | undefined>
   /** A message for the last failed action. */
   readonly error: Accessor<string | undefined>
@@ -68,12 +86,14 @@ export interface Chat {
   mount(): void
   /** Withdraws one mounted view; presentation stays if another view in this window remains. */
   unmount(): void
+  /** Sets the typed foreground target (Chat or an exact Agent run/submission). */
+  present(target: PresentedTarget): void
   /** Claims presentation for the mounted view, or refreshes its selected target. */
   claim(): void
   /** Withdraws presentation when the view hides. */
   release(): void
   /**
-   * Sends text through main, creating and selecting a conversation first when none exists.
+   * Sends text through main, recording the exact admission key first and creating a conversation when none exists.
    *
    * @param text - The message.
    * @returns A message when it was not accepted, else undefined.
@@ -101,6 +121,8 @@ export interface Chat {
   remove(conversation: string): Promise<string | undefined>
   /** Fetches the immediately preceding page. */
   earlier(): Promise<void>
+  /** Returns to the newest page and follows new replies again. */
+  latest(): Promise<void>
   /** Clears the fresh marker so a later mount never replays a reveal. */
   clearFresh(): void
   /**
@@ -135,7 +157,6 @@ export interface Chat {
  */
 export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const kurisu = ctx.uses.kurisu
-  const pendingStore = ctx.stores.characterPending
 
   const [config, setConfigValue] = createSignal<CharacterProviderConfig>()
   const [packs, setPacks] = createSignal<ListCharacterPacksReply>()
@@ -144,8 +165,10 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const [messages, setMessages] = createSignal<readonly CharacterMessage[]>([])
   const [next, setNext] = createSignal<string>()
   const [loadingEarlier, setLoadingEarlier] = createSignal(false)
+  const [hasLatest, setHasLatest] = createSignal(false)
   const [generating, setGenerating] = createSignal<ReadonlyMap<string, string>>(new Map())
   const [sending, setSending] = createSignal(false)
+  const [pending, setPending] = createSignal<PendingCharacterSend>()
   const [error, setError] = createSignal<string>()
   const [degraded, setDegraded] = createSignal(false)
   const [fresh, setFresh] = createSignal<string>()
@@ -163,8 +186,18 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const assetsLoading = new Set<string>()
   /** A dialogue event that arrived before the page read could show its message. */
   const completed = new Map<string, NonNullable<CharacterMessage["segments"]>>()
+  /** Requests whose durable outcome already arrived; a late page or admission reply never revives them. */
+  const settled = new Map<string, CharacterRequestStatus>()
   let freshRequest: string | undefined
   let activeRequest: { readonly id: string; readonly conversation: string } | undefined
+  /** A local synchronous guard acquired before the first await of a send. */
+  let dispatching = false
+  /** The typed foreground target this window last presented. */
+  let presented: PresentedTarget = { mode: "chat" }
+  /** The presentation generation this window last observed; an older claim reply cannot restore ownership. */
+  let presentationGeneration = 0
+  /** Local order of claim calls, so a late reply for an older claim is ignored. */
+  let claims = 0
 
   const client = (): Client | undefined => {
     const live = kurisu()
@@ -191,22 +224,49 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
     if (!live) return
 
+    const serial = ++claims
+
     void live
       .claimCharacterPresentation(
-        { view: viewID, conversation: active(), visible: visible() },
+        {
+          view: viewID,
+          mode: presented.mode,
+          conversation: presented.mode === "chat" ? active() : undefined,
+          run: presented.mode === "agent" ? presented.run : undefined,
+          submission: presented.mode === "agent" ? presented.submission : undefined,
+          visible: visible(),
+        },
         { signal: ctx.signal },
       )
-      .then((value) => setOwned(value.owner === viewID))
+      .then((value) => {
+        if (serial !== claims || value.generation < presentationGeneration) return
+        presentationGeneration = value.generation
+        setOwned(value.owner === viewID)
+      })
       .catch(() => setOwned(false))
   }
 
   const release = () => {
     const live = client()
 
+    claims += 1
     setOwned(false)
 
     if (live)
       void live.releaseCharacterPresentation({ view: viewID }, { signal: ctx.signal }).catch(() => undefined)
+  }
+
+  const present = (target: PresentedTarget) => {
+    if (
+      presented.mode === target.mode &&
+      presented.run === target.run &&
+      presented.submission === target.submission
+    )
+      return
+
+    presented = target
+
+    if (mounts > 0) claim()
   }
 
   const mount = () => {
@@ -231,6 +291,9 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   globalThis.document?.addEventListener("visibilitychange", onVisibility)
   onCleanup(() => {
     globalThis.document?.removeEventListener("visibilitychange", onVisibility)
+
+    if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+
     release()
   })
 
@@ -247,18 +310,28 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     )
   })
 
+  let entryCache = new Map<string, DialogueEntry>()
+
   const entries = createMemo(() => {
     const selected = config()
     const names = packs()?.packs ?? []
+    const next = new Map<string, DialogueEntry>()
 
-    return messages().flatMap((message): DialogueEntry[] => {
-      if (message.role === "user")
-        return [{ kind: "user", id: message.id, text: message.text ?? "" }]
+    const stable = (entry: DialogueEntry) => {
+      const previous = entryCache.get(entry.id)
+      const value = previous && sameEntry(previous, entry) ? previous : entry
+      next.set(entry.id, value)
+
+      return value
+    }
+
+    const result = messages().flatMap((message): DialogueEntry[] => {
+      if (message.role === "user") return [stable({ kind: "user", id: message.id, text: message.text ?? "" })]
 
       if (message.status === "pending") return []
 
       if (message.status === "failed" || message.status === "cancelled" || message.status === "interrupted")
-        return [{ kind: "notice", id: message.id, failure: message.status }]
+        return [stable({ kind: "notice", id: message.id, failure: message.status })]
 
       if (message.segments && message.segments.length > 0) {
         const identity = message.config
@@ -273,55 +346,117 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
           identity.pack.id === selected.pack.id &&
           identity.pack.version === selected.pack.version
 
-        const entry = {
-          kind: "character" as const,
-          id: message.id,
-          segments: message.segments.map((segment) => ({
-            id: segment.id,
-            text: segment.text,
-            expression: segment.expression,
-          })),
-          current,
-          name: summary?.name,
-        }
-
-        return [entry]
+        return [
+          stable({
+            kind: "character" as const,
+            id: message.id,
+            segments: message.segments.map((segment) => ({
+              id: segment.id,
+              text: segment.text,
+              expression: segment.expression,
+            })),
+            current,
+            name: summary?.name,
+          }),
+        ]
       }
 
       // Legacy B1 text is historical plain text, never replayed as validated dialogue.
       if (message.text)
         return [
-          {
+          stable({
             kind: "character",
             id: message.id,
             segments: [{ id: `${message.id}_legacy`, text: message.text, expression: pack().fallback }],
             legacy: true,
             current: false,
-          },
+          }),
         ]
 
       return []
     })
+
+    entryCache = next
+
+    return result
   })
 
-  /** Applies one page: replace on selection, merge newest otherwise, deduplicated by message id. */
-  const apply = (page: readonly CharacterMessage[], mode: "replace" | "merge") => {
-    const resolved = page.map((message) => {
+  const rememberSettled = (requestId: string, status: CharacterRequestStatus) => {
+    settled.set(requestId, status)
+
+    if (settled.size > SETTLED) {
+      const oldest = settled.keys().next().value
+
+      if (oldest !== undefined) settled.delete(oldest)
+    }
+  }
+
+  /**
+   * Reconciles request activity from an authoritative page. A terminal outcome always wins over a stale page or a
+   * late admission reply, and the newest pending message is the exact Stop target after a reconnect.
+   */
+  const reconcile = (conversation: string, page: readonly CharacterMessage[]) => {
+    const pendingRequests = page.flatMap((message) =>
+      message.role === "character" && message.status === "pending" && message.requestId ? [message.requestId] : [],
+    )
+
+    const live = pendingRequests.filter((requestId) => !settled.has(requestId))
+
+    setGenerating((current) => {
+      const merged = new Map(current)
+
+      for (const [requestId, owner] of merged) if (owner === conversation && !live.includes(requestId)) merged.delete(requestId)
+
+      for (const requestId of live) merged.set(requestId, conversation)
+
+      return merged
+    })
+
+    const newest = page.findLast(
+      (message) => message.role === "character" && message.status === "pending" && message.requestId,
+    )
+
+    if (newest?.requestId) activeRequest = { id: newest.requestId, conversation }
+    else if (activeRequest?.conversation === conversation) activeRequest = undefined
+  }
+
+  const resolve = (page: readonly CharacterMessage[]) =>
+    page.map((message) => {
       if (message.role !== "character" || !message.requestId) return message
+
+      if (message.status === "pending") {
+        if (!settled.has(message.requestId)) return message
+
+        return { ...message, status: settled.get(message.requestId) ?? "interrupted" }
+      }
+
       const done = completed.get(message.requestId)
 
       return done ? { ...message, status: "complete" as const, segments: done } : message
     })
 
-    setMessages((current) => {
-      if (mode === "replace") return resolved.slice(-CACHE)
+  /**
+   * Applies one page in its own direction. Older pages prepend; the newest page merges in canonical order and updates
+   * known ids without reordering. Each direction evicts the opposite edge, and the paging cursor belongs to the
+   * retained window rather than being reset to the newest page's cursor.
+   */
+  const apply = (conversation: string, page: readonly CharacterMessage[], mode: PageMode, cursor: string | undefined) => {
+    const resolved = resolve(page)
 
-      const byId = new Map(current.map((message) => [message.id, message]))
-
-      for (const message of resolved) byId.set(message.id, message)
-
-      return [...byId.values()].slice(-CACHE)
+    const window = pageWindow({
+      current: messages(),
+      page: resolved,
+      mode,
+      cursor,
+      next: next(),
+      detached: hasLatest(),
+      cache: CACHE,
     })
+
+    setMessages(window.messages)
+    setNext(window.next)
+    setHasLatest(window.detached)
+    reconcile(conversation, resolved)
 
     // A reply that completed before its page was readable is fresh only now, and only once.
     if (freshRequest) {
@@ -332,8 +467,6 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         freshRequest = undefined
       }
     }
-
-    if (mode === "replace") setNext(undefined)
   }
 
   const resetView = () => {
@@ -342,7 +475,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     setFresh(undefined)
   }
 
-  const load = async (target: string | undefined, mode: "replace" | "merge") => {
+  const load = async (target: string | undefined, mode: PageMode) => {
     const live = client()
 
     if (!live) return
@@ -352,6 +485,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     if (!target) {
       setMessages([])
       setNext(undefined)
+      setHasLatest(false)
 
       return
     }
@@ -366,8 +500,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       return
     }
 
-    apply(reply.page.messages, mode)
-    setNext(reply.page.next)
+    apply(target, reply.page.messages, mode, reply.page.next)
     setDegraded(reply.degraded !== undefined)
   }
 
@@ -400,11 +533,16 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
       setSummaries(list.conversations)
       setDegraded(list.degraded !== undefined)
+      reconcileSummaries(list.conversations)
 
       const target = list.activeConversationId
       const switched = target !== active()
       setActive(target)
-      await load(target, switched ? "replace" : "merge")
+
+      if (switched)
+        await load(target, "replace")
+      else if (target && !hasLatest())
+        await load(target, "newest")
 
       if (switched && mounts > 0) claim()
     } finally {
@@ -417,6 +555,21 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     }
   }
 
+  /** A summary's `pending` is authoritative for request activity even when no page carries the request any more. */
+  const reconcileSummaries = (list: readonly CharacterConversationSummary[]) => {
+    const idle = new Set(list.flatMap((item) => (item.pending ? [] : [item.id])))
+
+    if (idle.size === 0) return
+
+    setGenerating((current) => {
+      const merged = new Map(current)
+
+      for (const [requestId, conversation] of merged) if (idle.has(conversation)) merged.delete(requestId)
+
+      return merged
+    })
+  }
+
   const coalesce = () => {
     if (refreshTimer !== undefined) return
     refreshTimer = setTimeout(() => {
@@ -425,15 +578,32 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     }, REFRESH_COALESCE)
   }
 
+  const recoverPending = async (live: Client) => {
+    try {
+      const value = await live.getCharacterPendingSend({ signal: ctx.signal })
+      setPending(value ?? undefined)
+
+      return value ?? undefined
+    } catch {
+      return pending()
+    }
+  }
+
   const hydrate = async (live: Client) => {
     const epoch = ++reads
     const selected = selection
 
+    // A new provider generation invalidates local request activity; authoritative pages and summaries restore it.
+    setGenerating(new Map())
+    settled.clear()
+    activeRequest = undefined
+
     // Subscribe first so a change arriving during these reads is not lost.
-    const [cfg, listing, list] = await Promise.all([
+    const [cfg, listing, list, unresolved] = await Promise.all([
       live.getCharacterConfig({ signal: ctx.signal }),
       live.listCharacterPacks({ signal: ctx.signal }),
       live.listCharacterConversations({ signal: ctx.signal }),
+      live.getCharacterPendingSend({ signal: ctx.signal }).catch(() => null),
     ])
 
     if (epoch !== reads || selected !== selection) return
@@ -442,6 +612,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
     if (before === undefined || cfg.revision >= before.revision) setConfigValue(cfg)
     setPacks(listing)
+    setPending(unresolved ?? undefined)
 
     if (list.result !== "available") {
       setError(reason(list.reason))
@@ -451,6 +622,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
     setSummaries(list.conversations)
     setDegraded(list.degraded !== undefined)
+    reconcileSummaries(list.conversations)
     setActive(list.activeConversationId)
 
     if (mounts > 0) claim()
@@ -467,10 +639,10 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     void hydrate(live)
 
     const remove = [
-      live.on("characterConfigChanged", (next) => {
+      live.on("characterConfigChanged", (changed) => {
         const before = config()
 
-        if (before === undefined || next.revision >= before.revision) setConfigValue(next)
+        if (before === undefined || changed.revision >= before.revision) setConfigValue(changed)
         resetView()
       }),
       live.on("characterConversationsChanged", (change) => {
@@ -483,6 +655,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
           else {
             setMessages([])
             setNext(undefined)
+            setHasLatest(false)
           }
         }
 
@@ -493,6 +666,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
           if (change.conversation === active()) {
             resetView()
             setMessages([])
+            setNext(undefined)
+            setHasLatest(false)
           }
         }
 
@@ -501,30 +676,45 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       live.on("characterDialogue", (event) => {
         if (event.conversation !== active()) return
         completed.set(event.requestId, event.dialogue.segments)
+        rememberSettled(event.requestId, "complete")
         freshRequest = event.requestId
         setGenerating((current) => without(current, event.requestId))
         coalesce()
       }),
       live.on("characterGenerationChanged", (event) => {
-        setGenerating((current) =>
-          event.status === "generating"
-            ? new Map(current).set(event.requestId, event.conversation)
-            : without(current, event.requestId),
-        )
+        if (event.status === "generating") {
+          if (settled.has(event.requestId)) return
 
-        if (event.status !== "generating") {
-          if (activeRequest?.id === event.requestId) activeRequest = undefined
+          if (!generating().has(event.requestId))
+            setGenerating((current) => new Map(current).set(event.requestId, event.conversation))
 
-          if (event.conversation === active()) coalesce()
-        } else if (event.conversation === active()) {
-          activeRequest = { id: event.requestId, conversation: event.conversation }
+          if (event.conversation === active()) activeRequest = { id: event.requestId, conversation: event.conversation }
+
+          return
         }
+
+        rememberSettled(event.requestId, statusOf(event.status))
+        setGenerating((current) => without(current, event.requestId))
+
+        if (activeRequest?.id === event.requestId) activeRequest = undefined
+
+        if (event.conversation === active()) coalesce()
       }),
-      live.on("characterPresentationChanged", (value) => setOwned(value.owner === viewID)),
+      live.on("characterPresentationChanged", (value) => {
+        if (value.generation < presentationGeneration) return
+        presentationGeneration = value.generation
+        setOwned(value.owner === viewID)
+      }),
     ]
 
     onCleanup(() => remove.forEach((off) => off()))
   })
+
+  const confirm = async (live: Client, requestKey: SubmissionKey) => {
+    if (pending()?.requestKey !== requestKey) return
+    setPending(undefined)
+    await live.confirmCharacterSend({ requestKey }, { signal: ctx.signal }).catch(() => undefined)
+  }
 
   const dispatch = async (live: Client, send: PendingCharacterSend): Promise<string | undefined> => {
     setSending(true)
@@ -536,68 +726,43 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         { signal: ctx.signal },
       )
 
-      // Answered: either recorded (main owns it) or refused before anything was recorded.
-      pendingStore.set({ send: null })
+      // Answered: main owns either a recorded request or a refusal. Clear only this key's pending record.
+      await confirm(live, send.requestKey)
 
       if (reply.result === "rejected") return reason(reply.reason)
 
+      if (reply.result === "settled") {
+        rememberSettled(reply.requestId, reply.status)
+        setGenerating((current) => without(current, reply.requestId))
+
+        if (reply.status !== "complete" && reply.reason) setError(reason(reply.reason))
+
+        coalesce()
+
+        return undefined
+      }
+
+      // Terminal evidence always beats a later admission reply: a completed request is never generating again.
+      if (settled.has(reply.requestId)) {
+        setGenerating((current) => without(current, reply.requestId))
+        coalesce()
+
+        return reply.result === "joined" ? ctx.t("chat.joined") : undefined
+      }
+
       activeRequest = { id: reply.requestId, conversation: reply.conversation }
       setGenerating((current) => new Map(current).set(reply.requestId, reply.conversation))
-
-      // A settled original outcome is durable; the page read shows it and no retry creates a new key.
-      if (reply.result === "settled" && reply.status !== "complete" && reply.reason) setError(reason(reply.reason))
-
       coalesce()
 
       return reply.result === "joined" ? ctx.t("chat.joined") : undefined
     } catch {
-      // The reply was lost or the window is closing. Main may have recorded it: keep the exact identity for a retry.
+      // The reply was lost or the window is closing. Main may have recorded it: recover its exact identity for a retry.
+      if (!ctx.signal.aborted) await recoverPending(live)
+
       return ctx.signal.aborted ? undefined : ctx.t("chat.lost")
     } finally {
       setSending(false)
     }
-  }
-
-  const send = async (text: string): Promise<string | undefined> => {
-    const live = client()
-
-    if (!live) return ctx.t("connection.unavailable")
-
-    if (sending()) return ctx.t("chat.sending")
-
-    if (text.trim().length === 0) return undefined
-
-    const current = config()
-
-    if (!current || current.providerID === "" || current.modelID === "")
-      return ctx.t("character.reason.not-configured")
-
-    let conversation = active()
-
-    if (!conversation) {
-      const created = await live.createCharacterConversation({}, { signal: ctx.signal })
-
-      if (created.result !== "created") return reason(created.reason)
-      conversation = created.conversation
-      selection += 1
-      setActive(conversation)
-      setMessages([])
-      setNext(undefined)
-
-      if (mounts > 0) claim()
-    }
-
-    const pending: PendingCharacterSend = {
-      requestKey: SubmissionKey.make(crypto.randomUUID()),
-      text,
-      conversation,
-      revision: current.revision,
-    }
-
-    // Recorded before the call, so a crash or lost reply leaves the exact key, text and target to retry.
-    pendingStore.set({ send: pending })
-
-    return dispatch(live, pending)
   }
 
   return {
@@ -610,29 +775,95 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     entries,
     hasEarlier: () => next() !== undefined,
     loadingEarlier,
+    hasLatest,
     generating: () => [...generating().values()].includes(active() ?? ""),
     sending,
-    pending: () => pendingStore.value.send ?? undefined,
+    pending,
     error,
     degraded,
     fresh,
     owned,
     mount,
     unmount,
+    present,
     claim,
     release,
-    send,
-    async retry() {
+    async send(text) {
       const live = client()
-      const pending = pendingStore.value.send
 
       if (!live) return ctx.t("connection.unavailable")
 
-      if (!pending) return undefined
+      // The guard is local and synchronous: concurrent sends cannot both pass before the first await.
+      if (dispatching || sending()) return ctx.t("chat.sending")
 
-      return dispatch(live, pending)
+      // An unresolved admission keeps its exact key until the user retries or discards it.
+      if (pending()) return ctx.t("chat.unresolved")
+
+      if (text.trim().length === 0) return undefined
+
+      const current = config()
+
+      if (!current || current.providerID === "" || current.modelID === "")
+        return ctx.t("character.reason.not-configured")
+
+      dispatching = true
+      setSending(true)
+
+      try {
+        const reply = await live.beginCharacterSend({ text }, { signal: ctx.signal })
+
+        if (reply.result === "rejected") return reason(reply.reason)
+
+        setPending(reply.send)
+
+        if (reply.result === "pending") return ctx.t("chat.unresolved")
+
+        if (reply.send.conversation && reply.send.conversation !== active()) {
+          selection += 1
+          resetView()
+          setActive(reply.send.conversation)
+          setMessages([])
+          setNext(undefined)
+          setHasLatest(false)
+
+          if (mounts > 0) claim()
+        }
+
+        return dispatch(live, reply.send)
+      } catch {
+        if (!ctx.signal.aborted) await recoverPending(live)
+
+        return ctx.signal.aborted ? undefined : ctx.t("chat.lost")
+      } finally {
+        dispatching = false
+        setSending(false)
+      }
     },
-    discard: () => pendingStore.set({ send: null }),
+    async retry() {
+      const live = client()
+      const send = pending()
+
+      if (!live) return ctx.t("connection.unavailable")
+
+      if (!send || dispatching) return undefined
+      dispatching = true
+
+      try {
+        return await dispatch(live, send)
+      } finally {
+        dispatching = false
+      }
+    },
+    discard() {
+      const live = client()
+      const send = pending()
+
+      if (!send) return
+
+      setPending(undefined)
+
+      if (live) void live.abandonCharacterSend({ requestKey: send.requestKey }, { signal: ctx.signal }).catch(() => undefined)
+    },
     async stop() {
       const live = client()
       const request = activeRequest
@@ -664,6 +895,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         resetView()
         setActive(conversation)
         setMessages([])
+        setNext(undefined)
+        setHasLatest(false)
         await load(conversation, "replace")
 
         if (mounts > 0) claim()
@@ -686,6 +919,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         setActive(reply.conversation)
         setMessages([])
         setNext(undefined)
+        setHasLatest(false)
         void refresh()
 
         if (mounts > 0) claim()
@@ -730,10 +964,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         const epoch = reads
         const selected = selection
 
-        const reply = await live.getCharacterConversation(
-          { conversation: target, before },
-          { signal: ctx.signal },
-        )
+        const reply = await live.getCharacterConversation({ conversation: target, before }, { signal: ctx.signal })
 
         if (epoch !== reads || selected !== selection || active() !== target) return
 
@@ -743,14 +974,17 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
           return
         }
 
-        apply(reply.page.messages, "merge")
-        setNext(reply.page.next)
+        apply(target, reply.page.messages, "prepend", reply.page.next)
         setDegraded(reply.degraded !== undefined)
       } catch {
         if (!ctx.signal.aborted) setError(ctx.t("chat.pageFailed"))
       } finally {
         if (!ctx.signal.aborted) setLoadingEarlier(false)
       }
+    },
+    async latest() {
+      setHasLatest(false)
+      await load(active(), "replace")
     },
     clearFresh: () => setFresh(undefined),
     async setConfig(providerID, modelID) {
@@ -760,9 +994,9 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       setError(undefined)
 
       try {
-        const next = await live.setCharacterConfig({ providerID, modelID }, { signal: ctx.signal })
+        const changed = await live.setCharacterConfig({ providerID, modelID }, { signal: ctx.signal })
 
-        if (next.revision >= (config()?.revision ?? 0)) setConfigValue(next)
+        if (changed.revision >= (config()?.revision ?? 0)) setConfigValue(changed)
 
         return undefined
       } catch {
@@ -827,6 +1061,57 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       setAssets((current) => new Map(current).set(key, { failed: true }))
     },
   }
+}
+
+const statusOf = (status: CharacterGenerationStatus): CharacterRequestStatus => {
+  switch (status) {
+    case "generating":
+      return "pending"
+    case "ready":
+      return "complete"
+    case "cancelled":
+      return "cancelled"
+    case "interrupted":
+      return "interrupted"
+    case "failed":
+    case "unavailable":
+      return "failed"
+  }
+}
+
+const sameSegments = (left: readonly DialogueSegment[], right: readonly DialogueSegment[]) =>
+  left.length === right.length &&
+  left.every((segment, index) => {
+    const other = right[index]
+
+    return (
+      other !== undefined &&
+      segment.id === other.id &&
+      segment.text === other.text &&
+      segment.expression === other.expression
+    )
+  })
+
+/**
+ * Whether two entries render identically, so a periodic refresh can reuse the previous object. Solid keys its list by
+ * object identity: rebuilding an unchanged entry would remount the reveal and replay cues that were already consumed.
+ */
+const sameEntry = (left: DialogueEntry, right: DialogueEntry) => {
+  if (left.kind !== right.kind || left.id !== right.id) return false
+
+  if (left.kind === "user" && right.kind === "user") return left.text === right.text
+
+  if (left.kind === "notice" && right.kind === "notice") return left.failure === right.failure
+
+  if (left.kind === "character" && right.kind === "character")
+    return (
+      left.legacy === right.legacy &&
+      left.current === right.current &&
+      left.name === right.name &&
+      sameSegments(left.segments, right.segments)
+    )
+
+  return false
 }
 
 const assetKey = (config: CharacterProviderConfig | undefined, expression: string) =>

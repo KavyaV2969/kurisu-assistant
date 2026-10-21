@@ -12,9 +12,12 @@ import type {
   CharacterMessage,
   CharacterPackRef,
   CharacterProviderConfig,
+  PendingCharacterSend,
 } from "./contract"
+import { SubmissionKey } from "./contract"
 import { createExecution } from "./execution/execution"
 import { createNarration } from "./character/narration"
+import { createGenerationSlots, type GenerationSlot } from "./character/scheduler"
 import { createPresentation } from "./character/presentation"
 import { capabilitiesFor } from "./character/capabilities"
 import { CharacterPackError, discoverCharacterPacks, hasPackAsset, loadPack, promptAvailable, readPackAsset } from "./character/pack"
@@ -30,6 +33,7 @@ import {
   settleMessage,
   summarize,
   withinCharacterBounds,
+  type CharacterRequestRecord,
 } from "./character/store"
 import type { CharacterStore } from "./contract"
 import type definition from "./index"
@@ -39,6 +43,9 @@ const LocalServer = ServerId.make("sidecar")
 
 /** One chat request may take this long, including the single repair attempt. */
 const CHAT_DEADLINE_MS = DEFAULT_TIMEOUT_MS + 15_000
+
+/** How long chat waits for a physical generation slot before answering `busy`. */
+const CHAT_QUEUE_MS = 8_000
 
 /** Desktop-wide concurrent generations. A single conversation is always limited to one. */
 const CHAT_CONCURRENCY = 2
@@ -58,14 +65,25 @@ const packRoots = (packaged: boolean) => {
   return [path.resolve(process.cwd(), "characters")]
 }
 
-const matchingPacks = (roots: readonly string[], id: string, version?: string) =>
-  discoverCharacterPacks(roots).packs.filter(
-    (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
-  )
+const matchingPacks = (roots: readonly string[], id: string, version?: string) => {
+  const inventory = discoverCharacterPacks(roots)
 
-/** Resolves one configured pack, requiring a unique match and a fully valid pack. */
+  return {
+    found: inventory.packs.filter(
+      (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
+    ),
+    truncated: inventory.truncated,
+  }
+}
+
+/**
+ * Resolves one configured pack, requiring a unique match and a fully valid pack. A truncated discovery cannot prove
+ * uniqueness: a duplicate may be hidden beyond the inventory bound, so resolution fails instead of guessing.
+ */
 const resolvePack = (roots: readonly string[], reference: CharacterPackRef): LoadedPack => {
-  const found = matchingPacks(roots, reference.id, reference.version)
+  const { found, truncated } = matchingPacks(roots, reference.id, reference.version)
+
+  if (truncated) throw new CharacterPackError("ambiguous", "character pack uniqueness is unknown: discovery truncated")
 
   if (found.length === 0) throw new CharacterPackError("missing", "character pack not found")
 
@@ -103,17 +121,32 @@ class InvalidDialogue extends Error {
 const setup: MainSetup<typeof definition> = (ctx) => {
   const mode = ctx.stores.mode
   const characterConfig = ctx.stores.characterConfig
+  const pendingSend = ctx.stores.characterPendingSend
   const conversations = createCharacterStore(ctx.stores.characterConversations, ctx.log)
   const packRoot = packRoots(ctx.build.packaged)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
   let companionProvider: IpcProvider<typeof KurisuCompanion.spec> | undefined
   let narration: ReturnType<typeof createNarration> | undefined
 
+  // One capacity authority for Chat, Final and Live. Chat preempts optional narration; a slot is released only when
+  // the request's transport finalizer runs.
+  const slots = createGenerationSlots({ limit: CHAT_CONCURRENCY })
+
   // One foreground presentation target for every window: readable dialogue is never limited, fresh cues and sound are.
   const presentation = createPresentation({
     windows: ctx.windows,
     changed: (value) => provider?.emit("characterPresentationChanged", value),
-    visible: (visible) => narration?.target(visible),
+    visible: (value) =>
+      narration?.target(
+        value === undefined || value.mode !== "agent"
+          ? undefined
+          : {
+              mode: "agent",
+              run: value.run,
+              submission: value.submission,
+              generation: value.generation,
+            },
+      ),
   })
 
   // The companion's single state machine and taskbar window (docs/companion). It reads C's live observations below.
@@ -129,7 +162,15 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     open: (request, window) => companionProvider?.emit("open", request, window),
     forward: (request, window) => companionProvider?.emit("forward", request, window),
     session: (target, window) => companionProvider?.emit("session", target, window),
-    narration: () => narration?.get() ?? { revision: 0, at: Date.now(), state: "idle", reason: "no-commentary" },
+    narration: () =>
+      narration?.get() ?? {
+        revision: 0,
+        at: Date.now(),
+        state: "idle",
+        reason: "no-commentary",
+        generation: 0,
+        configRevision: characterConfig.value.revision,
+      },
   })
 
   const execution = createExecution({
@@ -159,7 +200,12 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
   const activeGenerations = new Map<
     string,
-    { readonly controller: AbortController; readonly conversation: string; readonly revision: number }
+    {
+      readonly controller: AbortController
+      readonly conversation: string
+      readonly revision: number
+      readonly slot: GenerationSlot
+    }
   >()
 
   const conversationInFlight = new Set<string>()
@@ -171,9 +217,9 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     log: ctx.log,
     config: () => characterConfig.value,
     pack: (reference) => resolvePack(packRoot, reference),
-    targetVisible: () => presentation.visible(),
-    // Chat has priority for the shared desktop generation cap; narration only uses a genuinely free slot.
-    sharedSlot: () => activeGenerations.size < CHAT_CONCURRENCY,
+    slots,
+    // Reads C's exact report version; never a second report implementation and never an unversioned "latest".
+    report: (request) => execution.getReport(request),
     publish: (value) => {
       provider?.emit("characterNarrationChanged", value)
       companionProvider?.changed()
@@ -199,7 +245,11 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   // Losing the instance must not leave a fetch running against a dead Ipc. The scope signal already aborts the
   // combined request signal; this also clears the map so nothing settles against an unloaded extension.
   ctx.scope.addFinalizer(() => {
-    for (const generation of activeGenerations.values()) generation.controller.abort()
+    for (const generation of activeGenerations.values()) {
+      generation.controller.abort()
+      generation.slot.release()
+    }
+
     activeGenerations.clear()
   })
 
@@ -295,6 +345,61 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   /** True while the conversation the request belongs to is still stored; deletion is not a storage failure. */
   const storedConversation = (conversationId: string) =>
     conversations.load()?.conversations.some((conversation) => conversation.id === conversationId) ?? false
+
+  /**
+   * The reply for a key that is already recorded. It checks identity before anything else, so a retry after a
+   * configuration or selection change never sends again. A pending record without a live owner is the residue of an
+   * interrupted process and is settled as interrupted rather than re-sent.
+   */
+  const existingReply = (
+    existing: CharacterRequestRecord,
+    request: { readonly conversation?: string; readonly text: string },
+    config: CharacterProviderConfig,
+  ) => {
+    if (!existing.user.config || !sameConfiguration(existing.user.config, config))
+      return reject("request-conflict")
+
+    if (request.conversation !== undefined && request.conversation !== existing.conversation.id)
+      return reject("request-conflict")
+
+    if (existing.user.text !== request.text) return reject("request-conflict")
+
+    if (!existing.user.requestId) return reject("request-conflict")
+
+    const requestId = existing.user.requestId
+    const revision = existing.user.config.revision
+
+    if (existing.character?.status === "pending") {
+      if (activeGenerations.has(requestId))
+        return { result: "joined" as const, requestId, conversation: existing.conversation.id, revision }
+
+      if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted"))
+        return reject("storage-failure")
+
+      conversationsChanged("settled", existing.conversation.id)
+
+      return {
+        result: "settled" as const,
+        requestId,
+        conversation: existing.conversation.id,
+        revision,
+        status: "interrupted" as const,
+        reason: "interrupted" as const,
+      }
+    }
+
+    if (!existing.character) return reject("request-conflict")
+
+    const settled = {
+      result: "settled" as const,
+      requestId,
+      conversation: existing.conversation.id,
+      revision,
+      status: existing.character.status,
+    }
+
+    return existing.character.reason ? { ...settled, reason: existing.character.reason } : settled
+  }
 
   /**
    * Records a reply that lost its slot or configuration. An unloaded owner returns without writing or emitting: the
@@ -495,8 +600,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     } finally {
       conversationInFlight.delete(input.conversationId)
 
-      if (activeGenerations.get(input.requestId)?.controller === input.controller)
+      const generation = activeGenerations.get(input.requestId)
+
+      if (generation?.controller === input.controller) {
         activeGenerations.delete(input.requestId)
+        // Capacity is released only when this request's transport finalizer runs, never on cancellation intent.
+        generation.slot.release()
+      }
     }
   }
 
@@ -570,15 +680,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       try {
         pack = resolvePack(packRoot, request.pack)
       } catch {
-        // The pack cannot be loaded. Its manifest may still be readable; use only that declared fallback, never an
-        // invented expression that the pack might not define.
-        const known = matchingPacks(packRoot, request.pack.id, request.pack.version)
+        const { found, truncated } = matchingPacks(packRoot, request.pack.id, request.pack.version)
 
-        if (known.length === 1)
+        // A truncated inventory cannot prove which pack a duplicate names, so no declared fallback is trusted either.
+        if (!truncated && found.length === 1)
           return {
             result: "unavailable" as const,
             reason: "pack-unavailable" as const,
-            fallbackExpression: known[0].manifest.fallbackExpression,
+            fallbackExpression: found[0].manifest.fallbackExpression,
           }
 
         return { result: "unavailable" as const, reason: "pack-unavailable" as const }
@@ -588,7 +697,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
 
     selectCharacterPack: (request) => {
-      const found = matchingPacks(packRoot, request.id, request.version)
+      const { found, truncated } = matchingPacks(packRoot, request.id, request.version)
+
+      // Selection must be provable; a partial inventory could hide a duplicate beyond the bound.
+      if (truncated) return { result: "rejected", reason: "pack-ambiguous" }
 
       if (found.length === 0) return { result: "rejected", reason: "pack-not-found" }
 
@@ -746,7 +858,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       return { result: "deleted" }
     },
 
-    submitCharacterChat: (request) => {
+    submitCharacterChat: async (request) => {
       const config = characterConfig.value
 
       if (config.providerID === "" || config.modelID === "") return reject("not-configured")
@@ -761,52 +873,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       // retry of a settled request returns its original outcome even after the selection became unavailable.
       const existing = findRequest(state, request.requestKey)
 
-      if (existing) {
-        if (!existing.user.config || !sameConfiguration(existing.user.config, config))
-          return reject("request-conflict")
-
-        if (request.conversation !== undefined && request.conversation !== existing.conversation.id)
-          return reject("request-conflict")
-
-        if (existing.user.text !== request.text) return reject("request-conflict")
-
-        if (!existing.user.requestId) return reject("request-conflict")
-
-        const requestId = existing.user.requestId
-        const revision = existing.user.config.revision
-
-        if (existing.character?.status === "pending") {
-          if (activeGenerations.has(requestId))
-            return { result: "joined", requestId, conversation: existing.conversation.id, revision }
-
-          // A pending record with no live owner is the residue of an interrupted process. It is never re-sent.
-          if (!settle(existing.conversation.id, requestId, "interrupted", "interrupted"))
-            return reject("storage-failure")
-
-          conversationsChanged("settled", existing.conversation.id)
-
-          return {
-            result: "settled",
-            requestId,
-            conversation: existing.conversation.id,
-            revision,
-            status: "interrupted",
-            reason: "interrupted",
-          }
-        }
-
-        if (!existing.character) return reject("request-conflict")
-
-        const settled = {
-          result: "settled" as const,
-          requestId,
-          conversation: existing.conversation.id,
-          revision,
-          status: existing.character.status,
-        }
-
-        return existing.character.reason ? { ...settled, reason: existing.character.reason } : settled
-      }
+      if (existing) return existingReply(existing, request, config)
 
       let pack: LoadedPack
 
@@ -832,15 +899,70 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (conversationInFlight.has(conversation?.id ?? "")) return reject("busy")
 
-      // Chat has priority for the next free shared slot; live narration yields instead of blocking a conversation turn.
-      if (activeGenerations.size + (narration?.running() ? 1 : 0) >= CHAT_CONCURRENCY) narration?.yieldToChat()
-
+      // Two chat requests already own the desktop slots: a third is refused immediately. Otherwise chat takes a free
+      // slot or preempts optional narration, waiting within a bounded deadline rather than exceeding the cap.
       if (activeGenerations.size >= CHAT_CONCURRENCY) return reject("busy")
 
-      if (!conversation && state.conversations.length >= 64) return reject("history-full")
+      const reservation =
+        slots.tryReserve("chat") ??
+        (await (async () => {
+          narration?.yieldToChat()
+
+          return slots.reserve("chat", AbortSignal.any([ctx.scope.signal, AbortSignal.timeout(CHAT_QUEUE_MS)]))
+        })())
+
+      if (!reservation) return reject(ctx.scope.signal.aborted ? "cancelled" : "busy")
+
+      if (ctx.scope.signal.aborted) {
+        reservation.release()
+
+        return reject("cancelled")
+      }
+
+      // The wait may have outlived the store we checked: reload before writing so a concurrent send, selection or
+      // deletion is never overwritten by a stale snapshot.
+      const checked = conversations.load()
+
+      if (!checked) {
+        reservation.release()
+
+        return reject("store-unreadable")
+      }
+
+      const raced = findRequest(checked, request.requestKey)
+
+      if (raced) {
+        reservation.release()
+
+        return existingReply(raced, request, config)
+      }
+
+      const selected = request.conversation
+        ? checked.conversations.find((item) => item.id === request.conversation)
+        : checked.activeConversationId
+          ? checked.conversations.find((item) => item.id === checked.activeConversationId)
+          : undefined
+
+      if (request.conversation && !selected) {
+        reservation.release()
+
+        return reject("unknown-conversation")
+      }
+
+      if (conversationInFlight.has(selected?.id ?? "")) {
+        reservation.release()
+
+        return reject("busy")
+      }
+
+      if (!selected && checked.conversations.length >= 64) {
+        reservation.release()
+
+        return reject("history-full")
+      }
 
       const target: CharacterConversation =
-        conversation ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
+        selected ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
 
       const requestId = newID("ccr")
       const timestamp = Date.now()
@@ -867,28 +989,32 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       const next: CharacterStore = {
         version: 2,
-        conversations: (conversation
-          ? state.conversations.map((item) =>
+        conversations: (selected
+          ? checked.conversations.map((item) =>
               item.id === target.id
                 ? { ...item, messages: [...item.messages, userMessage, pending], updatedAt: timestamp }
                 : item,
             )
-          : [...state.conversations, { ...target, messages: [userMessage, pending], updatedAt: timestamp }]),
+          : [...checked.conversations, { ...target, messages: [userMessage, pending], updatedAt: timestamp }]),
         activeConversationId: target.id,
       }
 
       // Reserve count and the encoded space every live pending reply may need, including the other conversation, before
       // the provider call; an exchange that cannot be stored is never sent.
-      if (!withinCharacterBounds(next, new Set([...activeGenerations.keys(), requestId])))
+      if (!withinCharacterBounds(next, new Set([...activeGenerations.keys(), requestId]))) {
+        reservation.release()
+
         return reject("history-full")
+      }
 
       const controller = new AbortController()
       conversationInFlight.add(target.id)
-      activeGenerations.set(requestId, { controller, conversation: target.id, revision: config.revision })
+      activeGenerations.set(requestId, { controller, conversation: target.id, revision: config.revision, slot: reservation })
 
       if (!conversations.save(next)) {
         activeGenerations.delete(requestId)
         conversationInFlight.delete(target.id)
+        reservation.release()
 
         return reject("storage-failure")
       }
@@ -917,14 +1043,111 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       return { result: "accepted", requestId, conversation: target.id, revision: config.revision }
     },
 
+    beginCharacterSend: (request) => {
+      const existing = pendingSend.value.send
+
+      // An unresolved admission owns its exact key until an explicit retry or discard. It is never replaced.
+      if (existing) return { result: "pending" as const, send: existing }
+
+      const config = characterConfig.value
+
+      if (config.providerID === "" || config.modelID === "") return reject("not-configured")
+
+      if (request.text.trim().length === 0) return reject("empty-input")
+
+      try {
+        // Reject an unusable configured pack before creating or selecting a conversation for this admission.
+        resolvePack(packRoot, config.pack)
+      } catch (error) {
+        ctx.log.write("warn", "kurisu character pack unavailable", {
+          id: config.pack.id,
+          version: config.pack.version,
+          kind: error instanceof CharacterPackError ? error.kind : "invalid",
+        })
+
+        return reject("pack-unavailable")
+      }
+
+      const state = conversations.load()
+
+      if (!state) return reject("store-unreadable")
+
+      const selected = request.conversation
+        ? state.conversations.find((item) => item.id === request.conversation)
+        : state.activeConversationId
+          ? state.conversations.find((item) => item.id === state.activeConversationId)
+          : undefined
+
+      if (request.conversation && !selected) return reject("unknown-conversation")
+
+      if (!selected && state.conversations.length >= 64) return reject("history-full")
+
+      const target: CharacterConversation = selected ?? { id: newID("ccv"), messages: [], updatedAt: Date.now() }
+
+      if (!selected) {
+        const next: CharacterStore = {
+          ...state,
+          conversations: [...state.conversations, target],
+          activeConversationId: target.id,
+        }
+
+        if (!withinCharacterBounds(next) || !conversations.save(next)) return reject("storage-failure")
+        conversationsChanged("created", target.id)
+      }
+
+      const send: PendingCharacterSend = {
+        requestKey: SubmissionKey.make(crypto.randomUUID()),
+        text: request.text,
+        conversation: target.id,
+        revision: config.revision,
+      }
+
+      // Main storage writes reach the database before this returns: a lost reply or a renderer reload recovers this key.
+      pendingSend.set({ send })
+
+      return { result: "prepared" as const, send }
+    },
+
+    confirmCharacterSend: (request) => {
+      if (pendingSend.value.send?.requestKey === request.requestKey) pendingSend.set({ send: null })
+    },
+
+    abandonCharacterSend: (request) => {
+      if (pendingSend.value.send?.requestKey === request.requestKey) pendingSend.set({ send: null })
+    },
+
+    getCharacterPendingSend: () => pendingSend.value.send ?? null,
+
     cancelCharacterGeneration: (request) => {
-      // The awaiting handler observes the abort and emits one `cancelled`; deleting the entry here would race it.
+      // The awaiting handler observes the abort and emits one `cancelled`; deleting the entry here would race it. Its
+      // physical slot stays occupied until that transport finalizer runs.
       activeGenerations.get(request.requestId)?.controller.abort()
     },
 
     claimCharacterPresentation: (target, caller) => presentation.claim(target, caller.window),
     releaseCharacterPresentation: (request, caller) => presentation.release(request.view, caller.window),
-    getCharacterNarration: () => narration?.get() ?? { revision: 0, at: Date.now(), state: "idle", reason: "no-commentary" },
+    getCharacterNarration: (request) =>
+      narration?.get(request) ?? {
+        revision: 0,
+        at: Date.now(),
+        state: "idle",
+        reason: "no-commentary",
+        generation: 0,
+        configRevision: characterConfig.value.revision,
+      },
+    requestCharacterNarration: (request) => {
+      const result = narration?.request(request)
+
+      if (!result) return { result: "rejected" as const, reason: "not-ready" as const }
+
+      if (result === "started") return { result: "started" as const }
+
+      if (result === "pending") return { result: "pending" as const }
+
+      if (result === "ready") return { result: "ready" as const }
+
+      return { result: "rejected" as const, reason: result.rejected }
+    },
   })
 
   companionProvider = ctx.provide(KurisuCompanion, {

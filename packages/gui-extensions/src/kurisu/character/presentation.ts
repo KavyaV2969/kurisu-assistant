@@ -1,40 +1,56 @@
 import type { Windows } from "../../sdk/main"
 import type { CharacterPresentation, CharacterPresentationTarget } from "../contract"
 
+type Owner = {
+  readonly view: string
+  readonly window: number
+  readonly mode: "chat" | "agent"
+  readonly conversation?: string
+  readonly run?: CharacterPresentationTarget["run"]
+  readonly submission?: CharacterPresentationTarget["submission"]
+}
+
 type MutablePresentation = {
   generation: number
-  owner?: string
+  owner: string
+  mode: "chat" | "agent"
   conversation?: string
+  run?: CharacterPresentationTarget["run"]
+  submission?: CharacterPresentationTarget["submission"]
 }
 
 /**
  * The one main-owned foreground presentation target. It records the calling window itself, so a renderer view id is a
  * display identity, never window authority. Every window may show readable dialogue; only the owner starts fresh
- * reveal cues or sound.
+ * reveal cues or sound, and the typed target decides which exact Agent work may narrate.
  */
 export function createPresentation(input: {
   readonly windows: Windows
   readonly changed: (value: CharacterPresentation) => void
-  readonly visible?: (visible: boolean) => void
+  readonly visible?: (value: CharacterPresentation | undefined) => void
 }) {
   let generation = 0
-  let owner: { readonly view: string; readonly window: number; readonly conversation?: string } | undefined
+  let owner: Owner | undefined
 
   const value = (): CharacterPresentation => {
-    const result: MutablePresentation = { generation }
+    if (!owner) return { generation }
 
-    if (owner) {
-      result.owner = owner.view
+    const result: MutablePresentation = { generation, owner: owner.view, mode: owner.mode }
 
-      if (owner.conversation) result.conversation = owner.conversation
-    }
+    if (owner.conversation !== undefined) result.conversation = owner.conversation
+
+    if (owner.run !== undefined) result.run = owner.run
+
+    if (owner.submission !== undefined) result.submission = owner.submission
 
     return result
   }
 
   const publish = () => {
     generation += 1
-    input.changed(value())
+    const next = value()
+    input.changed(next)
+    input.visible?.(owner ? next : undefined)
   }
 
   const release = (view?: string, window?: number) => {
@@ -44,7 +60,6 @@ export function createPresentation(input: {
 
     if (window !== undefined && owner.window !== window) return value()
     owner = undefined
-    input.visible?.(false)
     publish()
 
     return value()
@@ -61,8 +76,14 @@ export function createPresentation(input: {
       if (!target.visible) return release(target.view, window)
 
       // The newest visible claim wins; an older window never keeps presentation implicitly.
-      owner = { view: target.view, window, conversation: target.conversation }
-      input.visible?.(true)
+      owner = {
+        view: target.view,
+        window,
+        mode: target.mode,
+        conversation: target.conversation,
+        run: target.run,
+        submission: target.submission,
+      }
       publish()
 
       return value()

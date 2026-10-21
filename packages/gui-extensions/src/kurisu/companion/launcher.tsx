@@ -103,17 +103,29 @@ export default function Launcher(props: {
     const value = text().trim()
 
     if (!value || sending()) return
-
-    if (mode() !== "agent") return void setNotice(ctx.t("companion.launcher.chat"))
     setSending(true)
     setNotice(undefined)
 
     try {
-      const message = await submitter.submit(value)
+      // Conversation keeps its own controller and durable admission path; Agent continues through the submitter.
+      const message =
+        mode() === "agent" ? await submitter.submit(value) : await props.chat.send(value)
 
       if (message) return void setNotice(message)
       setText("")
       call((client) => client.expand())
+    } finally {
+      if (!ctx.signal.aborted) setSending(false)
+    }
+  }
+
+  const retryChat = async () => {
+    setSending(true)
+
+    try {
+      const message = await props.chat.retry()
+
+      if (message) setNotice(message)
     } finally {
       if (!ctx.signal.aborted) setSending(false)
     }
@@ -179,6 +191,21 @@ export default function Launcher(props: {
                 {(message) => (
                   <div role="alert" class="px-4 pt-2 text-12-regular text-amber-600">
                     {message()}
+                  </div>
+                )}
+              </Show>
+              <Show when={mode() === "chat" ? props.chat.pending() : undefined}>
+                {(pending) => (
+                  <div role="status" class="flex flex-col gap-1 px-4 pt-2">
+                    <span class="text-12-regular">{ctx.t("chat.pending", { text: pending().text })}</span>
+                    <div class="flex gap-2">
+                      <Button type="button" size="small" variant="neutral" disabled={sending()} onClick={() => void retryChat()}>
+                        {ctx.t("chat.pending.retry")}
+                      </Button>
+                      <Button type="button" size="small" variant="ghost" disabled={sending()} onClick={() => props.chat.discard()}>
+                        {ctx.t("chat.pending.discard")}
+                      </Button>
+                    </div>
                   </div>
                 )}
               </Show>

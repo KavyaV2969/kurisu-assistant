@@ -19,6 +19,7 @@ import {
   RunId,
   SubmissionKey,
   type CharacterMessage,
+  type PendingCharacterSend,
   type SubmitCharacterChatReply,
 } from "../contract"
 import { KurisuCompanion } from "../companion/contract"
@@ -250,6 +251,7 @@ const start = async (
     } satisfies CharacterProviderConfig)
 
   let conversations: ConversationSeed | null = options.seed ?? null
+  let pendingSend: PendingCharacterSend | null = null
   let failWrites = options.failWrites === true
   const references = null
 
@@ -299,6 +301,16 @@ const start = async (
           conversations = value
         },
       } satisfies Persisted<unknown, unknown>,
+      characterPendingSend: {
+        get value() {
+          return { send: pendingSend }
+        },
+        ready: () => true,
+        update: unused,
+        set: (value) => {
+          pendingSend = value.send
+        },
+      } satisfies Persisted<{ send: PendingCharacterSend | null }, { send: PendingCharacterSend | null }>,
       // Switched off: the companion opens no window and touches no Electron API in this test.
       companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
     },
@@ -682,6 +694,51 @@ describe("character chat boundary", () => {
     expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({
       status: "cancelled",
     })
+  })
+
+  test("a durable pending admission is preserved until an explicit retry or discard", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url, { config: configuration({ id: "alpha", version: "1.0.0" }) })
+
+    const first = await host.methods.beginCharacterSend({ text: "hi" }, caller())
+
+    if (first.result !== "prepared") throw new Error("expected a prepared admission")
+    expect(first.send.text).toBe("hi")
+
+    // A second normal send never replaces the unresolved key, even with different text.
+    expect(await host.methods.beginCharacterSend({ text: "different" }, caller())).toMatchObject({
+      result: "pending",
+      send: { requestKey: first.send.requestKey, text: "hi", conversation: first.send.conversation },
+    })
+    expect(await host.methods.getCharacterPendingSend(undefined, caller())).toMatchObject({
+      requestKey: first.send.requestKey,
+    })
+
+    expect(
+      await host.methods.submitCharacterChat(
+        { requestKey: first.send.requestKey, text: first.send.text, conversation: first.send.conversation },
+        caller(),
+      ),
+    ).toMatchObject({ result: "accepted" })
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    // A definitive reply does not clear main's record by itself: if that reply is lost, the renderer recovers this key.
+    expect(await host.methods.getCharacterPendingSend(undefined, caller())).toMatchObject({
+      requestKey: first.send.requestKey,
+    })
+    await host.methods.confirmCharacterSend({ requestKey: first.send.requestKey }, caller())
+    expect(await host.methods.getCharacterPendingSend(undefined, caller())).toBeNull()
+
+    const second = await host.methods.beginCharacterSend({ text: "again" }, caller())
+
+    if (second.result !== "prepared") throw new Error("expected a later admission")
+    expect(second.send.requestKey).not.toBe(first.send.requestKey)
+    await host.methods.abandonCharacterSend({ requestKey: second.send.requestKey }, caller())
+    expect(await host.methods.getCharacterPendingSend(undefined, caller())).toBeNull()
+    expect(stand.requests).toHaveLength(1)
   })
 
   test("a pending request from a previous process becomes interrupted and is never re-sent", async () => {
@@ -1332,20 +1389,20 @@ describe("character chat boundary", () => {
     const host = await start(standFor(() => dialogue()).url)
     const second = { window: 2, signal: new AbortController().signal }
 
-    expect(await host.methods.getCharacterNarration(undefined, caller())).toMatchObject({
+    expect(await host.methods.getCharacterNarration({}, caller())).toMatchObject({
       state: "idle",
       reason: "no-commentary",
     })
 
     expect(
       await host.methods.claimCharacterPresentation(
-        { view: "panel", conversation: "ccv_1", visible: true },
+        { view: "panel", mode: "chat", conversation: "ccv_1", visible: true },
         caller(),
       ),
-    ).toMatchObject({ owner: "panel", conversation: "ccv_1" })
+    ).toMatchObject({ owner: "panel", mode: "chat", conversation: "ccv_1" })
 
     expect(
-      await host.methods.claimCharacterPresentation({ view: "dialog", visible: true }, second),
+      await host.methods.claimCharacterPresentation({ view: "dialog", mode: "chat", visible: true }, second),
     ).toMatchObject({ owner: "dialog" })
 
     // A view that no longer owns presentation cannot withdraw the current owner's claim.

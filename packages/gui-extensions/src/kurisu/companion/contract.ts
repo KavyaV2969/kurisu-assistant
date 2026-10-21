@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { Ipc } from "../../sdk/core"
-import { RunConfiguration, RunId } from "../contract"
+import { RunConfiguration, RunId, SubmissionId } from "../contract"
 import { Thresholds } from "./config"
 import { overlays, states } from "./states"
 
@@ -49,6 +49,7 @@ export const CompanionView = Schema.Struct({
       state: Schema.Literals(["idle", "pending", "ready", "skipped", "failed", "invalidated"]),
       text: Schema.optional(Schema.String.check(Schema.isMaxLength(12_000))),
       run: Schema.optional(RunId),
+      submission: Schema.optional(SubmissionId),
     }),
   ),
 })

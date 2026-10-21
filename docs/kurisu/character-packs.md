@@ -2,8 +2,8 @@
 
 Status: implemented in `packages/gui-extensions/src/kurisu/character/pack.ts`, `prompts.ts`, `dialogue.ts` and the
 `Kurisu` Ipc. B3 adds validated, durable chat on top of this runtime. B4 defines the distinct Chat/Live/Final inputs and
-the shared truthfulness rules. Live/final narration scheduling (B7–B10), memory (B11) and speech (B12) are outside these
-milestones; Conversation Mode's full product UI (B6) is still a scaffold.
+the shared truthfulness rules. B6 is Conversation Mode, B7 live narration, B8 final narration over exact report
+versions, and B9 the shared Chat/Live/Final scheduler; memory (B11) and speech (B12) remain outside these milestones.
 
 ## What a pack is
 
@@ -17,7 +17,7 @@ characters/kurisu/
     core.md      # shared persona, always included
     chat.md      # Conversation mode
     live.md      # Live narration (B7)
-    final.md     # Final narration (B7)
+    final.md     # Final narration (B8)
     examples.md  # curated style references; not loaded at runtime
     expressions/
     audio/       # optional

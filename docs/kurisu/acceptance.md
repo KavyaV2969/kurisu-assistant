@@ -1,4 +1,4 @@
-﻿# Acceptance
+# Acceptance
 
 Tracks the section 26 scenarios and the section 31 feature matrix in `architecture.md`. None of those product
 scenarios has been fully verified yet. The bridge milestones below have focused owner/contract and isolated-service
@@ -549,3 +549,79 @@ them; those remain explicit gates. No paid provider request was made and no ever
 The component-test attempt after installing the Playwright browser could not start Storybook: esbuild failed to resolve
 `lodash-es@4.18.1` files such as `toString.js` in the existing local `node_modules` before any KURISU test ran. That is a
 local dependency-install defect, not a KURISU assertion, and it is not presented as renderer evidence.
+
+## B6+B7 review corrections and B8+B9 (21 October 2026)
+
+Implemented on branch `b8-b9-narration-scheduler`, cut from the reviewed dev2 tip `b01642c23d`. This section records only
+deterministic evidence produced here; every earlier renderer, real-provider and packaged-app gate stays open.
+
+**Corrections to B6+B7.**
+
+- **Chat admission identity:** `beginCharacterSend` now records the exact key, text, resolved conversation and
+  configuration revision in main's synchronous store before any provider work. A second normal send returns the
+  unresolved record instead of replacing it; only `confirmCharacterSend` (after a definitive submit reply) or
+  `abandonCharacterSend` clears it. This removes the renderer-storage acknowledgement gap: main storage writes reach the
+  database before they return, so a lost IPC reply or renderer reload recovers the same key. The old window
+  `characterPending` store is left readable but is no longer authoritative.
+- **Chat outcomes:** a durable terminal record or event always beats a late admission reply. `settled` never starts
+  generating again, and authoritative pages/summaries reconcile request activity after reconnect, including the newest
+  pending request that Stop targets. Event subscriptions are dropped with their owner and the refresh timer is cleared.
+- **Paging:** `character/paging.ts` has distinct `prepend`, `newest` and `replace` operations. Older pages prepend,
+  newest refreshes update known ids and append new ones in canonical order, both directions deduplicate by message id,
+  each direction evicts the opposite edge at the 96-message bound, and the paging cursor belongs to the retained window.
+  Paging past the bound sets `hasLatest`; `latest()` is the explicit path back without jumping the reader mid-read.
+  Entry objects are reused when they render identically, so a periodic refresh cannot remount a keyed reveal.
+- **Collapsed companion input:** the collapsed command bar sends Conversation text through the same `chat` controller,
+  shows the unresolved-send retry/discard controls, and keeps Agent submissions on the existing submitter. The obsolete
+  "Conversation is not available yet" copy is gone.
+- **Narrator scope and lifetime:** `narration.ts` keeps bounded state per run/submission. A snapshot or observation from
+  another task updates only that task's scope; it cannot select the foreground, reset another task's dedupe/budget or
+  contribute its failure to another prompt. Presentation now carries a typed Chat-or-Agent target with a generation, and
+  narration publishes only for the exact presented run/submission. An obsolete or disposed continuation returns without
+  publishing, logging or touching a timer.
+- **Capacity:** `character/scheduler.ts` is the one local capacity authority. An aborted request keeps its physical slot
+  until its transport finalizer runs; a late finalizer releases only its own slot. Chat takes a free slot or preempts
+  optional narration within a bounded wait; two active chats still refuse a third immediately.
+
+**B8 final narration.**
+
+- Only a live, managed, exactly associated `report` observation whose status is `ready` or `incomplete` can start an
+  automatic final attempt. The exact `Report` is read through C's existing `execution.getReport`; a pending source is
+  reported as `source-pending`, a missing version as `source-unavailable`, and there is no fallback to "latest".
+- Announcements are deduplicated by run/submission/report id/version per submission. Two windows and repeated events
+  produce one attempt. A submission gets two automatic final versions; exhaustion is explicit. A newer version aborts
+  the older in-flight request logically and only the newest can become current.
+- Final uses the existing `mode: "final"` assembly, pack `core.md`/`final.md`, dialogue decoder and runtime segment ids.
+  It permits at most one structural repair inside one deadline; Live still permits none. Missing prompt, missing pack or
+  provider, timeout, invalid output, unavailable source and exhaustion have separate bounded reasons.
+- The result extends the narration envelope with a discriminated `live`/`final` source, the report id/version/source
+  revision, the character configuration revision and the presentation generation. An explicit
+  `requestCharacterNarration` targets one exact version with an idempotent request key and is offered only while a report
+  is ready or incomplete. Main keeps only a bounded in-memory result cache: a restart restores the factual report and
+  makes narration unavailable until a new live report or an explicit request.
+- Panel, expanded companion and peek read the same model. The peek shows text only when its run/submission matches the
+  displayed task. A pending, failed or skipped explanation is additive and never hides a report, permission or question.
+  Final text appears in the task card beside the factual outcome; it is not appended to character conversation history.
+
+**B9 shared scheduling.** Chat, Final and Live share the two-slot authority and one active request per conversation.
+Final supersedes Live for the same submission. The five-second Live interval and twelve-call limit are per submission
+across focus changes and interleaved snapshots. A deliberate Final attempt is counted separately from Live and remains a
+new bounded attempt after automatic exhaustion.
+
+| Check | Result |
+|---|---|
+| `bun typecheck` in `packages/gui-extensions` | Pass |
+| `bun test src/kurisu` in `packages/gui-extensions` | **435 pass, 0 fail**, 24 files, 1,210 assertions |
+| Changed-file lint from the repository root | 0 problems across 103 changed files |
+| Chat paging | Unit cases cover prepend order, newest merge, stable dedupe, opposite-edge eviction, detached reading and cursor ownership |
+| Chat admission identity | Registered main-boundary case proves a second send returns the unresolved key, a definitive reply alone does not clear it, and confirm/abandon do |
+| Shared capacity | Unit cases cover immediate grant, chat/final/live priority, abort removal and idempotent release |
+| Live narrator | Cases cover eligibility, dedupe, flood replacement, interval/budget, terminal/interaction/failure precedence, cross-task isolation, cancelled-slot occupancy, invalid output and obsolete continuations |
+| Final narrator | Cases cover one announcement per version, newer-version supersession, two-version exhaustion, missing-version skip, one repair and idempotent explicit requests |
+
+**Still pending, not claimed:** Storybook/component/app e2e rendering of the conversation toolbar, portraits,
+cross-window freshness, the collapsed Chat path, the task-card narration and the matching peek; desktop storage delayed
+or failed during admission; two real windows; a real character provider/model Chat/Live/Final run and the held-out
+evaluation; upstream cancellation tracing through a slow local provider; installed `resources/characters` reachability;
+and packaged-app smoke. The narrator still exposes the pre-existing `now`/`generate` injection parameters; durable
+coverage should move to the registered main boundary and the owning clock controls rather than expanding those seams.

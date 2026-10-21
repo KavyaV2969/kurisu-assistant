@@ -14,6 +14,19 @@ export function Peek(props: { name: string; view: CompanionView; run: ExecutionS
   const shown = createMemo(() => (props.run ? card(props.run) : undefined))
   const count = () => waiting(props.run)
 
+  // Narration is shown only when it belongs to the exact task in the card; history reads stay silent.
+  const narration = () => {
+    const line = props.view.narration
+
+    if (!props.run || line?.state !== "ready" || line.text === undefined) return undefined
+
+    if (line.run !== props.run.run) return undefined
+
+    if (line.submission !== undefined && line.submission !== props.run.submission?.id) return undefined
+
+    return line.text
+  }
+
   return (
     <div
       role="status"
@@ -23,7 +36,7 @@ export function Peek(props: { name: string; view: CompanionView; run: ExecutionS
       <div class="text-12-medium text-v2-text-text-base">
         {props.name} · {ctx.t(`companion.state.${props.view.state}`)}
       </div>
-      <Show when={props.view.narration?.state === "ready" ? props.view.narration.text : undefined}>
+      <Show when={narration()}>
         {(line) => <div class="line-clamp-3 text-12-regular text-v2-text-text-base">{line()}</div>}
       </Show>
       <Show
