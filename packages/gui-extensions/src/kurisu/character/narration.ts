@@ -944,6 +944,17 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       if (wasExecution === "ended" && (scope.execution === "running" || scope.execution === "suspended"))
         supersedeFinal(scope, "superseded")
 
+      // A pending exact source becomes readable from the run's own report status; no polling or "latest" substitute.
+      const announced = snapshot.report
+
+      if (
+        scope.waiting &&
+        announced.report === scope.waiting.report &&
+        announced.version === scope.waiting.version &&
+        (announced.state === "ready" || announced.state === "incomplete")
+      )
+        resolveFinal(scope, announced.report, announced.version, `${announced.report}/${announced.version}`)
+
       if (isTarget(scope) && scope.pending) schedule(scope)
     },
 

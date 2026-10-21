@@ -640,6 +640,10 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
     const remove = [
       live.on("characterConfigChanged", (changed) => {
+        // A configuration change invalidates reads from the previous revision immediately, not only on the next event.
+        reads += 1
+        selection += 1
+
         const before = config()
 
         if (before === undefined || changed.revision >= before.revision) setConfigValue(changed)
