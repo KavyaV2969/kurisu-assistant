@@ -38,7 +38,10 @@ connection from a different client version may replace it.
 | Provider | `--mock` writes a config with one provider pointing at `script/kurisu/mock-llm.ts` on `127.0.0.1:4010` and a placeholder key; no real credential is read or copied |
 | Character packs | `KURISU_CHARACTERS_DIR` is set to the absolute repository `characters/` directory, so the source app uses the checked-out pack instead of a packaged copy |
 
-Only processes the launcher spawned are stopped, by PID and with their own process tree.
+Only processes the launcher spawned are stopped, by PID and with their own process tree. The desktop starts its
+service detached, so it is in none of those trees; when the app exits or you press Ctrl+C, the launcher also stops the
+one service registered in the profile's private file (`desktop-test-root\desktop\opencode\service-local.json`), the way
+`opencode service stop` would. The real registration is never read.
 
 Preflight fails if port `3084` (the isolated service's fixed port), the debugging port or the mock port is busy.
 

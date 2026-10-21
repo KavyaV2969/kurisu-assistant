@@ -12,6 +12,7 @@
 //   4. OPENCODE_DESKTOP_DISABLE_PROTOCOL_REGISTRATION stops dev builds from taking over `opencode://`.
 //   5. `bun dev` itself runs the source CLI as a private service (OPENCODE_DESKTOP_ISOLATED_SERVER).
 // --mock also starts a scripted local model and configures it as the only provider, so tasks run without keys.
+import { Service } from "@opencode/client/service"
 import { spawn } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
@@ -128,7 +129,7 @@ console.log(`[kurisu:dev] workspace  ${paths.workspace}`)
 console.log(`[kurisu:dev] service    127.0.0.1:${servicePort} (private)   CDP 127.0.0.1:${cdpPort}${mock ? `   mock model :${mockPort}` : ""}`)
 console.log(`[kurisu:dev] real home ${realHome} is not touched`)
 
-// Only processes spawned here are ever stopped, by PID and with their own tree.
+// Only processes spawned here are ever stopped, by PID and with their own tree, plus the profile's own service below.
 const children: number[] = []
 
 const run = (command: string, args: string[], options: { cwd: string }) => {
@@ -137,18 +138,22 @@ const run = (command: string, args: string[], options: { cwd: string }) => {
   return child
 }
 
-const stop = () => {
+// The desktop starts its service detached, so it is in none of our process trees and would outlive the app, holding
+// the service port until the next launch fails. Stop that one service through the profile's private registration, as
+// `opencode service stop` would; the real registration is never read.
+const stopService = () =>
+  Service.stop({ file: join(paths.desktop, "desktop", "opencode", "service-local.json") }).catch((error: Error) =>
+    console.warn(`[kurisu:dev] the isolated service did not stop: ${error.message}`),
+  )
+
+const stop = async (code: number) => {
   for (const pid of children) spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" })
+  await stopService()
+  process.exit(code)
 }
-process.on("SIGINT", () => {
-  stop()
-  process.exit(130)
-})
+process.on("SIGINT", () => void stop(130))
 
 if (mock) run(process.execPath, [join(repo, "script/kurisu/mock-llm.ts")], { cwd: repo })
 
 const desktop = run(process.execPath, ["run", "dev", ...passthrough], { cwd: join(repo, "packages/desktop") })
-desktop.on("exit", (code) => {
-  stop()
-  process.exit(code ?? 0)
-})
+desktop.on("exit", (code) => void stop(code ?? 0))
