@@ -266,6 +266,26 @@ export function TaskCard(props: {
   const locale = () => ctx.locale.locale()
   // Facts may be old while KURISU is not connected to the run's server; say when they were last seen.
   const stale = () => props.run.connection !== "connected" || props.run.status === "unknown"
+  const [pinNotice, setPinNotice] = createSignal<string>()
+
+  // Pins this exact report version into the character's memory, with its limits; never a newer substitute.
+  const pin = async (report: Report) => {
+    const live = ctx.uses.kurisu()
+
+    if (live.status !== "active") return
+
+    try {
+      const reply = await live.value.pinCharacterReport(
+        { run: report.run, submission: report.submission, report: report.id, version: report.version },
+        { signal: ctx.signal },
+      )
+
+      if (!ctx.signal.aborted)
+        setPinNotice(reply.result === "pinned" ? ctx.t("report.pinned") : ctx.t(`settings.memory.rejected.${reply.reason}`))
+    } catch {
+      if (!ctx.signal.aborted) setPinNotice(ctx.t("settings.saveFailed"))
+    }
+  }
 
   return (
     <section
@@ -361,12 +381,20 @@ export function TaskCard(props: {
       </Show>
       <Show when={props.report.state === "shown" ? props.report.report : undefined}>
         {(report) => (
-          <ReportView
-            report={report()}
-            latest={latestVersion(report(), props.run)}
-            session={props.session}
-            onRefresh={() => props.onRefreshReport()}
-          />
+          <>
+            <ReportView
+              report={report()}
+              latest={latestVersion(report(), props.run)}
+              session={props.session}
+              onRefresh={() => props.onRefreshReport()}
+            />
+            <div class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+              <Button size="small" variant="ghost" onClick={() => void pin(report())}>
+                {ctx.t("report.pin")}
+              </Button>
+              <Show when={pinNotice()}>{(message) => <span role="status">{message()}</span>}</Show>
+            </div>
+          </>
         )}
       </Show>
     </section>

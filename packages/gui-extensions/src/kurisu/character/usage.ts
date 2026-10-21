@@ -99,7 +99,7 @@ export function createCharacterUsage(input: { readonly limit: () => number }) {
           const counts = lane(name)
           const samples = counts.latency
 
-          return {
+          const counted = {
             lane: name,
             requests: counts.requests,
             ready: counts.ready,
@@ -107,10 +107,11 @@ export function createCharacterUsage(input: { readonly limit: () => number }) {
             cancelled: counts.cancelled,
             timeout: counts.timeout,
             invalidOutput: invalid.get(name) ?? 0,
-            ...(samples.length > 0
-              ? { meanLatencyMs: Math.round(samples.reduce((sum, value) => sum + value, 0) / samples.length) }
-              : {}),
           }
+
+          if (samples.length === 0) return counted
+
+          return { ...counted, meanLatencyMs: Math.round(samples.reduce((sum, value) => sum + value, 0) / samples.length) }
         }),
         skipped: [...skipped.entries()].map(([reason, count]) => ({ reason, count })),
       }

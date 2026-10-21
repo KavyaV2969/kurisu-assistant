@@ -166,6 +166,7 @@ describe("character pack", () => {
     const root = writePack(join(temp(), "ok"), {
       manifest: manifest({ expressions: { neutral: "n.png", smug: "s.png" }, emoji: { neutral: "😐", smug: "😏" } }),
     })
+
     expect(readPackManifest(root).manifest.emoji).toEqual({ neutral: "😐", smug: "😏" })
 
     const cases: Array<Record<string, string>> = [

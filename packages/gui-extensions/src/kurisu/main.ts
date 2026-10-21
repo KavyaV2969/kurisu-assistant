@@ -13,6 +13,7 @@ import type {
   CharacterMemoryFailure,
   CharacterMessage,
   CharacterPackRef,
+  CharacterPackSummary,
   CharacterProviderConfig,
   MemoryScope,
   PendingCharacterSend,
@@ -744,6 +745,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       if (!connection) return { result: "unavailable" as const }
 
       const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
+
       const [listed, fallback] = await Promise.all([
         call((inner) => connection.client.model.list(undefined, { signal: inner }), signal).then((answer) =>
           decodedCall(answer, ServiceModels),
@@ -760,12 +762,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       const enabled = listed.value.data.filter((model) => model.enabled)
       const execution = fallback.ok && fallback.value.data ? option(fallback.value.data) : undefined
 
-      return {
+      const reply = {
         result: "listed" as const,
         models: enabled.slice(0, CHARACTER_MODEL_LIST).map(option),
         truncated: enabled.length > CHARACTER_MODEL_LIST,
-        ...(execution ? { execution } : {}),
       }
+
+      return execution ? { ...reply, execution } : reply
     },
 
     listCharacterPacks: () => {
@@ -775,14 +778,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         packs: inventory.packs.map((entry) => {
           const loaded = attemptLoad(entry.root)
 
-          return {
+          const summary: CharacterPackSummary = {
             id: entry.manifest.id,
             name: entry.manifest.name,
             version: entry.manifest.version,
             available: loaded !== undefined,
             expressions: Object.keys(entry.manifest.expressions),
             fallbackExpression: entry.manifest.fallbackExpression,
-            ...(entry.manifest.emoji ? { emoji: entry.manifest.emoji } : {}),
             promptReadiness: {
               core: loaded !== undefined,
               chat: loaded !== undefined,
@@ -792,6 +794,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
             assetAvailability:
               loaded && hasPackAsset(loaded, loaded.manifest.fallbackExpression) ? "available" : "placeholder",
           }
+
+          return entry.manifest.emoji ? { ...summary, emoji: entry.manifest.emoji } : summary
         }),
         selected: characterConfig.value.pack,
         truncated: inventory.truncated,
