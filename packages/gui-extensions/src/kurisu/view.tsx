@@ -2,7 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
-import { createMemo, createSignal, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { createLatest, useExtension, type SessionRef } from "../sdk"
 import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { ActivityLine } from "./activity"
@@ -11,9 +11,10 @@ import { available, parse, type Available } from "./commands"
 import { Dialogue } from "./dialogue"
 import type definition from "./index"
 import type { Connection, DialogueEntry, Expression, Mode } from "./model"
-import { bundledPack, type Pack } from "./pack"
+import type { Chat } from "./chat"
+import type { Pack } from "./pack"
 import { Portrait } from "./portrait"
-import { OperationKey } from "./contract"
+import { OperationKey, type CharacterConversationSummary } from "./contract"
 import { AgentBar, TaskCard, type ReportPane, type Target } from "./task"
 import { effective, Presentation, requested, type Reveal } from "./presentation"
 import type { Submitter } from "./submit"
@@ -99,6 +100,53 @@ export interface StageProps {
   onDiscardPending(): void
   /** The character is generating a response. */
   readonly generating: boolean
+  /** Conversation-mode state and controls; history entries are `dialogue`. */
+  readonly character: {
+    /** Bounded summaries from main. */
+    readonly conversations: readonly CharacterConversationSummary[]
+    /** Main-owned selected conversation. */
+    readonly active: string | undefined
+    /** Main could see ownerless pending work but could not write its settlement. */
+    readonly degraded: boolean
+    /** The one entry this view may reveal and play. */
+    readonly fresh: string | undefined
+    /** An older page can be fetched. */
+    readonly hasEarlier: boolean
+    /** That page is loading. */
+    readonly loadingEarlier: boolean
+    /** The data URL for one expression of the selected pack. */
+    asset(expression: Expression): string | undefined
+    /** That expression's image failed to decode here. */
+    failed(expression: Expression): boolean
+    /** Asks main for one expression's image. */
+    ensure(expression: Expression): void
+    /** Records a decode failure. */
+    onAssetFailed(expression: Expression): void
+    /**
+     * Selects a conversation.
+     *
+     * @param conversation - Its id.
+     */
+    onSelect(conversation: string): void
+    /** Creates and selects a conversation. */
+    onNew(): void
+    /**
+     * Deletes a conversation.
+     *
+     * @param conversation - Its id.
+     */
+    onDelete(conversation: string): void
+    /** Fetches the preceding page. */
+    onEarlier(): void
+  }
+  /** A send whose admission reply was lost, kept for an exact retry. */
+  readonly chatPending: string | undefined
+  /** Repeats the lost chat send with its original key. */
+  onRetryChat(): Promise<string | undefined>
+  /** Forgets the lost chat send. */
+  onDiscardChat(): void
+  /** Stops the active conversation's response; undefined while nothing can answer it. */
+  readonly onStopResponse: (() => void) | undefined
   /** A message for the last failed action, shown until the next attempt. */
   readonly error: string | undefined
   /** The presentation the user chose for the current mode. */
@@ -170,7 +218,10 @@ export function Stage(props: StageProps) {
     if (sending()) return "thinking"
 
     if (props.mood) return props.mood
-    const last = props.dialogue.findLast((entry) => entry.kind === "character")
+
+    const last = props.dialogue.findLast(
+      (entry) => entry.kind === "character" && entry.current !== false && entry.legacy !== true,
+    )
 
     return last?.kind === "character" ? (last.segments.at(-1)?.expression ?? props.pack.fallback) : props.pack.fallback
   })
@@ -243,6 +294,10 @@ export function Stage(props: StageProps) {
           expression={expression()}
           name={props.name}
           label={ctx.t("portrait", { name: props.name, expression: ctx.t(`expression.${expression()}`) })}
+          asset={(value) => props.character.asset(value)}
+          failed={(value) => props.character.failed(value)}
+          ensure={(value) => props.character.ensure(value)}
+          onFailed={(value) => props.character.onAssetFailed(value)}
         />
       )}
     </Show>
@@ -312,8 +367,17 @@ export function Stage(props: StageProps) {
               reveal={props.reveal}
               reducedMotion={props.reducedMotion}
               blips={props.blips}
+              fresh={props.character.fresh}
+              hasEarlier={props.character.hasEarlier}
+              earlier={props.character.loadingEarlier}
+              onEarlier={() => props.character.onEarlier()}
               onExpression={setRevealing}
             />
+            <Show when={props.character.degraded}>
+              <p class="text-12-regular text-text-danger-base" role="status">
+                {ctx.t("chat.degraded")}
+              </p>
+            </Show>
             <Show when={props.generating}>
               <p class="flex items-center gap-2 text-12-regular text-v2-text-text-muted" role="status">
                 <Spinner class="size-3.5 text-v2-icon-icon-muted" />
@@ -347,6 +411,48 @@ export function Stage(props: StageProps) {
                 )}
               </Show>
             </div>
+            <Show when={props.mode === "chat"}>
+              <div class="flex flex-wrap items-center gap-2">
+                <select
+                  class="min-w-0 flex-1 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                  aria-label={ctx.t("chat.conversation")}
+                  value={props.character.active ?? ""}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value
+
+                    if (value !== "") props.character.onSelect(value)
+                  }}
+                >
+                  <Show when={props.character.active === undefined}>
+                    <option value="">{ctx.t("chat.select")}</option>
+                  </Show>
+                  <For each={props.character.conversations}>
+                    {(conversation) => (
+                      <option value={conversation.id}>
+                        {conversation.title ?? ctx.t("chat.untitled", { count: String(conversation.messageCount) })}
+                      </option>
+                    )}
+                  </For>
+                </select>
+                <Button size="small" variant="neutral" onClick={() => props.character.onNew()}>
+                  {ctx.t("chat.new")}
+                </Button>
+                <Show when={props.character.active}>
+                  {(active) => (
+                    <Button size="small" variant="ghost" onClick={() => props.character.onDelete(active())}>
+                      {ctx.t("chat.delete")}
+                    </Button>
+                  )}
+                </Show>
+                <Show when={props.generating ? props.onStopResponse : undefined}>
+                  {(stop) => (
+                    <Button size="small" variant="neutral" onClick={() => stop()()}>
+                      {ctx.t("chat.stop")}
+                    </Button>
+                  )}
+                </Show>
+              </div>
+            </Show>
             <Show when={props.mode === "agent" ? props.agent : undefined}>
               {(agent) => (
                 <AgentBar
@@ -380,6 +486,34 @@ export function Stage(props: StageProps) {
                     </Button>
                     <Button size="small" variant="ghost" disabled={sending()} onClick={() => props.onDiscardPending()}>
                       {ctx.t("agent.pending.discard")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Show>
+            <Show when={props.chatPending}>
+              {(text) => (
+                <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-base px-2 py-1.5" role="status">
+                  <span class="text-12-regular">{ctx.t("chat.pending", { text: text() })}</span>
+                  <div class="flex gap-2">
+                    <Button
+                      size="small"
+                      variant="neutral"
+                      disabled={sending()}
+                      onClick={async () => {
+                        setSending(true)
+
+                        try {
+                          setNotice(await props.onRetryChat())
+                        } finally {
+                          setSending(false)
+                        }
+                      }}
+                    >
+                      {ctx.t("chat.pending.retry")}
+                    </Button>
+                    <Button size="small" variant="ghost" disabled={sending()} onClick={() => props.onDiscardChat()}>
+                      {ctx.t("chat.pending.discard")}
                     </Button>
                   </div>
                 </div>
@@ -499,6 +633,8 @@ export default function View(props: {
   shared: WindowState
   /** The window's Agent-mode submission (see `createSubmitter`). */
   submitter: Submitter
+  /** The window's Conversation-mode controller (see `createChat`). */
+  chat: Chat
   /** See `StageProps.layout`. */
   layout?: "panel" | "companion"
   /** See `StageProps.title`. */
@@ -514,9 +650,12 @@ export default function View(props: {
   const remote = createLatest(kurisu, (client, signal) => client.mode({ signal }))
   const [switching, setSwitching] = createSignal(false)
   const [error, setError] = createSignal<string>()
-  const pack = bundledPack()
-  // A stable empty history, so the log never sees a new array on each read.
-  const history: readonly DialogueEntry[] = []
+  const chat = props.chat
+
+  // This visible view owns fresh reveal cues and sound while it is mounted; closing or hiding it withdraws that.
+  chat.clearFresh()
+  chat.claim()
+  onCleanup(() => chat.release())
 
   // Reduced motion follows the system setting live; the listener goes with the view.
   const motion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")
@@ -528,7 +667,7 @@ export default function View(props: {
 
   const mode = () => props.shared.chosen() ?? remote.latest
 
-  const connection = (): Connection => {
+  const modeConnection = (): Connection => {
     const live = kurisu()
 
     if (live.status === "pending") return "loading"
@@ -539,6 +678,8 @@ export default function View(props: {
 
     return remote.error === undefined ? "loading" : "error"
   }
+
+  const connection = () => (mode() === "chat" ? chat.connection() : modeConnection())
 
   const select = async (next: Mode) => {
     const live = kurisu()
@@ -696,14 +837,14 @@ export default function View(props: {
       title={props.title}
       actions={props.actions}
       onOpenSession={props.onOpenSession ?? openHere}
-      name={pack.name ?? ctx.t("character.name")}
+      name={chat.pack().name ?? ctx.t("character.name")}
       draft={props.shared.draft()}
       onDraft={props.shared.setDraft}
-      pack={pack}
+      pack={chat.pack()}
       connection={connection()}
       mode={mode()}
       switching={switching()}
-      dialogue={history}
+      dialogue={chat.entries()}
       run={shown()}
       agent={{
         get target() {
@@ -723,18 +864,56 @@ export default function View(props: {
       onRefreshReport={() => void fetchReport()}
       activity={props.shared.activity()}
       mood={mood(shown())}
-      pending={submitter.pending()?.text}
+      pending={mode() === "agent" ? submitter.pending()?.text : undefined}
       onRetryPending={() => submitter.retry()}
       onDiscardPending={() => submitter.discard()}
-      generating={false}
-      error={error()}
+      generating={mode() === "chat" ? chat.generating() : false}
+      character={{
+        get conversations() {
+          return chat.summaries()
+        },
+        get active() {
+          return chat.active()
+        },
+        get degraded() {
+          return chat.degraded()
+        },
+        get fresh() {
+          return chat.owned() ? chat.fresh() : undefined
+        },
+        get hasEarlier() {
+          return chat.hasEarlier()
+        },
+        get loadingEarlier() {
+          return chat.loadingEarlier()
+        },
+        asset: (expression) => chat.asset(expression),
+        failed: (expression) => chat.failed(expression),
+        ensure: (expression) => chat.ensureAsset(expression),
+        onAssetFailed: (expression) => chat.failAsset(expression),
+        onSelect: (conversation) => void chat.select(conversation),
+        onNew: () => void chat.create(),
+        onDelete: (conversation) => void chat.remove(conversation),
+        onEarlier: () => void chat.earlier(),
+      }}
+      chatPending={chat.pending()?.text}
+      onRetryChat={() => chat.retry()}
+      onDiscardChat={() => chat.discard()}
+      onStopResponse={kurisu().status === "active" ? () => void chat.stop() : undefined}
+      error={error() ?? (mode() === "chat" ? chat.error() : undefined)}
       presentation={requested(prefs.value, mode())}
       voice={false}
       reveal={prefs.value.reveal}
       muted={prefs.value.muted}
       reducedMotion={reducedMotion()}
       blips={props.shared.blips}
-      onSubmit={mode() === "agent" && connection() === "ready" ? (text) => submitter.submit(text) : undefined}
+      onSubmit={
+        connection() === "ready"
+          ? mode() === "agent"
+            ? (text) => submitter.submit(text)
+            : (text) => chat.send(text)
+          : undefined
+      }
       onMode={(next) => void select(next)}
       onPresentation={present}
       onMuted={(muted) =>

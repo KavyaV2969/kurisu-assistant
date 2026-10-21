@@ -23,6 +23,9 @@ export function Peek(props: { name: string; view: CompanionView; run: ExecutionS
       <div class="text-12-medium text-v2-text-text-base">
         {props.name} · {ctx.t(`companion.state.${props.view.state}`)}
       </div>
+      <Show when={props.view.narration?.state === "ready" ? props.view.narration.text : undefined}>
+        {(line) => <div class="line-clamp-3 text-12-regular text-v2-text-text-base">{line()}</div>}
+      </Show>
       <Show
         when={shown()}
         fallback={<div class="text-12-regular text-v2-text-text-muted">{ctx.t("companion.peek.noTask")}</div>}

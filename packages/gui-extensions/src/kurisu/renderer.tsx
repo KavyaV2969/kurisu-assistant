@@ -1,4 +1,4 @@
-import { Dialog } from "@opencode/ui/dialog"
+﻿import { Dialog } from "@opencode/ui/dialog"
 import { lazy, onCleanup, Suspense } from "solid-js"
 import {
   Command,
@@ -14,7 +14,7 @@ import {
 } from "../sdk"
 import { waiting } from "./agent"
 import { createBlips } from "./audio/blips"
-import { bundledPack } from "./pack"
+import { createChat } from "./chat"
 import { install } from "./harness"
 import type definition from "./index"
 import { volume } from "./presentation"
@@ -39,6 +39,8 @@ const setup: Setup<typeof definition> = (ctx) => {
 
   // One submission path per window, shared by the panel, the Home dialog and the summonable companion's requests.
   const submitter = createSubmitter(ctx, shared)
+  // One conversation controller per window: panel, Home dialog and companion read the same main-owned selection.
+  const chat = createChat(ctx)
 
   onCleanup(() => blips.dispose())
 
@@ -62,7 +64,7 @@ const setup: Setup<typeof definition> = (ctx) => {
     list: () => tabs,
     render: () => (
       <Suspense>
-        <View shared={shared} submitter={submitter} />
+        <View shared={shared} submitter={submitter} chat={chat} />
       </Suspense>
     ),
   })
@@ -95,7 +97,7 @@ const setup: Setup<typeof definition> = (ctx) => {
       return (
         <Dialog size="large">
           <Suspense>
-            <View shared={shared} submitter={submitter} />
+            <View shared={shared} submitter={submitter} chat={chat} />
           </Suspense>
         </Dialog>
       )
@@ -214,12 +216,12 @@ const setup: Setup<typeof definition> = (ctx) => {
     id: "taskbar",
     render: () => (
       <Suspense>
-        <Taskbar companion={companion} name={bundledPack().name ?? ctx.t("character.name")} run={shared.run} />
+        <Taskbar companion={companion} name={chat.pack().name ?? ctx.t("character.name")} run={shared.run} />
       </Suspense>
     ),
   })
 
-  // The summonable companion (SPEC.md §3.5): a command bar that expands; its window is opened by main (summon.ts).
+  // The summonable companion (SPEC.md Â§3.5): a command bar that expands; its window is opened by main (summon.ts).
   ctx.add(Surface, {
     id: "launcher",
     render: () => (
@@ -228,8 +230,9 @@ const setup: Setup<typeof definition> = (ctx) => {
           companion={companion}
           kurisu={ctx.uses.kurisu}
           shared={shared}
-          pack={bundledPack()}
-          name={bundledPack().name ?? ctx.t("character.name")}
+          chat={chat}
+          pack={chat.pack}
+          name={() => chat.pack().name ?? ctx.t("character.name")}
         />
       </Suspense>
     ),

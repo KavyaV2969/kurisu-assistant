@@ -1,14 +1,15 @@
-import { createSignal, Show } from "solid-js"
+import { createKeyed } from "../sdk"
+import { createMemo, createSignal, Show } from "solid-js"
 import type { Expression } from "./model"
 import type { Pack } from "./pack"
 
 /**
- * The character's portrait: the expression's image, else the pack's fallback image, else the name's initial. An image
- * that fails to load is not tried again, so a broken file never blanks the portrait or retries in a loop. Key it by
- * `pack.id` so a new character starts with no failed images of the old one.
+ * The character's portrait: the expression's image, else the pack's declared fallback image, else the name's initial.
+ * Main returns only a fixed `image/png` data representation for a declared expression. A failed decode is not retried,
+ * so a broken file never blanks the portrait or loops. Key it by pack identity so a new character keeps no old state.
  */
 export function Portrait(props: {
-  /** The character pack. */
+  /** The character pack whose declared expressions are shown. */
   pack: Pack
   /** The expression to show. */
   expression: Expression
@@ -18,14 +19,32 @@ export function Portrait(props: {
   label: string
   /** `small` (default): the panel header. `large`: the summonable companion's portrait. */
   size?: "small" | "large"
+  /** The data URL main returned for one expression, if it has arrived. */
+  asset(expression: Expression): string | undefined
+  /** Whether that expression's image failed to decode in this view. */
+  failed(expression: Expression): boolean
+  /** Asks main for one expression's bounded image. Repeated calls are coalesced by the controller. */
+  ensure(expression: Expression): void
+  /** Records a decode failure so this expression is not tried again. */
+  onFailed(expression: Expression): void
 }) {
-  const [failed, setFailed] = createSignal<ReadonlySet<string>>(new Set())
+  const [lost, setLost] = createSignal<ReadonlySet<string>>(new Set())
 
-  const source = () => {
-    const usable = (url: string | undefined) => (url && !failed().has(url) ? url : undefined)
+  // Ask for the requested and fallback images when the pack or expression changes; main coalesces repeats.
+  createKeyed(
+    () => `${props.pack.id}@${props.pack.version}:${props.expression}`,
+    () => {
+      props.ensure(props.expression)
+      props.ensure(props.pack.fallback)
+    },
+  )
 
-    return usable(props.pack.images[props.expression]) ?? usable(props.pack.images[props.pack.fallback])
-  }
+  const source = createMemo(() => {
+    const usable = (expression: Expression) =>
+      props.failed(expression) || lost().has(expression) ? undefined : props.asset(expression)
+
+    return usable(props.expression) ?? usable(props.pack.fallback)
+  })
 
   return (
     <div
@@ -45,7 +64,11 @@ export function Portrait(props: {
             alt=""
             class="size-full object-cover"
             draggable={false}
-            onError={() => setFailed((current) => new Set([...current, url()]))}
+            onError={() => {
+              const expression = props.asset(props.expression) === url() ? props.expression : props.pack.fallback
+              props.onFailed(expression)
+              setLost((current) => new Set([...current, expression]))
+            }}
           />
         )}
       </Show>

@@ -621,6 +621,9 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "deleteCharacterConversation",
     "submitCharacterChat",
     "cancelCharacterGeneration",
+    "claimCharacterPresentation",
+    "releaseCharacterPresentation",
+    "getCharacterNarration",
     "inspectServer",
     "listRuns",
     "getExecution",
@@ -634,5 +637,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "characterDialogue",
     "characterConfigChanged",
     "characterConversationsChanged",
+    "characterPresentationChanged",
+    "characterNarrationChanged",
   ])
 })

@@ -8,6 +8,7 @@ import { useExtension } from "../../sdk/solid"
 import type { Kurisu, RunConfiguration } from "../contract"
 import type definition from "../index"
 import type { Expression, Mode } from "../model"
+import type { Chat } from "../chat"
 import type { Pack } from "../pack"
 import { Portrait } from "../portrait"
 import View from "../view"
@@ -43,8 +44,9 @@ export default function Launcher(props: {
   companion: Accessor<Live<Companion>>
   kurisu: Accessor<Live<Execution>>
   shared: WindowState
-  pack: Pack
-  name: string
+  chat: Chat
+  pack: Accessor<Pack>
+  name: Accessor<string>
 }) {
   const ctx = useExtension<typeof definition>()
   const remote = createLatest(props.kurisu, (client, signal) => client.mode({ signal }))
@@ -188,13 +190,17 @@ export default function Launcher(props: {
                 }}
               >
                 <Portrait
-                  pack={props.pack}
+                  pack={props.pack()}
                   expression={expressionOf(view()?.revealed.state)}
-                  name={props.name}
+                  name={props.name()}
                   label={ctx.t("companion.label", {
-                    name: props.name,
+                    name: props.name(),
                     state: ctx.t(`companion.state.${view()?.revealed.state ?? "idle"}`),
                   })}
+                  asset={(value) => props.chat.asset(value)}
+                  failed={(value) => props.chat.failed(value)}
+                  ensure={(value) => props.chat.ensureAsset(value)}
+                  onFailed={(value) => props.chat.failAsset(value)}
                 />
                 <SegmentedControl
                   value={mode() ?? null}
@@ -228,6 +234,7 @@ export default function Launcher(props: {
           <View
             shared={props.shared}
             submitter={submitter}
+            chat={props.chat}
             layout="companion"
             title={title()}
             actions={actions}

@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron"
 import os from "node:os"
-import type { ExecutionSnapshot, Observation } from "../contract"
+import type { CharacterNarration, ExecutionSnapshot, Observation, RunId } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import { defaults } from "./config"
@@ -15,6 +15,26 @@ import { createLauncher, type Launcher } from "./summon"
 
 /** The taskbar window's size, DIPs: the character in one corner and room for the peek card beside it. */
 export const taskbarSize = { width: 300, height: 240 }
+
+type NarrationLine = {
+  state: CharacterNarration["state"]
+  text?: string
+  run?: RunId
+}
+
+type MutableCompanionView = { -readonly [K in keyof CompanionView]: CompanionView[K] }
+
+/** B's narration as the companion shows it: available text only when it is ready, never as speech. */
+const narrationView = (value: CharacterNarration): NarrationLine => {
+  const result: NarrationLine = { state: value.state }
+
+  if (value.state === "ready" && value.dialogue)
+    result.text = value.dialogue.segments.map((segment) => segment.text).join(" ").slice(0, 12_000)
+
+  if (value.run) result.run = value.run
+
+  return result
+}
 
 /** How often fullscreen apps are checked for, ms. */
 const fullscreenPoll = 2_000
@@ -39,6 +59,8 @@ export interface CompanionInput {
   forward(request: Forwarded, window: number): void
   /** Asks one app window to show a session (the Ipc `session` event). */
   session(target: { readonly server: string; readonly session: string }, window: number): void
+  /** B's current live narration, for the companion's context line. */
+  narration?(): CharacterNarration
   now?(): number
 }
 
@@ -117,15 +139,21 @@ export function createCompanion(input: CompanionInput): Companion {
   // Electron loads on first open, so an owner that never shows a window (switched off, or in tests) never needs it.
   let electron: typeof import("electron") | undefined
 
-  const view = (): CompanionView => ({
-    ...machine.view(),
-    revision,
-    enabled: input.prefs.value.enabled,
-    dnd: input.prefs.value.dnd,
-    edge,
-    launcher: launcher.state(),
-    configuration: launcher.configuration(),
-  })
+  const view = (): CompanionView => {
+    const value: MutableCompanionView = {
+      ...machine.view(),
+      revision,
+      enabled: input.prefs.value.enabled,
+      dnd: input.prefs.value.dnd,
+      edge,
+      launcher: launcher.state(),
+      configuration: launcher.configuration(),
+    }
+
+    if (input.narration) value.narration = narrationView(input.narration())
+
+    return value
+  }
 
   const publish = () => {
     revision += 1

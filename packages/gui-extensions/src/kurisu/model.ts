@@ -1,16 +1,13 @@
 /**
  * What the character view renders, independent of where it comes from. The character runtime fills the dialogue
- * through the shared contract later; task facts come from C's execution snapshots (see `agent.ts`).
+ * through the shared contract; task facts come from C's execution snapshots (see `agent.ts`).
  */
 
 /** The operating mode that receives the next submission. */
 export type Mode = "chat" | "agent"
 
-/** The expressions a character pack provides. `neutral` is the fallback. */
-export const expressions = ["neutral", "thinking", "smug", "annoyed", "happy", "embarrassed", "worried"] as const
-
-/** One expression identifier from `expressions`. */
-export type Expression = (typeof expressions)[number]
+/** One pack-defined expression identifier. The pack declares which ids exist; a new id needs no code change. */
+export type Expression = string
 
 /** One validated piece of character dialogue with the expression shown while it is current. */
 export interface DialogueSegment {
@@ -21,6 +18,9 @@ export interface DialogueSegment {
   /** The expression for this segment. */
   readonly expression: Expression
 }
+
+/** Why a stored reply is not part of the current conversation's character identity. */
+export type DialogueFailure = "failed" | "cancelled" | "interrupted"
 
 /** One entry in the conversation history. */
 export type DialogueEntry =
@@ -33,12 +33,26 @@ export type DialogueEntry =
       readonly text: string
     }
   | {
-      /** A validated character response. */
+      /** A validated character response, or legacy text kept as history. */
       readonly kind: "character"
       /** Stable entry id. */
       readonly id: string
       /** The response's segments, in order. */
       readonly segments: readonly DialogueSegment[]
+      /** A B1 record: plain historical text, never replayed as validated dialogue or given a fresh reveal. */
+      readonly legacy?: boolean
+      /** The reply names the pack currently selected, so only it may move the current portrait. */
+      readonly current?: boolean
+      /** The display name recorded with the reply's own configuration, else undefined for an unknown pack. */
+      readonly name?: string
+    }
+  | {
+      /** A failed, cancelled or interrupted request, shown as a muted notice. */
+      readonly kind: "notice"
+      /** Stable entry id. */
+      readonly id: string
+      /** The durable outcome. */
+      readonly failure: DialogueFailure
     }
 
 /**
@@ -51,8 +65,8 @@ export type DialogueEntry =
  */
 export type Connection = "loading" | "ready" | "reconnecting" | "unavailable" | "error"
 
-/** How many dialogue entries the view keeps on screen before offering earlier ones. */
-export const page = 50
+/** How many dialogue entries one fetched page holds by default. */
+export const page = 16
 
 /** A page of entries: the ones to render and how many earlier ones are left out. */
 export interface Page<T> {

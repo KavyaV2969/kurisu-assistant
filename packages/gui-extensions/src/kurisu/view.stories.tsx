@@ -4,7 +4,7 @@ import type { RunCard } from "./agent"
 import { createBlips } from "./audio/blips"
 import { RunConfiguration, RunId, SubmissionId } from "./contract"
 import type { DialogueEntry } from "./model"
-import { resolvePack } from "./pack"
+import { defaultPack } from "./pack"
 import type { Presentation } from "./presentation"
 import { Stage, type StageProps } from "./view"
 
@@ -67,6 +67,23 @@ const run = (fields: Partial<RunCard>): RunCard => ({
 
 const agent = { target: "continue" as const, configuration: { state: "ready" as const, configuration }, onTarget: () => undefined }
 
+const character: StageProps["character"] = {
+  conversations: [],
+  active: undefined,
+  degraded: false,
+  fresh: undefined,
+  hasEarlier: false,
+  loadingEarlier: false,
+  asset: () => undefined,
+  failed: () => false,
+  ensure: () => undefined,
+  onAssetFailed: () => undefined,
+  onSelect: () => undefined,
+  onNew: () => undefined,
+  onDelete: () => undefined,
+  onEarlier: () => undefined,
+}
+
 // Renders the view with defaults overridden by `props`, read reactively so a story can change them.
 const frame = (props: () => Partial<StageProps>) => {
   const blips = createBlips(() => ({ muted: false, volume: 0.6 }))
@@ -81,7 +98,7 @@ const frame = (props: () => Partial<StageProps>) => {
           name="Kurisu"
           draft={draft()}
           onDraft={setDraft}
-          pack={resolvePack("kurisu", undefined, {})}
+          pack={defaultPack}
           connection="ready"
           mode="chat"
           switching={false}
@@ -100,6 +117,11 @@ const frame = (props: () => Partial<StageProps>) => {
           mood={undefined}
           onRetryPending={() => Promise.resolve(undefined)}
           onDiscardPending={() => undefined}
+          character={character}
+          chatPending={undefined}
+          onRetryChat={() => Promise.resolve(undefined)}
+          onDiscardChat={() => undefined}
+          onStopResponse={() => undefined}
           generating={false}
           error={undefined}
           voice={false}
@@ -139,17 +161,25 @@ export const Empty = story({})
 /** History shows at once and makes no sound; the portrait shows the newest segment's expression. */
 export const Conversation = story({ dialogue: conversation })
 
-/** A reply arriving after the view mounted is revealed with blips; switch to Silent mid-reveal to see it finish. */
+/** A reply marked fresh by the controller is revealed with blips; switch to Silent mid-reveal to see it finish. */
 export const Revealing = {
   render: () => {
     const [entries, setEntries] = createSignal<readonly DialogueEntry[]>(conversation)
+    const [fresh, setFresh] = createSignal<string>()
 
     return (
       <div class="flex flex-col gap-2">
-        <button type="button" class="self-start underline" onClick={() => setEntries([...conversation, reply])}>
+        <button
+          type="button"
+          class="self-start underline"
+          onClick={() => {
+            setEntries([...conversation, reply])
+            setFresh(reply.id)
+          }}
+        >
           Add reply
         </button>
-        {frame(() => ({ dialogue: entries() }))}
+        {frame(() => ({ dialogue: entries(), character: { ...character, fresh: fresh() } }))}
       </div>
     )
   },

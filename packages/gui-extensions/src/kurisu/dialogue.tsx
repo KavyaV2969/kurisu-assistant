@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { useExtension } from "../sdk"
 import type { Blips } from "./audio/blips"
 import type definition from "./index"
-import { page, recent, type DialogueEntry, type DialogueSegment, type Expression } from "./model"
+import type { DialogueEntry, DialogueSegment, Expression } from "./model"
 import type { Presentation, Reveal } from "./presentation"
 
 type CharacterEntry = Extract<DialogueEntry, { kind: "character" }>
@@ -12,7 +12,7 @@ type CharacterEntry = Extract<DialogueEntry, { kind: "character" }>
 export interface DialogueProps {
   /** Conversation history, oldest first. */
   readonly entries: readonly DialogueEntry[]
-  /** The character's display name. */
+  /** The character's display name for entries of the currently selected pack. */
   readonly name: string
   /** The presentation that renders (after any fallback). */
   readonly presentation: Presentation
@@ -23,6 +23,17 @@ export interface DialogueProps {
   /** The window's blip player. */
   readonly blips: Blips
   /**
+   * The id of the one entry that may reveal and play. Everything else is history: restored pages, an old conversation,
+   * a reconnect read, or a reply the foreground view does not own. Undefined makes every entry silent.
+   */
+  readonly fresh?: string
+  /** Whether an older page can be fetched from main. */
+  readonly hasEarlier?: boolean
+  /** An earlier page is being fetched. */
+  readonly earlier?: boolean
+  /** Fetches the preceding page. */
+  onEarlier?(): void
+  /**
    * The expression of the segment being revealed, or undefined when nothing is revealing.
    *
    * @param expression - The active segment's expression.
@@ -31,45 +42,56 @@ export interface DialogueProps {
 }
 
 /**
- * One dialogue renderer for every presentation. Entries present when it mounts (history, or the state after a reload)
- * show at once and make no sound; only a character entry that arrives later is revealed. Switching presentation never
- * asks for new dialogue: it changes how the same segments show, and stops sound that no longer fits.
+ * One dialogue renderer for every presentation. Freshness is explicit: an entry reveals and makes sound only while the
+ * caller marks its id as `fresh`. Entries loaded after mount, restored history and replies owned by another view are
+ * shown at once and silently.
  */
 export function Dialogue(props: DialogueProps) {
   const ctx = useExtension<typeof definition>()
-  // Read once: entries already here at mount are history.
-  const seen = new Set(props.entries.map((entry) => entry.id))
 
   const live = createMemo(() => {
     const last = props.entries.at(-1)
 
-    return last?.kind === "character" && !seen.has(last.id) ? last : undefined
+    return last?.kind === "character" && !last.legacy && last.id === props.fresh ? last : undefined
   })
 
-  // Only the newest page is on screen; earlier entries load a page at a time on request.
-  const [limit, setLimit] = createSignal(page)
-  const history = createMemo(() => recent(live() ? props.entries.slice(0, -1) : props.entries, limit()))
+  const history = createMemo(() => (live() ? props.entries.slice(0, -1) : props.entries))
 
   return (
     <>
-      <Show when={history().hidden > 0}>
-        <Button class="self-center" size="small" variant="ghost" onClick={() => setLimit((current) => current + page)}>
-          {ctx.plural("dialogue.earlier", history().hidden)}
+      <Show when={props.hasEarlier}>
+        <Button class="self-center" size="small" variant="ghost" disabled={props.earlier} onClick={() => props.onEarlier?.()}>
+          {props.earlier ? ctx.t("dialogue.loadingEarlier") : ctx.t("dialogue.loadEarlier")}
         </Button>
       </Show>
-      <For each={history().shown}>
+      <For each={history()}>
         {(entry) => (
           <Show
             when={entry.kind === "character" ? entry : undefined}
             fallback={
-              <p class="max-w-[85%] self-end whitespace-pre-wrap rounded-[6px] bg-v2-background-bg-layer-02 px-3 py-2 text-13-regular">
-                {entry.kind === "user" ? entry.text : ""}
-              </p>
+              <Show
+                when={entry.kind === "notice" ? entry : undefined}
+                fallback={
+                  <p class="max-w-[85%] self-end whitespace-pre-wrap rounded-[6px] bg-v2-background-bg-layer-02 px-3 py-2 text-13-regular">
+                    {entry.kind === "user" ? entry.text : ""}
+                  </p>
+                }
+              >
+                {(notice) => (
+                  <p class="max-w-[85%] self-start text-12-regular text-v2-text-text-muted" role="status">
+                    {ctx.t(`dialogue.outcome.${notice().failure}`)}
+                  </p>
+                )}
+              </Show>
             }
           >
             {(character) => (
               <div class="flex max-w-[85%] flex-col gap-1 self-start">
-                <span class="text-12-medium text-v2-text-text-muted">{props.name}</span>
+                <span class="text-12-medium text-v2-text-text-muted">
+                  {character().current === false
+                    ? ctx.t("dialogue.historical", { name: character().name ?? ctx.t("dialogue.unknownCharacter") })
+                    : (character().name ?? props.name)}
+                </span>
                 <For each={character().segments}>
                   {(segment) => <p class="whitespace-pre-wrap text-13-regular">{segment.text}</p>}
                 </For>
@@ -79,14 +101,16 @@ export function Dialogue(props: DialogueProps) {
         )}
       </For>
       <Show when={live()} keyed>
-        {(entry) => <Revealing entry={entry} {...props} skip={ctx.t("dialogue.skip")} />}
+        {(entry) => <Revealing entry={entry} {...props} name={entry.name ?? props.name} skip={ctx.t("dialogue.skip")} />}
       </Show>
     </>
   )
 }
 
 /** The newest character entry while it reveals; keyed by entry, so each new response starts its own reveal. */
-function Revealing(props: DialogueProps & { entry: CharacterEntry; skip: string }) {
+function Revealing(
+  props: DialogueProps & { entry: CharacterEntry; name: string; skip: string },
+) {
   const segments: readonly DialogueSegment[] = props.entry.segments
   const total = segments.reduce((sum, segment) => sum + segment.text.length, 0)
   const [shown, setShown] = createSignal(0)

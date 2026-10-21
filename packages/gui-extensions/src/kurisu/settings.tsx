@@ -1,14 +1,90 @@
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Switch } from "@opencode/ui/switch"
-import type { JSX } from "solid-js"
-import { useExtension } from "../sdk"
+import { Button } from "@opencode/ui/button"
+import { createSignal, For, Show, type JSX } from "solid-js"
+import { createLatest, useExtension } from "../sdk"
 import type definition from "./index"
 import { volume, type Presentation } from "./presentation"
 
-/** Settings → KURISU: presentation defaults and sound. The character and execution settings join once B and C land. */
+/** Settings → KURISU: presentation, sound and the character transport. */
 export default function SettingsView() {
   const ctx = useExtension<typeof definition>()
   const prefs = ctx.stores.presentation
+  const kurisu = ctx.uses.kurisu
+  const config = createLatest(kurisu, (client, signal) => client.getCharacterConfig({ signal }))
+  const packs = createLatest(kurisu, (client, signal) => client.listCharacterPacks({ signal }))
+  const [provider, setProvider] = createSignal<string>()
+  const [model, setModel] = createSignal<string>()
+  const [notice, setNotice] = createSignal<string>()
+  const [saving, setSaving] = createSignal(false)
+
+  const live = () => {
+    const value = kurisu()
+
+    return value.status === "active" ? value.value : undefined
+  }
+
+  const saveCharacter = async () => {
+    const client = live()
+    const providerID = provider() ?? config.latest?.providerID ?? ""
+    const modelID = model() ?? config.latest?.modelID ?? ""
+
+    if (!client) {
+      setNotice(ctx.t("settings.character.unavailable"))
+
+      return
+    }
+
+    if (providerID.trim() === "" || modelID.trim() === "") {
+      setNotice(ctx.t("settings.character.required"))
+
+      return
+    }
+
+    setSaving(true)
+    setNotice(undefined)
+
+    try {
+      await client.setCharacterConfig({ providerID: providerID.trim(), modelID: modelID.trim() }, { signal: ctx.signal })
+      setProvider(undefined)
+      setModel(undefined)
+      setNotice(ctx.t("settings.character.saved"))
+    } catch {
+      if (!ctx.signal.aborted) setNotice(ctx.t("settings.saveFailed"))
+    } finally {
+      if (!ctx.signal.aborted) setSaving(false)
+    }
+  }
+
+  const choosePack = async (value: string) => {
+    const client = live()
+
+    if (!client) {
+      setNotice(ctx.t("settings.character.unavailable"))
+
+      return
+    }
+
+    const [id, version] = value.split("\u0000")
+
+    if (!id || !version) return
+    setSaving(true)
+    setNotice(undefined)
+
+    try {
+      const reply = await client.selectCharacterPack({ id, version }, { signal: ctx.signal })
+
+      setNotice(
+        reply.result === "selected"
+          ? ctx.t("settings.pack.selected")
+          : ctx.t(`settings.pack.rejected.${reply.reason}`),
+      )
+    } catch {
+      if (!ctx.signal.aborted) setNotice(ctx.t("settings.saveFailed"))
+    } finally {
+      if (!ctx.signal.aborted) setSaving(false)
+    }
+  }
 
   const choose = (mode: "chat" | "agent", value: string | null) => {
     if (value !== "silent" && value !== "vn" && value !== "voice") return
@@ -40,6 +116,68 @@ export default function SettingsView() {
         </div>
       </div>
       <div class="settings-tab-body settings-tab-body--sectioned">
+        <section class="settings-section" aria-label={ctx.t("settings.character")}>
+          <h3 class="settings-section-title">{ctx.t("settings.character")}</h3>
+          <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.character.description")}</p>
+          <div data-component="settings-list">
+            <Row title={ctx.t("settings.character.provider")} description={ctx.t("settings.character.provider.description")}>
+              <input
+                class="w-48 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                aria-label={ctx.t("settings.character.provider")}
+                placeholder="provider id"
+                value={provider() ?? config.latest?.providerID ?? ""}
+                onInput={(event) => setProvider(event.currentTarget.value)}
+              />
+            </Row>
+            <Row title={ctx.t("settings.character.model")} description={ctx.t("settings.character.model.description")}>
+              <div class="flex items-center gap-2">
+                <input
+                  class="w-48 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                  aria-label={ctx.t("settings.character.model")}
+                  placeholder="model id"
+                  value={model() ?? config.latest?.modelID ?? ""}
+                  onInput={(event) => setModel(event.currentTarget.value)}
+                />
+                <Button size="small" variant="neutral" disabled={saving() || live() === undefined} onClick={() => void saveCharacter()}>
+                  {ctx.t("settings.character.save")}
+                </Button>
+              </div>
+            </Row>
+            <Row title={ctx.t("settings.character.pack")} description={ctx.t("settings.character.pack.description")}>
+              <select
+                class="w-48 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                aria-label={ctx.t("settings.character.pack")}
+                disabled={saving() || live() === undefined}
+                value={
+                  config.latest
+                    ? `${config.latest.pack.id}\u0000${config.latest.pack.version}`
+                    : ""
+                }
+                onChange={(event) => void choosePack(event.currentTarget.value)}
+              >
+                <Show when={config.latest === undefined}>
+                  <option value="">{ctx.t("settings.character.loading")}</option>
+                </Show>
+                <For each={packs.latest?.packs ?? []}>
+                  {(pack) => (
+                    <option value={`${pack.id}\u0000${pack.version}`} disabled={!pack.available}>
+                      {pack.name} · {pack.version}
+                      {pack.available ? "" : ` · ${ctx.t("settings.character.pack.unavailable")}`}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </Row>
+          </div>
+          <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.character.local")}</p>
+          <Show when={notice()}>
+            {(message) => (
+              <p class="text-11-regular text-v2-text-text-muted" role="status">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </section>
         <section class="settings-section" aria-label={ctx.t("settings.presentation")}>
           <h3 class="settings-section-title">{ctx.t("settings.presentation")}</h3>
           <div data-component="settings-list">

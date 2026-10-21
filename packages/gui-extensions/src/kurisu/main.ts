@@ -14,6 +14,8 @@ import type {
   CharacterProviderConfig,
 } from "./contract"
 import { createExecution } from "./execution/execution"
+import { createNarration } from "./character/narration"
+import { createPresentation } from "./character/presentation"
 import { capabilitiesFor } from "./character/capabilities"
 import { CharacterPackError, discoverCharacterPacks, hasPackAsset, loadPack, promptAvailable, readPackAsset } from "./character/pack"
 import type { LoadedPack } from "./character/pack"
@@ -105,6 +107,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const packRoot = packRoots(ctx.build.packaged)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
   let companionProvider: IpcProvider<typeof KurisuCompanion.spec> | undefined
+  let narration: ReturnType<typeof createNarration> | undefined
+
+  // One foreground presentation target for every window: readable dialogue is never limited, fresh cues and sound are.
+  const presentation = createPresentation({
+    windows: ctx.windows,
+    changed: (value) => provider?.emit("characterPresentationChanged", value),
+    visible: (visible) => narration?.target(visible),
+  })
 
   // The companion's single state machine and taskbar window (docs/companion). It reads C's live observations below.
   const companion = createCompanion({
@@ -119,6 +129,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     open: (request, window) => companionProvider?.emit("open", request, window),
     forward: (request, window) => companionProvider?.emit("forward", request, window),
     session: (target, window) => companionProvider?.emit("session", target, window),
+    narration: () => narration?.get() ?? { revision: 0, at: Date.now(), state: "idle", reason: "no-commentary" },
   })
 
   const execution = createExecution({
@@ -129,6 +140,13 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     log: ctx.log,
     emit: {
       snapshot: (snapshot) => {
+        // Invalidate obsolete narration before the factual state reaches any window. A narrator fault stays here.
+        try {
+          narration?.track(snapshot)
+        } catch {
+          ctx.log.write("warn", "kurisu live narration tracking failed", {})
+        }
+
         companion.track(snapshot)
         provider?.emit("executionChanged", snapshot)
       },
@@ -145,6 +163,35 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   >()
 
   const conversationInFlight = new Set<string>()
+
+  narration = createNarration({
+    endpoints: ctx.serverEndpoints,
+    server: LocalServer,
+    signal: ctx.scope.signal,
+    log: ctx.log,
+    config: () => characterConfig.value,
+    pack: (reference) => resolvePack(packRoot, reference),
+    targetVisible: () => presentation.visible(),
+    // Chat has priority for the shared desktop generation cap; narration only uses a genuinely free slot.
+    sharedSlot: () => activeGenerations.size < CHAT_CONCURRENCY,
+    publish: (value) => {
+      provider?.emit("characterNarrationChanged", value)
+      companionProvider?.changed()
+    },
+  })
+
+  const stopNarration = execution.observe((observation) => {
+    try {
+      narration?.observe(observation)
+    } catch {
+      ctx.log.write("warn", "kurisu live narration observation failed", {})
+    }
+  })
+
+  ctx.scope.addFinalizer(() => {
+    stopNarration()
+    narration?.dispose()
+  })
 
   conversations.migrate()
   conversations.recover()
@@ -471,6 +518,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       // A configuration change invalidates every in-flight generation: a late reply must never be published under
       // the new model or pack.
       abortAll()
+      narration?.configurationChanged()
 
       const next = {
         providerID: request.providerID,
@@ -526,11 +574,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         // invented expression that the pack might not define.
         const known = matchingPacks(packRoot, request.pack.id, request.pack.version)
 
-        return {
-          result: "unavailable" as const,
-          reason: "pack-unavailable" as const,
-          ...(known.length === 1 ? { fallbackExpression: known[0].manifest.fallbackExpression } : {}),
-        }
+        if (known.length === 1)
+          return {
+            result: "unavailable" as const,
+            reason: "pack-unavailable" as const,
+            fallbackExpression: known[0].manifest.fallbackExpression,
+          }
+
+        return { result: "unavailable" as const, reason: "pack-unavailable" as const }
       }
 
       return readPackAsset(pack, request.expression)
@@ -565,6 +616,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       // A pack change invalidates every in-flight generation: a reply written for the old persona must not be published.
       abortAll()
+      narration?.configurationChanged()
 
       const next = {
         providerID: current.providerID,
@@ -612,6 +664,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         messages: page.messages,
         complete: page.complete,
       }
+
       const degraded = recovered.changed && !recovered.written ? { degraded: "recovery-unwritten" as const } : {}
 
       return {
@@ -779,6 +832,9 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
       if (conversationInFlight.has(conversation?.id ?? "")) return reject("busy")
 
+      // Chat has priority for the next free shared slot; live narration yields instead of blocking a conversation turn.
+      if (activeGenerations.size + (narration?.running() ? 1 : 0) >= CHAT_CONCURRENCY) narration?.yieldToChat()
+
       if (activeGenerations.size >= CHAT_CONCURRENCY) return reject("busy")
 
       if (!conversation && state.conversations.length >= 64) return reject("history-full")
@@ -865,6 +921,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       // The awaiting handler observes the abort and emits one `cancelled`; deleting the entry here would race it.
       activeGenerations.get(request.requestId)?.controller.abort()
     },
+
+    claimCharacterPresentation: (target, caller) => presentation.claim(target, caller.window),
+    releaseCharacterPresentation: (request, caller) => presentation.release(request.view, caller.window),
+    getCharacterNarration: () => narration?.get() ?? { revision: 0, at: Date.now(), state: "idle", reason: "no-commentary" },
   })
 
   companionProvider = ctx.provide(KurisuCompanion, {

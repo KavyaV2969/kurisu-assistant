@@ -1742,7 +1742,7 @@ describe("submission", () => {
         get: (id) =>
           id === "sidecar" ? { id, url: stand.url, headers: { authorization: credential }, local: true } : undefined,
       },
-      windows: { get: unused, list: unused, focused: unused, on: unused },
+      windows: { get: unused, list: unused, focused: unused, on: () => () => undefined },
       embeds: { create: unused },
       surfaces: { open: unused },
       cli: { version: "test", command: [], development: true },

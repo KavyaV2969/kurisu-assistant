@@ -1539,6 +1539,91 @@ export const CancelCharacterGenerationRequest = Schema.Struct({
 
 export type CancelCharacterGenerationRequest = typeof CancelCharacterGenerationRequest.Type
 
+/** A chat send kept across views and reloads until its admission reply is known. */
+export const PendingCharacterSend = Schema.Struct({
+  requestKey: SubmissionKey,
+  text: Text(ExecutionLimits.contextText),
+  /** The explicit conversation target resolved before dispatch; absent only when none existed. */
+  conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  /** The configuration revision the send was admitted under. */
+  revision: NonNegativeInt,
+})
+
+export type PendingCharacterSend = typeof PendingCharacterSend.Type
+
+/**
+ * Which KURISU view may start fresh reveal cues and sound. Main records the calling window itself, so a view id is an
+ * identity for display decisions, never window authority.
+ */
+export const CharacterPresentationTarget = Schema.Struct({
+  view: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  visible: Schema.Boolean,
+}).check(WithinPayload)
+
+export type CharacterPresentationTarget = typeof CharacterPresentationTarget.Type
+
+/** The current foreground owner's view id, if any. Every window compares it with its own view id. */
+export const CharacterPresentation = Schema.Struct({
+  generation: NonNegativeInt,
+  owner: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+})
+
+export type CharacterPresentation = typeof CharacterPresentation.Type
+
+/**
+ * Why live narration has no current text. These are fixed, bounded classifications; they never contain prompt, source
+ * or model text.
+ */
+export const NarrationReason = Schema.Literals([
+  "no-commentary",
+  "not-ready",
+  "no-target",
+  "superseded",
+  "invalid-output",
+  "provider-unavailable",
+  "timeout",
+  "cancelled",
+  "budget",
+  "contended",
+  "disconnected",
+  "interaction-pending",
+  "terminal",
+  "configuration-changed",
+  "unloaded",
+])
+
+export type NarrationReason = typeof NarrationReason.Type
+
+/**
+ * Live narration for the current managed submission. `ready` is available text, not speech: speaking is actual audio
+ * playback in a later voice milestone. A snapshot read after a renderer reload is historical and must not be replayed
+ * as fresh sound.
+ */
+export const CharacterNarration = Schema.Struct({
+  revision: NonNegativeInt,
+  at: Timestamp,
+  state: Schema.Literals(["idle", "pending", "ready", "skipped", "failed", "invalidated"]),
+  reason: Schema.optional(NarrationReason),
+  run: Schema.optional(RunId),
+  submission: Schema.optional(SubmissionId),
+  pack: Schema.optional(CharacterPackRef),
+  /** The exact native source of the text in `dialogue`, for provenance and deduplication. */
+  source: Schema.optional(
+    Schema.Struct({
+      server: ServerId,
+      session: SessionID,
+      message: SessionMessage.ID,
+      ordinal: NonNegativeInt,
+      range: Schema.Struct({ start: NonNegativeInt, end: NonNegativeInt }),
+    }),
+  ),
+  dialogue: Schema.optional(Dialogue),
+}).check(WithinPayload)
+
+export type CharacterNarration = typeof CharacterNarration.Type
+
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
 /**
@@ -1605,6 +1690,18 @@ export const Kurisu = Ipc.define({
     submitCharacterChat: { input: SubmitCharacterChatRequest, output: SubmitCharacterChatReply },
     /** Cancels an in-flight character generation by request id. */
     cancelCharacterGeneration: { input: CancelCharacterGenerationRequest },
+    /** Claims or withdraws this view's foreground presentation target. Main records the calling window itself. */
+    claimCharacterPresentation: {
+      input: CharacterPresentationTarget,
+      output: CharacterPresentation,
+    },
+    /** Withdraws the calling view's claim if it still owns presentation. */
+    releaseCharacterPresentation: {
+      input: Schema.Struct({ view: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)) }),
+      output: CharacterPresentation,
+    },
+    /** The current live narration snapshot for the active managed submission, or an explicit idle state. */
+    getCharacterNarration: { output: CharacterNarration },
     /** Reads the selected service's identity through its current endpoint. Read-only: creates and sends nothing. */
     inspectServer: { input: InspectServerRequest, output: InspectServerReply },
     /** A page of saved task/run/session associations, for restoring the interface. */
@@ -1648,5 +1745,9 @@ export const Kurisu = Ipc.define({
       reason: Schema.Literals(["admitted", "settled", "created", "selected", "deleted"]),
       conversation: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
     }),
+    /** The foreground presentation owner changed; every window compares `owner` with its own view id. */
+    characterPresentationChanged: CharacterPresentation,
+    /** Live narration state changed for the active managed submission. */
+    characterNarrationChanged: CharacterNarration,
   },
 })

@@ -1,4 +1,4 @@
-import { GlobalRegistrator } from "@happy-dom/global-registrator"
+﻿import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { Option, Schema } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
-import type { IpcImpl, Persisted } from "../../sdk/core"
+import type { Ipc, IpcImpl, IpcSpec, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
 import type { Scope as ScopeType } from "../../sdk/main"
 import {
@@ -212,6 +212,16 @@ const headerOnlyPng = (width = 1, height = 1) => {
 /** A store as it may arrive from disk: a current envelope or JSON the loader must leave untouched. */
 type ConversationSeed = CharacterStore | { readonly version: number; readonly conversations: string }
 
+// The checked token fixes the implementation's contract; TypeScript cannot narrow the host's generic spec by itself.
+function isKurisu<S extends IpcSpec>(
+  token: Ipc<S>,
+  _impl: IpcImpl<S>,
+): _impl is IpcImpl<S> & IpcImpl<typeof Kurisu.spec> {
+  const expected: IpcSpec = Kurisu.spec
+
+  return token.spec === expected
+}
+
 /** Starts the real main entry against `standUrl` and returns the registered Ipc plus what it logged, emitted and stored. */
 const start = async (
   standUrl: string,
@@ -304,16 +314,16 @@ const start = async (
     serverEndpoints: {
       get: (id) => (id === "sidecar" ? { id, url: standUrl, headers: { authorization: "Bearer test" }, local: true } : undefined),
     },
-    windows: { get: unused, list: unused, focused: unused, on: unused },
+    windows: { get: unused, list: unused, focused: unused, on: () => () => undefined },
     embeds: { create: unused },
     surfaces: { open: unused },
     cli: { version: "test", command: [], development: true },
     provide(token, impl) {
       // The companion Ipc gets an inert provider; character tests exercise only the Kurisu contract.
-      if (token.id === KurisuCompanion.id) return { changed: unused, emit: () => undefined, dispose: unused }
-      if (token.id !== Kurisu.id || token.spec !== Kurisu.spec) throw new Error("unexpected IPC contract")
-      // SAFETY: the checked token fixes the implementation's contract; the host's generic S cannot narrow it.
-      const methods = impl as unknown as IpcImpl<typeof Kurisu.spec>
+      if (token.id === KurisuCompanion.id) return { changed: () => undefined, emit: () => undefined, dispose: unused }
+
+      if (!isKurisu(token, impl)) throw new Error("unexpected IPC contract")
+      const methods = impl
       registered.resolve(methods)
 
       return {
@@ -958,6 +968,7 @@ describe("character chat boundary", () => {
     process.env.KURISU_CHARACTERS_DIR = packs
 
     const original = configuration({ id: "alpha", version: "1.0.0" })
+
     const seed: CharacterStore = {
       version: 2,
       activeConversationId: "ccv_1",
@@ -1303,6 +1314,7 @@ describe("character chat boundary", () => {
     process.env.KURISU_CHARACTERS_DIR = packs
 
     const host = await start(standFor(() => dialogue()).url)
+
     const asset = await host.methods.getCharacterAsset(
       { pack: { id: "alpha", version: "1.0.0" }, expression: "neutral" },
       caller(),
@@ -1314,6 +1326,37 @@ describe("character chat boundary", () => {
       reason: "pack-unavailable",
       fallbackExpression: "happy",
     })
+  })
+
+  test("the foreground presentation target is main-owned and one view at a time", async () => {
+    const host = await start(standFor(() => dialogue()).url)
+    const second = { window: 2, signal: new AbortController().signal }
+
+    expect(await host.methods.getCharacterNarration(undefined, caller())).toMatchObject({
+      state: "idle",
+      reason: "no-commentary",
+    })
+
+    expect(
+      await host.methods.claimCharacterPresentation(
+        { view: "panel", conversation: "ccv_1", visible: true },
+        caller(),
+      ),
+    ).toMatchObject({ owner: "panel", conversation: "ccv_1" })
+
+    expect(
+      await host.methods.claimCharacterPresentation({ view: "dialog", visible: true }, second),
+    ).toMatchObject({ owner: "dialog" })
+
+    // A view that no longer owns presentation cannot withdraw the current owner's claim.
+    expect(await host.methods.releaseCharacterPresentation({ view: "panel" }, caller())).toMatchObject({
+      owner: "dialog",
+    })
+
+    const cleared = await host.methods.releaseCharacterPresentation({ view: "dialog" }, second)
+
+    expect(cleared.owner).toBeUndefined()
+    expect(host.events.filter((event) => event.name === "characterPresentationChanged")).toHaveLength(3)
   })
 
   test("pack chat uses the selected pack's prompts and rejects a pack that fails validation", async () => {

@@ -40,6 +40,17 @@ export const CompanionView = Schema.Struct({
   launcher: Schema.Literals(["hidden", "collapsed", "expanded"]),
   /** The new-task configuration of the app window launcher submissions go to. */
   configuration: SharedConfiguration,
+  /**
+   * B's live narration for the active managed submission, when one exists. `ready` is available text, never speech:
+   * speaking is actual audio playback in a later voice milestone.
+   */
+  narration: Schema.optional(
+    Schema.Struct({
+      state: Schema.Literals(["idle", "pending", "ready", "skipped", "failed", "invalidated"]),
+      text: Schema.optional(Schema.String.check(Schema.isMaxLength(12_000))),
+      run: Schema.optional(RunId),
+    }),
+  ),
 })
 
 export type CompanionView = typeof CompanionView.Type
