@@ -5,7 +5,7 @@ import { createSignal, For, Show } from "solid-js"
 import { useExtension } from "../sdk"
 import type { SessionRef } from "../sdk"
 import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfiguration, type RunCard } from "./agent"
-import type { NarrationReason, Report, RunConfiguration } from "./contract"
+import type { AnswerInteractionRequest, NarrationReason, Report, RunConfiguration } from "./contract"
 import type definition from "./index"
 import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
@@ -419,8 +419,9 @@ export function TaskCard(props: {
 }
 
 /**
- * One pending request, with its exact details. The answer is given in OpenCode's own prompt, so this row never offers
- * an approval of its own and never rewrites what is being authorised.
+ * One pending request, with its exact details. A permission or question KURISU shows in full is answered right here
+ * with OpenCode's own decisions; a shortened one, or a generic form, is answered in OpenCode. The details shown are
+ * exactly what is being authorised.
  */
 function InteractionRow(props: {
   item: PendingInteraction
@@ -429,36 +430,191 @@ function InteractionRow(props: {
 }) {
   const ctx = useExtension<typeof definition>()
   const [failure, setFailure] = createSignal<string>()
+  const [busy, setBusy] = createSignal(false)
+  // A question form's choices by question key: one value, or several for a multiple-choice question.
+  const [answer, setAnswer] = createSignal<Record<string, string | string[]>>({})
+  const reply = () => (props.item.complete ? props.item.reply : undefined)
+
+  const question = () => {
+    const value = reply()
+
+    return value?.kind === "question" ? value : undefined
+  }
+
+  const send = async (request: AnswerInteractionRequest) => {
+    const live = ctx.uses.kurisu()
+
+    if (live.status !== "active") return void setFailure(ctx.t("connection.unavailable"))
+
+    setBusy(true)
+    setFailure(undefined)
+
+    const answered = await live.value.answerInteraction(request, { signal: ctx.signal }).catch(() => undefined)
+
+    if (ctx.signal.aborted) return
+
+    setBusy(false)
+
+    if (!answered) return void setFailure(ctx.t("run.interaction.rejected.unavailable"))
+
+    if (answered.result === "rejected") setFailure(ctx.t(`run.interaction.rejected.${answered.reason}`))
+  }
+
+  const decide = (decision: "once" | "always" | "reject") => {
+    const target = reply()
+
+    if (target?.kind === "permission")
+      void send({ kind: "permission", server: target.server, session: target.session, request: target.request, decision })
+  }
+
+  const chosen = (key: string, value: string) => {
+    const current = answer()[key]
+
+    return Array.isArray(current) ? current.includes(value) : current === value
+  }
+
+  const pick = (key: string, value: string, multiple: boolean) =>
+    setAnswer((current) => {
+      const previous = current[key]
+      const list = Array.isArray(previous) ? previous : []
+
+      if (!multiple) return { ...current, [key]: value }
+
+      return { ...current, [key]: list.includes(value) ? list.filter((item) => item !== value) : [...list, value] }
+    })
+
+  const ready = () =>
+    question()?.questions.every((item) => {
+      const value = answer()[item.key]
+
+      return Array.isArray(value) ? value.length > 0 : (value ?? "").trim() !== ""
+    }) ?? false
 
   return (
     <li class="flex flex-col gap-0.5 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="alert">
       <span class="text-12-medium">
         {ctx.t(`run.interaction.${props.item.kind}`)}: {props.item.title}
       </span>
-      <For each={props.item.details}>
-        {(detail) => (
-          <span class="break-all font-mono text-12-regular text-v2-text-text-muted" dir="ltr">
-            {detail}
-          </span>
-        )}
-      </For>
+      <Show when={!question()}>
+        <For each={props.item.details}>
+          {(detail) => (
+            <span class="break-all font-mono text-12-regular text-v2-text-text-muted" dir="ltr">
+              {detail}
+            </span>
+          )}
+        </For>
+      </Show>
       <Show when={!props.item.complete}>
         <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.interaction.truncated")}</span>
       </Show>
-      <span class="text-12-regular text-v2-text-text-muted">
-        {props.here ? ctx.t("run.interaction.here") : ctx.t("run.interaction.elsewhere", { session: props.item.session })}
-      </span>
-      <Show when={props.here ? undefined : props.onOpen}>
-        {(open) => (
-          <Button
-            class="self-start"
-            size="small"
-            variant="neutral"
-            onClick={async () => setFailure(await open()(props.item.server, props.item.session))}
-          >
-            {ctx.t("run.interaction.open")}
+      <Show when={reply()?.kind === "permission"}>
+        <div class="mt-1 flex flex-wrap gap-2">
+          <Button size="small" variant="neutral" disabled={busy()} onClick={() => decide("once")}>
+            {ctx.t("run.interaction.allow")}
           </Button>
+          <Button
+            size="small"
+            variant="ghost"
+            disabled={busy()}
+            title={ctx.t("run.interaction.always.title")}
+            onClick={() => decide("always")}
+          >
+            {ctx.t("run.interaction.always")}
+          </Button>
+          <Button size="small" variant="danger" disabled={busy()} onClick={() => decide("reject")}>
+            {ctx.t("run.interaction.deny")}
+          </Button>
+        </div>
+      </Show>
+      <Show when={question()}>
+        {(target) => (
+          <form
+            class="mt-1 flex flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void send({
+                kind: "question",
+                server: target().server,
+                session: target().session,
+                form: target().form,
+                answer: answer(),
+              })
+            }}
+          >
+            <For each={target().questions}>
+              {(item) => (
+                <fieldset class="flex flex-col gap-1">
+                  <legend class="text-12-regular">{item.question}</legend>
+                  <Show
+                    when={item.options.length > 0}
+                    fallback={
+                      <input
+                        class="rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                        aria-label={item.question}
+                        placeholder={ctx.t("run.interaction.answer.placeholder")}
+                        onInput={(event) => {
+                          const value = event.currentTarget.value
+
+                          setAnswer((current) => ({ ...current, [item.key]: value }))
+                        }}
+                      />
+                    }
+                  >
+                    <div class="flex flex-wrap gap-1.5">
+                      <For each={item.options}>
+                        {(option) => (
+                          <Button
+                            type="button"
+                            size="small"
+                            variant={chosen(item.key, option.value) ? "neutral" : "ghost"}
+                            aria-pressed={chosen(item.key, option.value)}
+                            title={option.description}
+                            onClick={() => pick(item.key, option.value, item.multiple)}
+                          >
+                            {option.label}
+                          </Button>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </fieldset>
+              )}
+            </For>
+            <div class="flex gap-2">
+              <Button type="submit" size="small" variant="neutral" disabled={busy() || !ready()}>
+                {ctx.t("run.interaction.answer")}
+              </Button>
+              <Button
+                type="button"
+                size="small"
+                variant="ghost"
+                disabled={busy()}
+                onClick={() =>
+                  void send({ kind: "dismiss", server: target().server, session: target().session, form: target().form })
+                }
+              >
+                {ctx.t("run.interaction.dismiss")}
+              </Button>
+            </div>
+          </form>
         )}
+      </Show>
+      <Show when={!reply()}>
+        <span class="text-12-regular text-v2-text-text-muted">
+          {props.here ? ctx.t("run.interaction.here") : ctx.t("run.interaction.elsewhere", { session: props.item.session })}
+        </span>
+        <Show when={props.here ? undefined : props.onOpen}>
+          {(open) => (
+            <Button
+              class="self-start"
+              size="small"
+              variant="neutral"
+              onClick={async () => setFailure(await open()(props.item.server, props.item.session))}
+            >
+              {ctx.t("run.interaction.open")}
+            </Button>
+          )}
+        </Show>
       </Show>
       <Show when={failure()}>
         {(message) => (

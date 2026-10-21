@@ -1249,6 +1249,42 @@ export const InterruptReply = Schema.Union([
 
 export type InterruptReply = typeof InterruptReply.Type
 
+/**
+ * The user's answer to one pending request, given in KURISU instead of OpenCode's own prompt. A permission takes one of
+ * OpenCode's decisions; a question takes the chosen option values by question key, or is dismissed unanswered.
+ */
+export const AnswerInteractionRequest = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("permission"),
+    server: ServerId,
+    session: SessionID,
+    request: Permission.ID,
+    decision: Schema.Literals(["once", "always", "reject"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    server: ServerId,
+    session: SessionID,
+    form: Form.ID,
+    answer: Form.Answer,
+  }),
+  Schema.Struct({ kind: Schema.Literal("dismiss"), server: ServerId, session: SessionID, form: Form.ID }),
+]).pipe(Schema.toTaggedUnion("kind"))
+
+export type AnswerInteractionRequest = typeof AnswerInteractionRequest.Type
+
+/**
+ * - `answered`: the server took the answer; the request leaves the task card with the next snapshot.
+ * - `gone`: the server no longer has that request, usually because it was already answered elsewhere.
+ * - `unavailable`: the server did not answer; nothing is known to have changed.
+ */
+export const AnswerInteractionReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("answered") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: Schema.Literals(["gone", "unavailable"]) }),
+]).pipe(Schema.toTaggedUnion("result"))
+
+export type AnswerInteractionReply = typeof AnswerInteractionReply.Type
+
 /** Refresh one run's facts from native snapshots. Never sends a prompt or asks the service to resume. */
 export const ReconcileRequest = Schema.Struct({ run: RunId }).check(WithinPayload)
 
@@ -2159,6 +2195,8 @@ export const Kurisu = Ipc.define({
     submit: { input: SubmitRequest, output: SubmitReply },
     /** Records a stop action for the expected submission; never cancels inbox input or replays after reload. */
     interrupt: { input: InterruptRequest, output: InterruptReply },
+    /** Answers or dismisses one pending permission or question on the server that owns it. */
+    answerInteraction: { input: AnswerInteractionRequest, output: AnswerInteractionReply },
     /** Returns a bounded factual report or construction status; never waits for execution to finish. */
     getReport: { input: GetReportRequest, output: GetReportReply },
     /** The coordinator's current operating mode. */

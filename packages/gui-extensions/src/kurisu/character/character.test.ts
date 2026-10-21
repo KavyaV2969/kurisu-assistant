@@ -5,11 +5,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
-import { ProviderNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { PermissionNotFoundError, ProviderNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import type { Ipc, IpcImpl, IpcSpec, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
 import type { Scope as ScopeType } from "../../sdk/main"
 import {
+  AnswerInteractionRequest,
   CharacterFailure,
   AgentPreferences,
   CharacterGenerationStatus,
@@ -56,6 +57,8 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
   const requests: GeneratedBody[] = []
   // Keys the service's credential route received, by integration id.
   const keys: Array<{ readonly integration: string; readonly body: string }> = []
+  // Permission and question answers the service received, as method, path and body.
+  const answers: Array<{ readonly method: string; readonly path: string; readonly body: string }> = []
 
   const server = Bun.serve({
     port: 0,
@@ -98,6 +101,18 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
       if (provider)
         return Response.json(ProviderNotFoundError.make({ providerID: provider, message: "no such provider" }), { status: 404 })
 
+      // `per_gone` was already answered elsewhere.
+      if (pathname.includes("/permission/per_gone/"))
+        return Response.json(PermissionNotFoundError.make({ requestID: "per_gone", message: "no such request" }), {
+          status: 404,
+        })
+
+      if (/^\/api\/session\/[^/]+\/(permission\/[^/]+\/reply|form\/[^/]+(\/reply)?)$/.test(pathname)) {
+        answers.push({ method: incoming.method, path: pathname, body: await incoming.text() })
+
+        return new Response(null, { status: 204 })
+      }
+
       // Integrations a key can be entered for; `anthropic` takes keys but has no provider until it is connected.
       if (pathname === "/api/integration")
         return Response.json({
@@ -135,7 +150,7 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
 
   servers.push(server)
 
-  return { url: server.url.origin, requests, keys }
+  return { url: server.url.origin, requests, keys, answers }
 }
 
 /** The service's model listing, carrying provider settings the character settings must never receive. */
@@ -1901,6 +1916,44 @@ describe("character memory boundary", () => {
     expect(usage.lanes.find((lane) => lane.lane === "chat")).toMatchObject({ requests: 1, ready: 1 })
     expect(await host.methods.getCharacterSettings(undefined, caller())).toMatchObject({ finalNarration: false })
   })
+  test("permissions and questions are answered on the server that owns them, with OpenCode's own calls", async () => {
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    const at = { server: "sidecar", session: "ses_answers" }
+
+    const answer = (input: {
+      readonly kind: string
+      readonly server?: string
+      readonly request?: string
+      readonly decision?: string
+      readonly form?: string
+      readonly answer?: Readonly<Record<string, string | readonly string[]>>
+    }) =>
+      host.methods.answerInteraction(Schema.decodeUnknownSync(AnswerInteractionRequest)({ ...at, ...input }), caller())
+
+    expect(await answer({ kind: "permission", request: "per_once", decision: "once" })).toEqual({ result: "answered" })
+    expect(await answer({ kind: "question", form: "frm_pick", answer: { color: "beta", tags: ["a", "b"] } })).toEqual({
+      result: "answered",
+    })
+    expect(await answer({ kind: "dismiss", form: "frm_skip" })).toEqual({ result: "answered" })
+    expect(await answer({ kind: "permission", request: "per_gone", decision: "reject" })).toEqual({
+      result: "rejected",
+      reason: "gone",
+    })
+    expect(
+      await answer({ kind: "permission", server: "elsewhere", request: "per_x", decision: "once" }),
+    ).toEqual({ result: "rejected", reason: "unavailable" })
+
+    expect(stand.answers.map((item) => [item.method, item.path])).toEqual([
+      ["POST", "/api/session/ses_answers/permission/per_once/reply"],
+      ["POST", "/api/session/ses_answers/form/frm_pick/reply"],
+      ["DELETE", "/api/session/ses_answers/form/frm_skip"],
+    ])
+    expect(JSON.parse(stand.answers[0]?.body ?? "{}")).toMatchObject({ decision: "once" })
+    expect(JSON.parse(stand.answers[1]?.body ?? "{}")).toEqual({ answer: { color: "beta", tags: ["a", "b"] } })
+    expect(JSON.stringify(host.logs)).not.toContain("beta")
+  })
+
   test("a provider key goes to OpenCode's credential store for that provider and nowhere else", async () => {
     const stand = standFor(() => dialogue())
     const host = await start(stand.url)

@@ -27,6 +27,7 @@ test("minibar selection preserves priority, exact narration identity and full re
         details: [],
         complete: true,
         role: "child" as const,
+        reply: undefined,
       },
     ],
   }

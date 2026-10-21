@@ -737,6 +737,50 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     ...agentSettings,
     submit: (request) => execution.submit(request),
     interrupt: (request) => execution.interrupt(request),
+    // The same calls OpenCode's own prompts make. The observer drops the answered request from the next snapshot.
+    answerInteraction: async (request, caller) => {
+      const connection = connect(ctx.serverEndpoints, request.server)
+
+      if (!connection) return { result: "rejected" as const, reason: "unavailable" as const }
+
+      const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
+
+      const answered = await call((inner) => {
+        if (request.kind === "permission")
+          return connection.client.permission.reply(
+            { sessionID: request.session, requestID: request.request, decision: request.decision },
+            { signal: inner },
+          )
+
+        if (request.kind === "question")
+          return connection.client.session.form.reply(
+            { sessionID: request.session, formID: request.form, answer: request.answer },
+            { signal: inner },
+          )
+
+        return connection.client.session.form.cancel({ sessionID: request.session, formID: request.form }, { signal: inner })
+      }, signal)
+
+      if (!answered.ok)
+        return {
+          result: "rejected" as const,
+          // Already answered or withdrawn: OpenCode declares the request missing or the form settled.
+          reason:
+            answered.missing ||
+            answered.rejected ||
+            (answered.cause.kind === "declared" && /NotFound|AlreadySettled/.test(answered.cause.tag))
+              ? ("gone" as const)
+              : ("unavailable" as const),
+        }
+
+      // The decision, never the request's details or answer text.
+      ctx.log.write("info", "kurisu interaction answered", {
+        kind: request.kind,
+        decision: request.kind === "permission" ? request.decision : undefined,
+      })
+
+      return { result: "answered" as const }
+    },
     getReport: (request) => execution.getReport(request),
     mode: () => mode.value,
     setMode: (next) => mode.set(next),

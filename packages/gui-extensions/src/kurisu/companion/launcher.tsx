@@ -38,6 +38,10 @@ const folder = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? p
 
 const active = <T,>(live: Live<T>) => (live.status === "active" ? live.value : undefined)
 
+// A waiting request KURISU shows in full, so the expanded companion can answer it.
+const answerable = (line: ReturnType<typeof minibarLine>) =>
+  line.kind === "waiting" && line.request.complete && line.request.reply !== undefined
+
 /**
  * The summonable companion's window (SPEC.md §3.5). Collapsed, a command bar: portrait, mode and one input line; Enter
  * sends and expands. Expanded, KURISU's view in the companion layout: large portrait, conversation, the task with its
@@ -302,15 +306,19 @@ export default function Launcher(props: {
                         onClick={() => {
                           const current = output()
 
-                          if (current.kind === "waiting")
-                            call(async (client) => {
-                              const opened = await client.openSession(current.request)
+                          if (current.kind !== "waiting") return
 
-                              if (!opened && !ctx.signal.aborted) setNotice(ctx.t("companion.launcher.noWindow"))
-                            })
+                          // A request shown in full is answered in the expanded companion; only the rest need OpenCode.
+                          if (answerable(current)) return call((client) => client.expand())
+
+                          call(async (client) => {
+                            const opened = await client.openSession(current.request)
+
+                            if (!opened && !ctx.signal.aborted) setNotice(ctx.t("companion.launcher.noWindow"))
+                          })
                         }}
                       >
-                        {ctx.t("companion.launcher.open")}
+                        {answerable(output()) ? ctx.t("run.interaction.answer") : ctx.t("companion.launcher.open")}
                       </Button>
                     </Show>
                     <Show when={mode() === "chat" ? props.chat.pending() : submitter.pending()}>

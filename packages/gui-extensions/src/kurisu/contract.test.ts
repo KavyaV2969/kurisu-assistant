@@ -611,6 +611,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "closeAgentSettings",
     "submit",
     "interrupt",
+    "answerInteraction",
     "getReport",
     "mode",
     "setMode",

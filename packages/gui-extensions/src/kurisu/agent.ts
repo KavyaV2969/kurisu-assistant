@@ -279,6 +279,11 @@ export interface PendingInteraction {
   readonly complete: boolean
   /** The run's own session, a tracked child session, or unattributed. */
   readonly role: Interaction["attribution"]["role"]
+  /** What answering it in KURISU needs, in the server's own ids; undefined for a generic form, answered in OpenCode. */
+  readonly reply:
+    | Pick<Extract<Interaction, { kind: "permission" }>, "kind" | "server" | "session" | "request">
+    | Pick<Extract<Interaction, { kind: "question" }>, "kind" | "server" | "session" | "form" | "questions">
+    | undefined
 }
 
 /** Everything the task card shows for one run. */
@@ -370,7 +375,13 @@ const pending = (interaction: Interaction): PendingInteraction => {
   }
 
   if (interaction.kind === "permission")
-    return { ...base, id: interaction.request, title: interaction.action, details: interaction.resources }
+    return {
+      ...base,
+      id: interaction.request,
+      title: interaction.action,
+      details: interaction.resources,
+      reply: { kind: "permission", server: interaction.server, session: interaction.session, request: interaction.request },
+    }
 
   if (interaction.kind === "question")
     return {
@@ -378,9 +389,16 @@ const pending = (interaction: Interaction): PendingInteraction => {
       id: interaction.form,
       title: interaction.title,
       details: interaction.questions.map((item) => item.question),
+      reply: {
+        kind: "question",
+        server: interaction.server,
+        session: interaction.session,
+        form: interaction.form,
+        questions: interaction.questions,
+      },
     }
 
-  return { ...base, id: interaction.form, title: interaction.title, details: [] }
+  return { ...base, id: interaction.form, title: interaction.title, details: [], reply: undefined }
 }
 
 // Two listings of one request with identical content.
