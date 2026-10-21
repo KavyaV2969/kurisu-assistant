@@ -7,7 +7,7 @@ import { trayIcon, trayIconWaiting } from "./tray-icon"
 /** The summonable companion's sizes, DIPs (SPEC.md §3.5). */
 export const launcherSizes = {
   collapsed: { width: 780, height: 112 },
-  expanded: { width: 960, height: 600 },
+  expanded: { width: 960, height: 720 },
 } as const
 
 /** The smallest the user can resize the expanded companion to, DIPs. */

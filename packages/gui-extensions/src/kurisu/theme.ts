@@ -99,6 +99,11 @@ export function kurisuStyle(): string {
 :root [data-slot="segmented-control-v2-item"] {
   flex: 1 0 auto;
 }
+/* Plain controls otherwise get Chromium's faint default ring, invisible on near-black; components' own rings win. */
+:where(button, select, a, [tabindex]):focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: 1px;
+}
 html, body {
   background-color: #030703 !important;
 }

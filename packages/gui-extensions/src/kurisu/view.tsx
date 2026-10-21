@@ -216,6 +216,8 @@ export function Stage(props: StageProps) {
   const [narrationRevealing, setNarrationRevealing] = createSignal<Expression>()
   // A send is in flight: one click submits once, and the button stays off until the coordinator answers.
   const [sending, setSending] = createSignal(false)
+  // The conversation whose Delete was clicked once and now waits for a second click.
+  const [confirming, setConfirming] = createSignal<string>()
 
   const shown = createMemo(() => effective(props.presentation, props.voice))
 
@@ -313,6 +315,21 @@ export function Stage(props: StageProps) {
         />
       )}
     </Show>
+  )
+
+  const mute = () => (
+    <Button
+      size="small"
+      variant="ghost"
+      aria-pressed={props.muted}
+      disabled={shown().presentation === "silent"}
+      onClick={() => {
+        if (!props.muted) props.blips.stop()
+        props.onMuted(!props.muted)
+      }}
+    >
+      {props.muted ? ctx.t("audio.unmute") : ctx.t("audio.mute")}
+    </Button>
   )
 
   // Status, task, conversation and input: the same in both layouts.
@@ -450,7 +467,13 @@ export function Stage(props: StageProps) {
                   <For each={props.character.conversations}>
                     {(conversation) => (
                       <option value={conversation.id}>
-                        {conversation.title ?? ctx.t("chat.untitled", { count: String(conversation.messageCount) })}
+                        {conversation.title ??
+                          ctx.plural("chat.untitled", conversation.messageCount, {
+                            time: new Intl.DateTimeFormat(ctx.locale.locale(), {
+                              dateStyle: "short",
+                              timeStyle: "short",
+                            }).format(conversation.updatedAt),
+                          })}
                       </option>
                     )}
                   </For>
@@ -460,8 +483,18 @@ export function Stage(props: StageProps) {
                 </Button>
                 <Show when={props.character.active}>
                   {(active) => (
-                    <Button size="small" variant="ghost" onClick={() => props.character.onDelete(active())}>
-                      {ctx.t("chat.delete")}
+                    // Deleting has no undo: the first click arms it for this conversation, the second deletes.
+                    <Button
+                      size="small"
+                      variant={confirming() === active() ? "danger" : "ghost"}
+                      onClick={() => {
+                        if (confirming() !== active()) return void setConfirming(active())
+                        setConfirming(undefined)
+                        props.character.onDelete(active())
+                      }}
+                      onBlur={() => setConfirming(undefined)}
+                    >
+                      {confirming() === active() ? ctx.t("chat.delete.confirm") : ctx.t("chat.delete")}
                     </Button>
                   )}
                 </Show>
@@ -591,6 +624,25 @@ export function Stage(props: StageProps) {
           {portrait("large")}
           <h2 class="truncate text-14-medium">{props.name}</h2>
           <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
+          {/* The side column is too narrow for the panel's three-way switch, so the same choice is a list here. */}
+          <div class="flex items-center gap-2">
+            <select
+              class="rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+              aria-label={ctx.t("presentation.label")}
+              title={ctx.t("presentation.label")}
+              value={props.presentation}
+              onChange={(event) => {
+                const value = event.currentTarget.value
+
+                if (value === "silent" || value === "vn" || value === "voice") props.onPresentation(value)
+              }}
+            >
+              <option value="silent">{ctx.t("presentation.silent")}</option>
+              <option value="vn">{ctx.t("presentation.vn")}</option>
+              <option value="voice">{ctx.t("presentation.voice")}</option>
+            </select>
+            {mute()}
+          </div>
         </aside>
         <div class="flex min-w-0 flex-1 flex-col">
           <header class="kurisu-drag flex shrink-0 items-center gap-2 border-b border-v2-border-border-muted px-4 py-2">
@@ -626,18 +678,7 @@ export function Stage(props: StageProps) {
           </SegmentedControlItem>
           <SegmentedControlItem value="voice">{ctx.t("presentation.voice")}</SegmentedControlItem>
         </SegmentedControl>
-        <Button
-          size="small"
-          variant="ghost"
-          aria-pressed={props.muted}
-          disabled={shown().presentation === "silent"}
-          onClick={() => {
-            if (!props.muted) props.blips.stop()
-            props.onMuted(!props.muted)
-          }}
-        >
-          {props.muted ? ctx.t("audio.unmute") : ctx.t("audio.mute")}
-        </Button>
+        {mute()}
       </header>
       {body()}
     </div>

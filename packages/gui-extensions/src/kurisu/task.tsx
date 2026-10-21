@@ -291,7 +291,7 @@ export function TaskCard(props: {
 
   return (
     <section
-      class="mx-4 mt-3 flex max-h-[40vh] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+      class="mx-4 mt-3 flex max-h-[30vh] min-h-11 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
       aria-label={ctx.t("task.label")}
     >
       <div class="flex items-center justify-between gap-2">
