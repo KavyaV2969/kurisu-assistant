@@ -87,6 +87,9 @@ export function Dialogue(props: DialogueProps) {
                 {(notice) => (
                   <p class="max-w-[85%] self-start text-12-regular text-v2-text-text-muted" role="status">
                     {ctx.t(`dialogue.outcome.${notice().failure}`)}
+                    <Show when={notice().failure === "failed" ? notice().reason : undefined}>
+                      {(reason) => ` ${ctx.t(`character.reason.${reason()}`)}`}
+                    </Show>
                   </p>
                 )}
               </Show>

@@ -107,6 +107,11 @@ export default function Launcher(props: {
       status: ctx.t(`run.status.${submitter.shown()?.status ?? "ready"}`),
       waiting: (title) => ctx.t("companion.launcher.waiting", { title }),
       thinkingText: ctx.t("companion.launcher.thinking"),
+      failure: (notice) =>
+        [
+          ctx.t(`dialogue.outcome.${notice.failure}`),
+          notice.failure === "failed" && notice.reason ? ctx.t(`character.reason.${notice.reason}`) : "",
+        ].join(" "),
     }),
   )
 
@@ -281,9 +286,12 @@ export default function Launcher(props: {
                 {(output) => (
                   <div
                     role="status"
-                    class="flex h-9 shrink-0 items-center gap-2 px-4 text-12-regular text-v2-text-text-base"
+                    class="flex min-h-0 flex-1 items-start gap-2 overflow-hidden px-4 pt-2 text-12-regular text-v2-text-text-base"
                   >
-                    <span class="min-w-0 flex-1 truncate" title={output().kind !== "none" ? output().full : ""}>
+                    <span
+                      class="line-clamp-3 min-w-0 flex-1 break-words"
+                      title={output().kind !== "none" ? output().full : ""}
+                    >
                       {output().kind !== "none" ? output().text : ""}
                     </span>
                     <Show when={output().kind === "waiting" ? output() : undefined}>
@@ -336,7 +344,7 @@ export default function Launcher(props: {
                 )}
               </Show>
               <form
-                class="kurisu-drag flex h-[66px] shrink-0 items-center gap-2 px-3"
+                class="kurisu-drag mt-auto flex h-[66px] shrink-0 items-center gap-2 px-3"
                 title={ctx.t("companion.launcher.drag")}
                 onSubmit={(event) => {
                   event.preventDefault()

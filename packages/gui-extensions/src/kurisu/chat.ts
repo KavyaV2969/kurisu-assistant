@@ -350,7 +350,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       if (message.status === "pending") return []
 
       if (message.status === "failed" || message.status === "cancelled" || message.status === "interrupted")
-        return [stable({ kind: "notice", id: message.id, failure: message.status })]
+        return [stable({ kind: "notice", id: message.id, failure: message.status, reason: message.reason })]
 
       if (message.segments && message.segments.length > 0) {
         const identity = message.config
@@ -1145,7 +1145,8 @@ const sameEntry = (left: DialogueEntry, right: DialogueEntry) => {
 
   if (left.kind === "user" && right.kind === "user") return left.text === right.text
 
-  if (left.kind === "notice" && right.kind === "notice") return left.failure === right.failure
+  if (left.kind === "notice" && right.kind === "notice")
+    return left.failure === right.failure && left.reason === right.reason
 
   if (left.kind === "character" && right.kind === "character")
     return (

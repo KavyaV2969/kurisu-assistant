@@ -20,6 +20,7 @@ export function minibarLine(input: {
   status: string
   waiting: (title: string) => string
   thinkingText: string
+  failure: (notice: Extract<DialogueEntry, { kind: "notice" }>) => string
 }): Line {
   const line = (kind: "error" | "thinking" | "reply" | "task", full: string, expression?: string): Line => ({
     kind,
@@ -54,16 +55,20 @@ export function minibarLine(input: {
   if (input.mode !== "chat") return { kind: "none" }
 
   if (input.thinking) return line("thinking", input.thinkingText, "thinking")
-  const reply = input.entries.findLast((entry) => entry.kind === "character")
+  // The newest outcome: a failed reply must not leave an older reply, or nothing, on the bar.
+  const reply = input.entries.findLast((entry) => entry.kind === "character" || entry.kind === "notice")
+
+  if (reply?.kind === "notice") return line("error", input.failure(reply), "worried")
+
   const segment = reply?.kind === "character" ? reply.segments[0] : undefined
 
-  return segment
-    ? line("reply", segment.text, reply?.kind === "character" && reply.current ? segment.expression : undefined)
+  return reply?.kind === "character" && segment
+    ? line("reply", reply.segments.map((item) => item.text).join(" "), reply.current ? segment.expression : undefined)
     : { kind: "none" }
 }
 
 function shorten(text: string) {
   const compact = text.replace(/\s+/g, " ").trim()
 
-  return compact.length > 180 ? `${compact.slice(0, 179)}…` : compact
+  return compact.length > 360 ? `${compact.slice(0, 359)}…` : compact
 }

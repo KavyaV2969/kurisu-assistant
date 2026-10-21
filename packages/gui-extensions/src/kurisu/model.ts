@@ -1,3 +1,5 @@
+import type { CharacterFailure } from "./contract"
+
 /**
  * What the character view renders, independent of where it comes from. The character runtime fills the dialogue
  * through the shared contract; task facts come from C's execution snapshots (see `agent.ts`).
@@ -53,6 +55,8 @@ export type DialogueEntry =
       readonly id: string
       /** The durable outcome. */
       readonly failure: DialogueFailure
+      /** Why it failed, when main recorded a reason. */
+      readonly reason?: CharacterFailure
     }
 
 /**

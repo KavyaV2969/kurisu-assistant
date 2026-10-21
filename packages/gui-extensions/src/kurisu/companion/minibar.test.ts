@@ -10,6 +10,7 @@ test("minibar selection preserves priority, exact narration identity and full re
     status: "Running",
     waiting: (title) => `Waiting: ${title}`,
     thinkingText: "Thinking…",
+    failure: (notice) => `Failed: ${notice.reason ?? "unknown"}`,
   }
 
   const shown = { run: RunId.make("krn_1"), submission: SubmissionId.make("ksb_1"), interactions: [] }
@@ -42,8 +43,13 @@ test("minibar selection preserves priority, exact narration identity and full re
     kind: "character" as const,
     id: "reply",
     current: true,
-    segments: [{ id: "segment", text: "A".repeat(240), expression: "happy" }],
+    segments: [
+      { id: "segment", text: "A".repeat(400), expression: "happy" },
+      { id: "second", text: "B", expression: "smug" },
+    ],
   }
+
+  const failed = { kind: "notice" as const, id: "failed", failure: "failed" as const, reason: "provider-unavailable" as const }
 
   const cases: [Parameters<typeof minibarLine>[0], ReturnType<typeof minibarLine>["kind"], string | undefined][] = [
     [base, "none", undefined],
@@ -63,7 +69,9 @@ test("minibar selection preserves priority, exact narration identity and full re
       "Running · Read README",
     ],
     [{ ...base, mode: "agent", shown, narration: { ...narration, run: RunId.make("krn_other") } }, "task", "Running"],
-    [{ ...base, entries: [reply] }, "reply", `${"A".repeat(179)}…`],
+    [{ ...base, entries: [reply] }, "reply", `${"A".repeat(359)}…`],
+    [{ ...base, entries: [reply, failed] }, "error", "Failed: provider-unavailable"],
+    [{ ...base, entries: [failed, reply] }, "reply", `${"A".repeat(359)}…`],
     [{ ...base, thinking: true, entries: [reply] }, "thinking", "Thinking…"],
   ]
 
@@ -72,7 +80,7 @@ test("minibar selection preserves priority, exact narration identity and full re
     expect(actual.kind).toBe(kind)
     expect(actual.text).toBe(text)
   })
-  expect(minibarLine({ ...base, entries: [reply] })).toMatchObject({ full: "A".repeat(240), expression: "happy" })
+  expect(minibarLine({ ...base, entries: [reply] })).toMatchObject({ full: `${"A".repeat(400)} B`, expression: "happy" })
   expect(minibarLine({ ...base, mode: "agent", shown, narration })).toMatchObject({ expression: "smug" })
   const selected = minibarLine({ ...base, shown: waiting })
 
