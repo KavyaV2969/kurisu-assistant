@@ -3,6 +3,7 @@ export default {
   "companion.launcher.thinking": "Kurisu is thinking…",
   "companion.launcher.open": "Open",
   "agent.settings.title": "Agent settings…",
+  "agent.settings.heading": "Agent settings",
   "agent.settings.description":
     "Applies to new tasks. A running task keeps its configuration. Changed configuration starts a new task on the next send.",
   "agent.settings.default": "Project default",

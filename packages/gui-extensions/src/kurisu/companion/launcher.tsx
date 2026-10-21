@@ -1,4 +1,5 @@
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import type { Accessor } from "solid-js"
@@ -212,22 +213,21 @@ export default function Launcher(props: {
 
   // A fresh button per place it appears: the bar and the expanded header are never shown together.
   const menu = () => (
-    <Button
-      type="button"
+    <IconButton
+      icon={<Icon name="outline-dots" />}
       variant="ghost"
-      size="small"
+      size="large"
+      aria-label={ctx.t("companion.launcher.menu")}
       title={ctx.t("companion.launcher.menu.title")}
       onClick={() => call((client) => client.menu())}
-    >
-      {ctx.t("companion.launcher.menu")}
-    </Button>
+    />
   )
 
   const settings = () => (
     <IconButton
-      icon="settings-gear"
+      icon={<Icon name="settings-gear" />}
       variant="ghost"
-      size="small"
+      size="large"
       aria-label={ctx.t("agent.settings.title")}
       title={ctx.t("agent.settings.title")}
       disabled={props.kurisu().status !== "active"}
@@ -336,7 +336,7 @@ export default function Launcher(props: {
                 )}
               </Show>
               <form
-                class="kurisu-drag flex h-[66px] shrink-0 items-center gap-3 px-3"
+                class="kurisu-drag flex h-[66px] shrink-0 items-center gap-2 px-3"
                 title={ctx.t("companion.launcher.drag")}
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -370,7 +370,7 @@ export default function Launcher(props: {
                   <SegmentedControlItem value="chat">{ctx.t("mode.chat")}</SegmentedControlItem>
                   <SegmentedControlItem value="agent">{ctx.t("mode.agent")}</SegmentedControlItem>
                 </SegmentedControl>
-                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div class="flex min-w-40 flex-1 flex-col gap-0.5">
                   <span class="truncate text-11-regular text-v2-text-text-muted" title={title()}>
                     {title()}
                   </span>
@@ -389,9 +389,14 @@ export default function Launcher(props: {
                 </Button>
                 {menu()}
                 {settings()}
-                <Button type="button" variant="ghost" size="small" onClick={() => call((client) => client.dismiss())}>
-                  {ctx.t("companion.launcher.close")}
-                </Button>
+                <IconButton
+                  icon={<Icon name="outline-xmark" />}
+                  variant="ghost"
+                  size="large"
+                  aria-label={ctx.t("companion.launcher.close")}
+                  title={ctx.t("companion.launcher.close")}
+                  onClick={() => call((client) => client.dismiss())}
+                />
               </form>
             </>
           }

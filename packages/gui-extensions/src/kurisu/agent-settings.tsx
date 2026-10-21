@@ -1,6 +1,6 @@
 import { Button } from "@opencode/ui/button"
 import { Schema } from "effect"
-import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 import { createLatest, useExtension } from "../sdk"
 import { readAgentPreferences } from "./agent-preference-reader"
 import { AgentPreferences } from "./contract"
@@ -91,19 +91,24 @@ export default function AgentSettings() {
     setNotice(ctx.t("agent.settings.saved"))
   }
 
+  const hide = () =>
+    void client()
+      ?.closeAgentSettings()
+      .catch(() => undefined)
+
+  // The Hide button promises Esc; a select's own Esc (closing its list) never reaches here.
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !event.defaultPrevented) hide()
+  }
+
+  document.addEventListener("keydown", onKey)
+  onCleanup(() => document.removeEventListener("keydown", onKey))
+
   return (
     <div class="flex h-screen flex-col bg-v2-background-bg-base text-v2-text-text-base">
       <header class="kurisu-drag flex shrink-0 items-center border-b border-v2-border-border-base p-4">
-        <h2 class="text-16-medium">{ctx.t("agent.settings.title")}</h2>
-        <Button
-          class="ml-auto"
-          variant="ghost"
-          onClick={() =>
-            void client()
-              ?.closeAgentSettings()
-              .catch(() => undefined)
-          }
-        >
+        <h2 class="text-16-medium">{ctx.t("agent.settings.heading")}</h2>
+        <Button class="ml-auto" variant="ghost" onClick={hide}>
           {ctx.t("companion.launcher.close")}
         </Button>
       </header>

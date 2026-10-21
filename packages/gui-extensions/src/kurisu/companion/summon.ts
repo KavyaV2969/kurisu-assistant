@@ -13,8 +13,8 @@ export const launcherSizes = {
 /** The smallest the user can resize the expanded companion to, DIPs. */
 export const expandedMinimum = { width: 520, height: 380 } as const
 
-/** The command bar stretches sideways only, between these widths, DIPs. */
-export const collapsedWidths = { minimum: 560, maximum: 1400 } as const
+/** The command bar stretches sideways only, between these widths, DIPs. The minimum still fits a usable input in Courier. */
+export const collapsedWidths = { minimum: 640, maximum: 1400 } as const
 
 /** The default global shortcut (PROGRESS.md Phase 4b plan; a setting comes with Phase 8). */
 export const summonShortcut = "Control+Alt+K"
