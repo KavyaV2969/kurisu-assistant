@@ -330,7 +330,9 @@ export function TaskCard(props: {
         </Show>
       </div>
       <Show when={!folded()}>
-        <ConfigurationLine configuration={props.run.configuration} />
+        <Show when={backstage()}>
+          <ConfigurationLine configuration={props.run.configuration} />
+        </Show>
         <Show when={props.run.error}>
           {(error) => (
             <span class="text-12-regular text-text-danger-base" role="alert">
@@ -338,7 +340,8 @@ export function TaskCard(props: {
             </span>
           )}
         </Show>
-        <Show when={props.run.status === "completed"}>
+        {/* Her explanation says this in her words; without one, the fact must stay in view. */}
+        <Show when={props.run.status === "completed" && (backstage() || props.narration?.state !== "ready")}>
           <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.unverified")}</span>
         </Show>
         <Show when={props.run.divergent.length > 0}>
