@@ -611,7 +611,7 @@ new bounded attempt after automatic exhaustion.
 | Check | Result |
 |---|---|
 | `bun typecheck` in `packages/gui-extensions` | Pass |
-| `bun test src/kurisu` in `packages/gui-extensions` | **435 pass, 0 fail**, 24 files, 1,210 assertions |
+| `bun test src/kurisu` in `packages/gui-extensions` | **437 pass, 0 fail**, 25 files, 1,212 assertions |
 | Changed-file lint from the repository root | 0 problems across 103 changed files |
 | Chat paging | Unit cases cover prepend order, newest merge, stable dedupe, opposite-edge eviction, detached reading and cursor ownership |
 | Chat admission identity | Registered main-boundary case proves a second send returns the unresolved key, a definitive reply alone does not clear it, and confirm/abandon do |
