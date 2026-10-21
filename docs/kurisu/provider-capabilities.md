@@ -23,7 +23,7 @@ The request body is only `{ prompt, model }` (`model` is `{ providerID, id, vari
 | Output token limit | `unavailable` | Protocol schema: no request field exists, and the handler sets none on `LLM.request`. |
 | Cancellation (HTTP request) | `verified` | Fixture test: aborting the caller signal rejects the call and is classified `cancelled`. |
 | Cancellation (upstream generation) | **unmeasured** | Requires the isolated server plus a slow fake provider; see *Cancellation observation*. |
-| Tools exposed | `verified` (none) | Fixture test: the outgoing request body has no `tools` and no `tool_choice`. |
+| Tools exposed | **unknown** | The generate route's request shape has no `tools`/`tool_choice`; whether the upstream provider saw tools needs the B1 exit evidence. |
 
 `character/capabilities.ts` derives these from whether a provider/model is configured: with none, every capability is
 `unknown` and the entry reports `unavailable`; with both, the states above apply. `getCharacterCapabilities` derives the

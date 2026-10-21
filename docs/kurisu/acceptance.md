@@ -282,7 +282,7 @@ a late response. Config changes and instance shutdown abort in-flight work; one 
 |---|---|---|
 | Happy path: generate with a configured model | Verified: `ready` with the model's text | `character/character.test.ts` |
 | Failure matrix (no endpoint, 400, 401/403, 503 credentials, 503 other, malformed body, timeout, abort, empty, oversized) | Verified: each maps to its documented kind | `character/provider.test.ts` |
-| No tools, no `tool_choice`, no persisted session | Verified at the model request: the outgoing body is `{ prompt, model }` only | `character/provider.test.ts` |
+| No tools, no `tool_choice`, no persisted session | Verified at the route input only: the outgoing body is `{ prompt, model }`; the generate route has no `tools` or `tool_choice` field, so upstream tool exposure is not asserted here (B1 exit gate) | `character/provider.test.ts` |
 | Cancel in-flight generation | Verified: one `cancelled` settlement, no publication | `character/character.test.ts` |
 | Configuration change mid-flight | Verified: late response discarded | `character/character.test.ts` |
 | Instance scope shutdown | Verified: in-flight work aborted | `character/character.test.ts` |
