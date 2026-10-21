@@ -317,6 +317,10 @@ export function Stage(props: StageProps) {
     </Show>
   )
 
+  // In Agent mode with a task, her account of the task is the main content; the conversation log stays mounted but
+  // hidden, since its reveal state must survive switching back.
+  const agentMain = () => props.mode === "agent" && props.run !== undefined
+
   // The log follows the newest line (a reply, a typewriter reveal) while the reader is at its bottom; scrolling up to
   // read stops following until they return.
   let log: HTMLDivElement | undefined
@@ -392,6 +396,7 @@ export function Stage(props: StageProps) {
             {(run) => (
               <TaskCard
                 run={run()}
+                main={agentMain()}
                 currentSession={props.currentSession}
                 stopping={props.stopping}
                 onInterrupt={props.onInterrupt}
@@ -415,6 +420,7 @@ export function Stage(props: StageProps) {
           <div
             ref={log}
             class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3"
+            classList={{ hidden: agentMain() }}
             role="log"
             aria-label={ctx.t("log")}
             onScroll={(event) => {
@@ -877,9 +883,30 @@ export default function View(props: {
     },
   )
 
+  // Everything she has said about a task, oldest first: main keeps only the current line, so the card keeps the rest
+  // and reads as her running commentary. Bounded, and for one task at a time.
+  const [spoken, setSpoken] = createSignal<{
+    readonly key: string
+    readonly lines: readonly { readonly request: string; readonly text: string }[]
+  }>({ key: "", lines: [] })
+
+  const remember = (value: CharacterNarration) => {
+    if (value.state !== "ready" || !value.request || !value.dialogue || !value.run || !value.submission) return
+
+    const key = `${value.run}\n${value.submission}`
+    const line = { request: value.request, text: value.dialogue.segments.map((segment) => segment.text).join(" ") }
+
+    setSpoken((current) => {
+      const lines = current.key === key ? current.lines : []
+
+      return lines.some((item) => item.request === line.request) ? { key, lines } : { key, lines: [...lines, line].slice(-24) }
+    })
+  }
+
   createKeyed(kurisu, (live) => {
     const off = live.on("characterNarrationChanged", (value) => {
       setNarration(value)
+      remember(value)
 
       // Freshness is the chat rule: only this window's owner reveals or plays, and only for text that arrived now.
       if (value.state === "ready" && value.request !== undefined && chat.owned()) setNarrationFresh(value.request)
@@ -909,7 +936,10 @@ export default function View(props: {
         .then((value) => {
           const now = shown()
 
-          if (now?.run === current.run && now.submission === current.submission) setNarration(value)
+          if (now?.run !== current.run || now.submission !== current.submission) return
+
+          setNarration(value)
+          remember(value)
         })
         .catch(() => undefined)
     },
@@ -938,7 +968,10 @@ export default function View(props: {
       matching.request !== undefined &&
       matching.request === narrationFresh()
 
+    const history = spoken().key === `${current.run}\n${current.submission}` ? spoken().lines : []
+
     return {
+      earlier: history.filter((line) => line.request !== matching?.request).map((line) => line.text),
       state: matching?.state ?? "idle",
       reason: matching?.reason ?? "no-commentary",
       text: dialogue?.segments.map((segment) => segment.text).join(" "),

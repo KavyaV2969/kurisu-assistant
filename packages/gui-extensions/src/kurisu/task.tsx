@@ -117,6 +117,8 @@ export function AgentBar(props: {
 
 /** The matching final explanation for one exact task, as the task card shows it. */
 export type NarrationPane = {
+  /** What she already said about this task, oldest first, before the current line. */
+  readonly earlier: readonly string[]
   /** The narration read model's state. */
   readonly state: "idle" | "pending" | "ready" | "skipped" | "failed" | "invalidated"
   /** Why there is no current text, when bounded. */
@@ -160,6 +162,11 @@ function NarrationLine(props: {
     <Show when={props.narration}>
       {(value) => (
         <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="status">
+          {/* A revealing line carries her name itself. */}
+          <Show when={!segments()}>
+            <span class="text-12-regular text-v2-text-text-muted">{props.name}</span>
+          </Show>
+          <For each={value().earlier}>{(line) => <span class="text-12-regular text-v2-text-text-base">{line}</span>}</For>
           <Show
             when={segments()}
             fallback={
@@ -222,6 +229,8 @@ function NarrationLine(props: {
 export function TaskCard(props: {
   /** The run's facts. */
   run: RunCard
+  /** In Agent mode the task is the main content: the card takes the space instead of a capped strip. */
+  main: boolean
   /** The routed session's id, so a request in it can say it is shown there. */
   currentSession: string | undefined
   /** A stop action is being recorded. */
@@ -269,6 +278,8 @@ export function TaskCard(props: {
   const [pinNotice, setPinNotice] = createSignal<string>()
   // Folded to its status line so the conversation keeps the room; waiting requests stay visible either way.
   const [folded, setFolded] = createSignal(false)
+  // The agent's own words and tool calls stay backstage: she tells the story, the raw transcript is one click away.
+  const [backstage, setBackstage] = createSignal(false)
 
   // Pins this exact report version into the character's memory, with its limits; never a newer substitute.
   const pin = async (report: Report) => {
@@ -291,7 +302,8 @@ export function TaskCard(props: {
 
   return (
     <section
-      class="mx-4 mt-3 flex max-h-[30vh] min-h-11 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+      class="mx-4 mt-3 flex min-h-11 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+      classList={{ "max-h-[30vh]": !props.main, "min-h-0 flex-1": props.main }}
       aria-label={ctx.t("task.label")}
     >
       <div class="flex items-center justify-between gap-2">
@@ -345,7 +357,6 @@ export function TaskCard(props: {
             })}
           </span>
         </Show>
-        <ActivityList lines={props.activity} />
         <NarrationLine
           narration={props.narration}
           name={props.name}
@@ -355,6 +366,21 @@ export function TaskCard(props: {
           blips={props.blips}
           onExpression={props.onNarrationExpression}
         />
+        <Show when={props.activity.length > 0}>
+          <button
+            type="button"
+            class="self-start text-12-regular text-v2-text-text-muted underline-offset-2 hover:underline"
+            aria-expanded={backstage()}
+            onClick={() => setBackstage((value) => !value)}
+          >
+            {backstage()
+              ? ctx.t("activity.backstage.hide")
+              : ctx.t("activity.backstage.show", { count: String(props.activity.length) })}
+          </button>
+          <Show when={backstage()}>
+            <ActivityList lines={props.activity} />
+          </Show>
+        </Show>
       </Show>
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>

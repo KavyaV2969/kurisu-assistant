@@ -1,6 +1,7 @@
 export default {
   "companion.launcher.waiting": "Waiting for you: {{title}}",
   "companion.launcher.thinking": "Kurisu is thinking…",
+  "companion.launcher.watching": "{{name}} is watching the agent work…",
   "companion.launcher.open": "Open",
   "agent.settings.title": "Agent settings…",
   "agent.settings.heading": "Agent settings",
@@ -286,6 +287,8 @@ export default {
   "report.residual.none-known": "No remaining work is known.",
   "report.gaps": "Not observed",
   "activity.label": "Activity",
+  "activity.backstage.show": "Behind the scenes ({{count}})",
+  "activity.backstage.hide": "Hide behind the scenes",
   "activity.all": "Show all activity ({{count}})",
   "activity.less": "Show less",
   "activity.agent": "Agent:",

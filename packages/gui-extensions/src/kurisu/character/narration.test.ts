@@ -453,7 +453,7 @@ describe("live narration", () => {
     expect(host.snapshots.at(-1)).toMatchObject({ source: { message: "msg_m2" } })
   })
 
-  test("a flood during a held request stays at one in-flight plus the newest pending candidate", async () => {
+  test("a flood during a held request stays at one in-flight plus one pending candidate that keeps every message", async () => {
     jest.useFakeTimers({ now: 1_000_000 })
     const held = Promise.withResolvers<void>()
     const host = harness({ answer: gated(held.promise) })
@@ -472,8 +472,9 @@ describe("live narration", () => {
     await flush()
 
     expect(host.calls()).toBe(2)
+    expect(host.prompts[1]).toContain("second")
     expect(host.prompts[1]).toContain("third")
-    expect(host.prompts[1]).not.toContain("second")
+    expect(host.prompts[1]).not.toContain("first")
   })
 
   test("terminal execution, a pending interaction and a failed tool beat a delayed answer", async () => {

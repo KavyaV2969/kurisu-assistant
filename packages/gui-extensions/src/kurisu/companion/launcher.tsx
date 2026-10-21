@@ -90,22 +90,11 @@ export default function Launcher(props: {
             : undefined,
       shown: submitter.shown(),
       narration: view()?.narration,
-      activity: (() => {
-        const activity = props.shared.activity().at(-1)
-
-        if (!activity) return undefined
-
-        if (activity.kind === "agent") return activity.text
-
-        if (activity.kind === "tool")
-          return [activity.name, activity.summary ?? activity.output].filter(Boolean).join(": ")
-
-        if (activity.kind === "request") return activity.summary
-
-        return ctx.t(activity.kind === "run" ? `activity.run.${activity.change}` : "activity.connection", {
-          change: activity.change,
-        })
-      })(),
+      // The agent's own words and tool calls stay backstage: until her next line arrives, the bar says she is watching.
+      activity:
+        submitter.shown()?.status === "running"
+          ? ctx.t("companion.launcher.watching", { name: props.name() })
+          : undefined,
       entries: props.chat.entries(),
       thinking: sending() || props.chat.generating() || props.chat.sending(),
       status: ctx.t(`run.status.${submitter.shown()?.status ?? "ready"}`),

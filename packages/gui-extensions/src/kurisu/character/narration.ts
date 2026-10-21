@@ -19,7 +19,13 @@ import {
 } from "../contract"
 import { decodeDialogue, type Dialogue } from "./dialogue"
 import { CharacterPackError, type LoadedPack } from "./pack"
-import { assembleCharacterPrompt, PROMPT_REPAIRS, repairInstruction, type PromptContext } from "./prompts"
+import {
+  assembleCharacterPrompt,
+  PROMPT_OBSERVATIONS,
+  PROMPT_REPAIRS,
+  repairInstruction,
+  type PromptContext,
+} from "./prompts"
 import { CharacterGenerationError, generateCharacterText } from "./provider"
 import type { GenerationSlot, GenerationSlots } from "./scheduler"
 import type { createCharacterUsage } from "./usage"
@@ -28,7 +34,7 @@ import type { createCharacterUsage } from "./usage"
 export const NARRATION_INTERVAL_MS = 5_000
 
 /** Most live model calls one submission may spend. Exhaustion is skipped narration, not an execution failure. */
-export const NARRATION_CALLS = 12
+export const NARRATION_CALLS = 30
 
 /** One live call's deadline. Shorter than chat: the next progress may supersede it. */
 export const NARRATION_TIMEOUT_MS = 20_000
@@ -67,7 +73,10 @@ export type NarrationTarget = {
 
 type LiveCandidate = {
   readonly kind: "live"
+  /** The newest commentary; the narration's source identity. */
   readonly observation: Commentary
+  /** Commentary that arrived while this candidate waited, oldest first, narrated together with it. */
+  readonly earlier: readonly Commentary[]
   readonly constraints: readonly PromptContext[]
   readonly validity: number
 }
@@ -450,8 +459,14 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       if (oldest !== undefined) scope.seen.delete(oldest)
     }
 
-    // One replaceable live candidate: newer eligible progress replaces older queued progress instead of appending work.
-    scope.pending = { kind: "live", observation, constraints: constraints(scope), validity: scope.validity }
+    // One live candidate at a time, but nothing the agent said is dropped: newer progress joins the waiting candidate,
+    // so her next line covers everything since the last one (bounded by the prompt's observation limit).
+    const earlier =
+      scope.pending?.kind === "live"
+        ? [...scope.pending.earlier, scope.pending.observation].slice(-(PROMPT_OBSERVATIONS - 1))
+        : []
+
+    scope.pending = { kind: "live", observation, earlier, constraints: constraints(scope), validity: scope.validity }
     schedule(scope)
   }
 
@@ -648,7 +663,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         const prompt = assembleCharacterPrompt({
           prompts: pack.prompts,
           mode: "live",
-          observations: [next.observation],
+          observations: [...next.earlier, next.observation],
           constraints: next.constraints,
           expressions: Object.keys(pack.manifest.expressions),
           fallbackExpression: pack.manifest.fallbackExpression,
