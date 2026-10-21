@@ -22,9 +22,6 @@ export default function SettingsView() {
   const kurisu = ctx.uses.kurisu
   // Bumped after a save so the reads below fetch again; the key is the number while the Ipc is active.
   const [tick, setTick] = createSignal(1)
-  const [manual, setManual] = createSignal(false)
-  const [provider, setProvider] = createSignal<string>()
-  const [model, setModel] = createSignal<string>()
   const [limit, setLimit] = createSignal<string>()
   // The key is held only while typed: it goes to main once and the field clears, whatever the answer.
   const [keyProvider, setKeyProvider] = createSignal<string>()
@@ -50,22 +47,25 @@ export default function SettingsView() {
 
   const listed = createMemo(() => (models.latest?.result === "listed" ? models.latest : undefined))
 
-  const selectedModel = () => {
-    const providerID = provider() ?? config.latest?.providerID ?? ""
-    const modelID = model() ?? config.latest?.modelID ?? ""
+  const selectedModel = () => ({ providerID: config.latest?.providerID ?? "", modelID: config.latest?.modelID ?? "" })
 
-    return { providerID, modelID }
-  }
-
-  // The configured model stays selectable even when the service no longer lists it.
-  const modelOptions = createMemo(() => {
-    const options = listed()?.models ?? []
+  // The configured model stays visible even when the service does not offer it, marked so it is replaced.
+  const missing = () => {
     const current = config.latest
 
-    if (!current || current.providerID === "" || options.some((item) => same(item, current))) return options
+    return current && current.providerID !== "" && !(listed()?.models ?? []).some((item) => same(item, current))
+      ? current
+      : undefined
+  }
 
-    return [{ providerID: current.providerID, modelID: current.modelID, name: current.modelID }, ...options]
-  })
+  const providers = () => listed()?.providers ?? []
+
+  // The key goes to the chosen provider, else the character model's provider, else the first one listed.
+  const keyTarget = () =>
+    keyProvider() ??
+    providers().find((item) => item.id === selectedModel().providerID)?.id ??
+    providers()[0]?.id ??
+    selectedModel().providerID
 
   const executionModel = () => listed()?.execution
 
@@ -96,7 +96,7 @@ export default function SettingsView() {
   const saveKey = () =>
     run(async () => {
       const client = live()
-      const providerID = (keyProvider() ?? selectedModel().providerID).trim()
+      const providerID = keyTarget().trim()
       const value = key().trim()
 
       setKey("")
@@ -112,20 +112,14 @@ export default function SettingsView() {
         : ctx.t(`settings.character.key.rejected.${reply.reason}`)
     })
 
-  const saveCharacter = () =>
+  // Picking a model saves it at once: there is nothing else to confirm.
+  const saveCharacter = (providerID: string, modelID: string) =>
     run(async () => {
       const client = live()
-      const chosen = selectedModel()
-      const providerID = chosen.providerID.trim()
-      const modelID = chosen.modelID.trim()
 
       if (!client) return ctx.t("settings.character.unavailable")
 
-      if (providerID === "" || modelID === "") return ctx.t("settings.character.required")
-
       await client.setCharacterConfig({ providerID, modelID }, { signal: ctx.signal })
-      setProvider(undefined)
-      setModel(undefined)
 
       return ctx.t("settings.character.saved")
     })
@@ -247,74 +241,6 @@ export default function SettingsView() {
                 </For>
               </select>
             </Row>
-            <Row title={ctx.t("settings.character.model")} description={ctx.t("settings.character.model.description")}>
-              <div class="flex flex-col items-end gap-2">
-                <Show
-                  when={!manual() && listed() !== undefined}
-                  fallback={
-                    <div class="flex items-center gap-2">
-                      <input
-                        class="w-32 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
-                        aria-label={ctx.t("settings.character.provider")}
-                        placeholder={ctx.t("settings.character.provider.placeholder")}
-                        value={selectedModel().providerID}
-                        onInput={(event) => setProvider(event.currentTarget.value)}
-                      />
-                      <input
-                        class="w-40 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
-                        aria-label={ctx.t("settings.character.model")}
-                        placeholder={ctx.t("settings.character.model.placeholder")}
-                        value={selectedModel().modelID}
-                        onInput={(event) => setModel(event.currentTarget.value)}
-                      />
-                    </div>
-                  }
-                >
-                  <select
-                    class={field}
-                    aria-label={ctx.t("settings.character.model")}
-                    disabled={saving()}
-                    onChange={(event) => {
-                      const [providerID, modelID] = event.currentTarget.value.split(SEPARATOR)
-                      setProvider(providerID ?? "")
-                      setModel(modelID ?? "")
-                    }}
-                  >
-                    <Show when={selectedModel().providerID === ""}>
-                      <option value="" selected>
-                        {ctx.t("settings.character.model.choose")}
-                      </option>
-                    </Show>
-                    <For each={modelOptions()}>
-                      {(option) => (
-                        // Selection is per option: a select's value set before its options render would fall back to the first.
-                        <option
-                          value={`${option.providerID}${SEPARATOR}${option.modelID}`}
-                          selected={same(option, selectedModel())}
-                        >
-                          {option.name || option.modelID} · {option.providerID}
-                        </option>
-                      )}
-                    </For>
-                  </select>
-                </Show>
-                <div class="flex items-center gap-2">
-                  <Show when={listed() !== undefined}>
-                    <Button size="small" variant="ghost" onClick={() => setManual((value) => !value)}>
-                      {manual() ? ctx.t("settings.character.model.list") : ctx.t("settings.character.model.manual")}
-                    </Button>
-                  </Show>
-                  <Button
-                    size="small"
-                    variant="neutral"
-                    disabled={saving() || live() === undefined}
-                    onClick={() => void saveCharacter()}
-                  >
-                    {ctx.t("settings.character.save")}
-                  </Button>
-                </div>
-              </div>
-            </Row>
             <Row title={ctx.t("settings.character.key")} description={ctx.t("settings.character.key.description")}>
               <form
                 class="flex items-center gap-2"
@@ -323,13 +249,34 @@ export default function SettingsView() {
                   void saveKey()
                 }}
               >
-                <input
-                  class="w-28 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
-                  aria-label={ctx.t("settings.character.provider")}
-                  placeholder={ctx.t("settings.character.provider.placeholder")}
-                  value={keyProvider() ?? selectedModel().providerID}
-                  onInput={(event) => setKeyProvider(event.currentTarget.value)}
-                />
+                <Show
+                  when={providers().length > 0}
+                  fallback={
+                    <input
+                      class="w-28 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                      aria-label={ctx.t("settings.character.provider")}
+                      placeholder={ctx.t("settings.character.provider.placeholder")}
+                      value={keyTarget()}
+                      onInput={(event) => setKeyProvider(event.currentTarget.value)}
+                    />
+                  }
+                >
+                  <select
+                    class="w-40 rounded-[4px] border border-v2-border-border-base bg-v2-background-bg-base px-2 py-1 text-12-regular"
+                    aria-label={ctx.t("settings.character.provider")}
+                    onChange={(event) => setKeyProvider(event.currentTarget.value)}
+                  >
+                    <For each={providers()}>
+                      {(option) => (
+                        <option value={option.id} selected={option.id === keyTarget()}>
+                          {option.connected
+                            ? ctx.t("settings.character.provider.connected", { name: option.name })
+                            : option.name}
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </Show>
                 <input
                   type="password"
                   autocomplete="off"
@@ -349,6 +296,42 @@ export default function SettingsView() {
                   {ctx.t("settings.character.key.save")}
                 </Button>
               </form>
+            </Row>
+            <Row title={ctx.t("settings.character.model")} description={ctx.t("settings.character.model.description")}>
+              <select
+                class={field}
+                aria-label={ctx.t("settings.character.model")}
+                disabled={saving() || listed() === undefined}
+                onChange={(event) => {
+                  const [providerID, modelID] = event.currentTarget.value.split(SEPARATOR)
+
+                  if (providerID && modelID) void saveCharacter(providerID, modelID)
+                }}
+              >
+                <Show when={selectedModel().providerID === "" ? true : undefined}>
+                  <option value="" selected>
+                    {ctx.t("settings.character.model.choose")}
+                  </option>
+                </Show>
+                <Show when={missing()}>
+                  {(current) => (
+                    <option value="" selected>
+                      {ctx.t("settings.character.model.missing", {
+                        model: current().modelID,
+                        provider: current().providerID,
+                      })}
+                    </option>
+                  )}
+                </Show>
+                <For each={listed()?.models ?? []}>
+                  {(option) => (
+                    // Selection is per option: a select's value set before its options render would fall back to the first.
+                    <option value={`${option.providerID}${SEPARATOR}${option.modelID}`} selected={same(option, selectedModel())}>
+                      {option.name || option.modelID} · {option.providerID}
+                    </option>
+                  )}
+                </For>
+              </select>
             </Row>
           </div>
           <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.character.credentials")}</p>

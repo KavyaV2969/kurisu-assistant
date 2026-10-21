@@ -98,6 +98,20 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
       if (provider)
         return Response.json(ProviderNotFoundError.make({ providerID: provider, message: "no such provider" }), { status: 404 })
 
+      // Integrations a key can be entered for; `anthropic` takes keys but has no provider until it is connected.
+      if (pathname === "/api/integration")
+        return Response.json({
+          location: { directory: process.cwd() },
+          data: [
+            { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [{ type: "credential" }] },
+            { id: "anthropic", name: "Anthropic", methods: [{ type: "key" }], connections: [] },
+            { id: "copilot", name: "Copilot", methods: [{ type: "oauth" }], connections: [] },
+          ],
+        })
+
+      if (pathname === "/api/integration/anthropic" && incoming.method === "GET")
+        return Response.json({ location: { directory: process.cwd() }, data: { id: "anthropic" } })
+
       const integration = pathname.match(/^\/api\/integration\/([^/]+)\/connect\/key$/)?.[1]
 
       if (integration && incoming.method === "POST") {
@@ -1847,6 +1861,10 @@ describe("character memory boundary", () => {
       ],
       execution: { providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet" },
       truncated: false,
+      providers: [
+        { id: "openai", name: "OpenAI", connected: true },
+        { id: "anthropic", name: "Anthropic", connected: false },
+      ],
     })
     expect(JSON.stringify(reply)).not.toContain("canary-model-secret")
   })
@@ -1894,14 +1912,18 @@ describe("character memory boundary", () => {
     expect(await host.methods.setCharacterProviderKey({ providerID: "azure-openai", key: canary }, caller())).toEqual({
       result: "saved",
     })
-    expect(stand.keys.map((item) => item.integration)).toEqual(["openai", "openai-account"])
+    // Never connected, so no provider yet: the key goes to its integration of the same id.
+    expect(await host.methods.setCharacterProviderKey({ providerID: "anthropic", key: canary }, caller())).toEqual({
+      result: "saved",
+    })
+    expect(stand.keys.map((item) => item.integration)).toEqual(["openai", "openai-account", "anthropic"])
     expect(stand.keys.every((item) => item.body.includes(canary))).toBe(true)
 
     expect(await host.methods.setCharacterProviderKey({ providerID: "nobody", key: canary }, caller())).toEqual({
       result: "rejected",
       reason: "provider-unknown",
     })
-    expect(stand.keys).toHaveLength(2)
+    expect(stand.keys).toHaveLength(3)
     expect(JSON.stringify(host.logs)).not.toContain(canary)
     expect(JSON.stringify(host.events)).not.toContain(canary)
     expect(JSON.stringify(await host.methods.getCharacterConfig(undefined, caller()))).not.toContain(canary)

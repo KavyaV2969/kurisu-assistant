@@ -2066,6 +2066,15 @@ export const CharacterModelOption = Schema.Struct({
 
 export type CharacterModelOption = typeof CharacterModelOption.Type
 
+/** A provider an API key can be entered for, and whether it already has a connection. */
+export const CharacterProviderOption = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+  connected: Schema.Boolean,
+})
+
+export type CharacterProviderOption = typeof CharacterProviderOption.Type
+
 /**
  * The models the local service can use for the character, and the service's default model, which new Agent tasks use
  * unless OpenCode's configuration says otherwise. The two selections are independent.
@@ -2076,6 +2085,8 @@ export const ListCharacterModelsReply = Schema.Union([
     models: Schema.Array(CharacterModelOption).check(Schema.isMaxLength(512)),
     execution: Schema.optional(CharacterModelOption),
     truncated: Schema.Boolean,
+    /** Providers that take an API key; a provider's models are listed once it is connected. */
+    providers: Schema.Array(CharacterProviderOption).check(Schema.isMaxLength(256)),
   }),
   Schema.Struct({ result: Schema.Literal("unavailable") }),
 ])
