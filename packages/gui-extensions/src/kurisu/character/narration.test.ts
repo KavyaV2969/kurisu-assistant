@@ -987,6 +987,43 @@ describe("final narration", () => {
     expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
   })
 
+  test("hiding the view repeatedly mid-explanation never spends the automatic budget", async () => {
+    let call = 0
+    const held = Promise.withResolvers<void>()
+
+    const host = harness({
+      answer: async () => {
+        call += 1
+
+        if (call < 4) await held.promise
+
+        return reply()
+      },
+    })
+
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+
+    // Three hide/show cycles, each cutting the attempt short before the provider answers.
+    for (const generation of [2, 3, 4]) {
+      host.owner.target(undefined)
+      await flush()
+      host.target({ generation })
+      await flush()
+    }
+
+    held.resolve()
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(4)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
+    expect(host.snapshots.some((value) => value.reason === "budget")).toBe(false)
+  })
+
   test("a task that finished in the background gets one final attempt when it is presented again", async () => {
     const host = harness()
     host.reports.set(1, report(1))

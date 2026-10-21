@@ -99,6 +99,8 @@ type Inflight = {
   readonly controller: AbortController
   readonly captured: Captured
   readonly slot: GenerationSlot
+  /** An automatic final attempt, charged to the automatic budget when it started. */
+  readonly automatic: boolean
 }
 
 type Waiting = { readonly report: ReportId; readonly version: number }
@@ -578,7 +580,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     const controller = new AbortController()
     const signal = AbortSignal.any([input.signal, controller.signal])
 
-    scope.inflight = { controller, captured, slot }
+    scope.inflight = { controller, captured, slot, automatic: next.kind === "final" && next.automatic }
     scope.shown = next.kind
     scope.shownReport =
       next.kind === "final" ? { report: next.report.id, version: next.report.version } : undefined
@@ -1145,13 +1147,17 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       for (const scope of scopes.values()) {
         if (isTarget(scope)) continue
         const cut = scope.inflight?.captured.kind === "final" ? scope.shownReport : undefined
+        const refund = cut !== undefined && scope.inflight?.automatic === true
         stopInflight(scope)
         clearTimer(scope)
         scope.pending = undefined
         scope.preserving = false
 
-        // An attempt cut short by leaving produced no text: returning may try that version once more.
+        // An attempt cut short by leaving produced no text: returning may try that version once more, and hiding the
+        // window mid-explanation does not spend the automatic budget.
         if (cut && scope.finalAttempted === cut.version) scope.finalAttempted = cut.version - 1
+
+        if (refund) scope.automaticVersions = Math.max(0, scope.automaticVersions - 1)
 
         // Work stopped here can never settle this scope's read model, so it must not stay "pending" for a return.
         if (scope.narration.state === "pending") {

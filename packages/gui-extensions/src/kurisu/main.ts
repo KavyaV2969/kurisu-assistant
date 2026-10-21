@@ -165,7 +165,11 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const presentation = createPresentation({
     windows: ctx.windows,
     changed: (value) => provider?.emit("characterPresentationChanged", value),
-    visible: (value) =>
+    visible: (value) => {
+      ctx.log.write("debug", "kurisu presentation target", {
+        mode: value?.mode ?? null,
+        generation: value?.generation ?? null,
+      })
       narration?.target(
         value === undefined || value.mode !== "agent"
           ? undefined
@@ -175,7 +179,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
               submission: value.submission,
               generation: value.generation,
             },
-      ),
+      )
+    },
   })
 
   // The companion's single state machine and taskbar window (docs/companion). It reads C's live observations below.
@@ -274,6 +279,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     // Reads C's exact report version; never a second report implementation and never an unversioned "latest".
     report: (request) => execution.getReport(request),
     publish: (value) => {
+      // Outcome categories only, for diagnosing optional narration: never text, prompts or source bodies.
+      ctx.log.write("debug", "kurisu narration state", { state: value.state, reason: value.reason ?? null })
       provider?.emit("characterNarrationChanged", value)
       companionProvider?.changed()
     },
