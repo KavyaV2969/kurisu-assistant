@@ -683,3 +683,58 @@ component and two-window renderer evidence, real-provider and held-out evaluatio
 cancellation evidence, and the B11 integrated acceptance run. Narrator coverage currently exercises the real transport
 and main-owned store through `createNarration` rather than the full `setup(...)` harness; the `setup` path is covered for
 memory and chat, not yet for every narration race.
+
+## Consolidation, B10 controls and first real-provider run (21 October 2026)
+
+Branch `kurisu-consolidation`, cut from `origin/dev2` `44a912927f`, which already contains `origin/main`, A's
+`developer-a1-v1` and C's `execution-closeout`; neither of those branches had commits missing from `dev2`. Voice
+(TTS/STT) is deliberately out of scope for this pass.
+
+**Added**
+
+- **Emoji expressions.** Packs may declare an optional `emoji` map (pictographs only, at most 16 UTF-16 units, own
+  keys of `expressions`). The listing returns it and the portrait shows the expression's emoji, then the fallback's,
+  whenever no PNG is usable. The bundled Kurisu pack ships emoji for all seven expressions.
+- **Kurisu prompts.** `core.md` (persona, role as the agent's interface, a fact-bound expression guide), `chat.md`,
+  `live.md` and `final.md` turn OpenCode commentary and reports into her voice while preserving tense, negation,
+  failures, uncertainty, pending interactions and the observation/assessment/verification distinction.
+- **B10 operations.** `CharacterSettings` (live and final narration switches, an hourly request limit), a main-owned
+  usage meter that admits every chat/live/final provider call before it is sent, `getCharacterUsage` (requests,
+  outcomes, invalid replies, mean latency, skipped reasons; usage and cost reported as unknown), and
+  `listCharacterModels` (enabled service models and the default execution model, identity and name only).
+- **Settings page** in the character-first layout: character pack and model beside a read-only execution agent and
+  working model, where text is sent, narration switches, usage and limit, a memory manager (add and forget
+  preferences and facts, unpin reports) and presentation/sound. Task reports can be pinned into memory.
+
+**Fixed (found in the real desktop run)**
+
+- A final explanation aborted because its window stopped presenting kept a `pending` read model forever and counted
+  as attempted; it is now reset, and returning retries that exact version once.
+- Such cut-short automatic attempts also spent the two-attempt budget, so a few window switches left a new task
+  reporting a spent budget; the attempt is now refunded.
+- Settings selects showed the first option because their value was set before the options rendered.
+
+| Check | Result |
+|---|---|
+| `bun typecheck` in `packages/gui-extensions` | Pass |
+| `bun test src/kurisu` in `packages/gui-extensions` | **466 pass, 0 fail**, 27 files |
+| Root `bun run typecheck` | 35/35 tasks (with the documented local `custom-elements.d.ts` symlink workaround, not committed) |
+| Root `bun run lint` (inside `bun run check`) and `bun run lint:changed origin/dev2` | Pass; 0 problems |
+| New contracts | Emoji validation table; limit refuses chat before the provider; usage rolling window; narration switches (live off stops a held request, final off skips automatic but honours a deliberate request); model listing strips provider settings and headers; stuck-pending and budget-refund regressions. Each guard was mutation-checked |
+
+**Real-provider run (isolated profile, `openai/gpt-6-luna` for both character and execution, key by environment
+only).**
+
+- Settings listed the service's models; selecting GPT-6 Luna for the character left the working model untouched. A
+  saved preference appeared in memory.
+- Conversation: Kurisu introduced herself in character and stated that she has no tools in this mode and that work
+  is submitted in Agent mode. Renderer reload and app restart restored the history without a new request.
+- Agent: three read-only tasks ran through OpenCode. Activity showed the exact tool and result. Final narration
+  explained report v1 accurately, e.g. "Execution completed … no files were changed, and nobody verified that
+  assessment independently." No task text or narration was written into the execution transcript.
+- No credential appears in repository files or the profile's text files.
+
+**Not verified here:** live narration on a real model (the read-only tasks produced no mid-run commentary), the
+permission/question handoff with narration running on a real model (covered by C's earlier real-model run and the
+fixture suites), the held-out prompt evaluation set, upstream cancellation tracing, packaged
+`resources/characters`, and two-window freshness in a real renderer.
