@@ -290,7 +290,7 @@ a late response. Config changes and instance shutdown abort in-flight work; one 
 | Capability record | Protocol-derived (structured output, usage, token limit = `unavailable`; tools = none) | [provider-capabilities.md](provider-capabilities.md) |
 
 **Not verified:** upstream-generation cancellation (needs the isolated service plus a slow fake provider) and the
-real-provider smoke (one bounded JSON request, one abort, one bad model) â€” both require `bun run kurisu:dev` and stay
+real-provider smoke (one bounded JSON request, one abort, one bad model) – both require `bun run kurisu:dev` and stay
 out of the repository. A's interface remains outside B1; B3 owns validation and durable chat.
 
 ## Milestone B3: validated, durable character dialogue
@@ -301,7 +301,7 @@ validation, storage and publication; execution remains a separate owner. The con
 [character-packs.md](character-packs.md); transport facts are in [provider-capabilities.md](provider-capabilities.md).
 
 A chat submission reserves one durable request key before dispatch. The model body is strict JSON (`segments` only,
-1â€“8 entries, bounded text and expression ids, no extra fields), while the runtime result carries the request,
+1—8 entries, bounded text and expression ids, no extra fields), while the runtime result carries the request,
 conversation, configuration revision, pack ref and stable segment ids. Unsupported expressions become the pack's own
 fallback. A structural failure gets one repair attempt with a bounded summary and the same identity and deadline; the
 malformed text is never echoed. A validated reply is persisted before the dialogue event is published. Failed,
