@@ -388,7 +388,7 @@ prompt documents. No template language, script, remote URL or approval rule is l
 | Path containment | Verified: manifests and prompts use lexical containment; relative, absolute, drive-relative and junction escapes rejected; asset open repeats realpath containment | `rejects every declared path that escapes the pack`, `rejects a junction that leaves the pack even though its lexical path stays inside` |
 | Prompt bounds and encoding | Verified: 32 KiB per file, 64 KiB total, invalid UTF-8 rejected, never truncated | `rejects an oversized prompt instead of truncating it`, `rejects prompts that are individually valid but exceed the total bound`, `rejects invalid UTF-8` |
 | Expression and fallback validation | Verified: own-key fallback membership; non-empty bounded ids; 64-expression limit | `rejects a fallback expression that is not an own key`, `validates every expression id and every declared asset path before prompt files are read` |
-| Local asset delivery | Verified: declared expression only; PNG signature and IHDR dimensions; 512 KiB raw and 4096 px limits; base64 reply; unknown/missing/unsupported/oversized art returns an explicit reason and fallback | `reads one declared PNG with dimensions and reports unavailable art explicitly`, `rejects unsupported, oversized and over-dimension art without throwing` |
+| Local asset delivery | Verified: declared expression only; structural PNG preflight (signature, IHDR dimensions, IDAT, IEND) rather than a pixel decode; 512 KiB raw and 4096 px limits; base64 reply; unknown/missing/unsupported/oversized art returns an explicit reason and declared fallback | `reads one declared PNG with dimensions and reports unavailable art explicitly`, `rejects unsupported, oversized and over-dimension art without throwing` |
 | Discovery is cheap and bounded | Verified: manifests read without prompt files; 512 entries per root, 64-pack inventory, deterministic order, `truncated` on overflow; invalid and unreadable packs skipped | `discovery` tests in `character/pack.test.ts` |
 | Effective roots | Verified: `KURISU_CHARACTERS_DIR` replaces the default root; a source run reads `cwd/characters`; a packaged build ignores the launch directory and selects only `resources/characters`; distinct matching packs stay ambiguous | `a packaged build ignores the launch directory while a source run uses it`, `KURISU_CHARACTERS_DIR is exclusive and the pack list reports truncation`, `a duplicated pack id/version is ambiguous and is never selected` |
 | Listing availability | Verified: invalid packs are listed with `available: false`; prompt readiness and asset availability are separate from pack availability; selection and `truncated` are returned | `character.test.ts`, `contract.test.ts` |
@@ -406,7 +406,8 @@ and bounds, and missing images intentionally do not block text chat.
 
 ## Cross-cutting verification (20 October 2026)
 
-- `bun test src/kurisu` from `packages/gui-extensions`: 214 pass, 0 fail across 8 files.
+- `bun test src/kurisu` from `packages/gui-extensions`: 215 pass, 0 fail across 8 files at the reviewed B4/B5 tip
+  `8e93004985`. The earlier B3 working tree recorded 214; the added commit's test accounts for the difference.
 - `bun typecheck` from `packages/gui-extensions`: pass.
 - `bun test electron-builder.config.test.ts` from `packages/desktop`: 7 pass, 0 fail (configuration contract only).
 - `bun run check` from the repository root: 35/35 turbo typecheck tasks successful; oxlint 0 errors with 1,309
@@ -491,3 +492,53 @@ This completes the controlled Agent-path check. B's character integration, voice
 packaging remain unverified. One existing UI count issue was observed while the write permission waited: a resolved
 question caused the card to say more requests were waiting despite only one pending permission. It did not affect
 ownership or the native decision and was left outside C's projection/recovery change.
+
+## Milestone B6+B7: conversation mode and live narration (21 October 2026)
+
+Fixture-verified on `dev2` at `9426cf9a94` plus this documentation change, after merging `origin/execution-closeout`
+(`d56cd22b88`) and resolving the five conflicts by combining A, B and C ownership: one execution owner, one character
+owner and A's companion. The branch is based on `origin/main` (`b33f2c35c9`), not an upstream branch.
+
+- **B6 controller:** `chat.ts` is the window's one Conversation controller. Panel, Home dialog and the summonable
+  companion share it. It submits only through `submitCharacterChat`, keeps a separate persisted `characterPending`
+  record, creates and selects a conversation before an empty-history send, merges events by conversation/request/message
+  identity, coalesces invalidations, pages backwards through `next`/`before` with an in-memory bound, and exposes an
+  explicit `fresh` id so restored or late hydration is silent. The view now has a real conversation selector, New/Delete,
+  Stop response and retry/discard for a lost admission reply.
+- **Settings and portraits:** provider id, model id and pack selection use the existing config IPC; no credential enters
+  the renderer. Portraits read `getCharacterAsset` for the selected pack's declared expression and fallback, construct
+  only the returned `image/png` data URL, cache a bounded number per pack version, and fall back to a text placeholder
+  after an IPC or decode failure. The old window-side manifest reader (`schema`/`fallback`) is gone; pack-defined
+  expression ids flow through the model, dialogue, portrait and stories.
+- **Presentation ownership:** main records the calling window itself for `claimCharacterPresentation`; a later visible
+  claim wins, a non-owner release is a no-op, window close clears ownership, and hidden views withdraw it. Only the owner
+  receives a `fresh` entry in the view, so a second window can read the same dialogue without revealing or playing it.
+- **B7 narrator:** `character/narration.ts` consumes C's existing snapshots and observations. Only a live, managed,
+  exactly associated, complete `commentary` at `phase: final` can request one live call. Partials, routine tools,
+  unknown/external/recovered text and child sessions never generate. One request is in flight, one bounded candidate is
+  replaceable, starts are at least five seconds apart, and a submission is capped at twelve calls. Chat keeps priority
+  for the shared two-call desktop cap by invalidating narration. Every result carries owner/config/pack/run/submission
+  and native source identity and is rejected after terminal execution, disconnect, pending interaction, new submission,
+  pack/model change, stop, target loss or unload. Live output decodes once with zero repair; invalid output is skipped.
+  Input reduction keeps pending-interaction, failure and incompleteness qualifiers independent of replaceable
+  commentary, and narration is skipped rather than dropping them.
+- **Read model and companion:** `getCharacterNarration` plus `characterNarrationChanged` expose explicit idle,
+  pending, ready, skipped, failed and invalidated states with fixed reasons. The companion view carries `ready` text as
+  available narration, never as `speaking`; final narration on report events is not implemented in this slice.
+
+| Check | Result |
+|---|---|
+| `bun typecheck` in `packages/gui-extensions` | Passed after the integration and B6/B7 changes |
+| `bun test src/kurisu` in `packages/gui-extensions` | **416 pass, 0 fail**, 22 files |
+| `bun run lint:changed origin/main` at the repository root | 0 problems across 99 changed files |
+| Foreground presentation through production registered methods | Owner transfer, non-owner release and clearing pass; events carry only view identity |
+| Live narration scheduling and invalidation | Eleven fixture tests cover eligibility, dedupe, flood replacement, five-second spacing, twelve-call budget, terminal/interaction/failure precedence, new submission reset, target/contention skips and configuration changes |
+| Storage degradation through reads | Reads with writes still disabled report `recovery-unwritten` and settle ownerless work in memory; restoring writes persists it and the same key is never re-sent |
+| Legacy B3 attribution | A reply without per-message config is attributed from its paired user request, never from the current selection; an unrecoverable record stays unknown |
+| PNG honesty | Real RGBA PNG fixtures are accepted; header-only, text and oversized art are rejected; an unavailable pack returns only its declared fallback or no fallback expression |
+
+**Not verified in this environment:** a real character provider/model run, the held-out Chat/Live evaluation, upstream
+cancellation tracing through a slow fake provider, installed-pack `resources/characters` reachability, and Storybook,
+component or app e2e rendering of the new conversation toolbar, portraits, cross-window freshness or two-window sound
+ownership. The unit suite proves the registered main boundary and pure narrator policy, not that the renderer applies
+them; those remain explicit gates. No paid provider request was made and no everyday service was touched.

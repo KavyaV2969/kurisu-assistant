@@ -344,6 +344,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
         if (PROMPT_REPAIRS.live !== 0) throw new Error("live narration must never repair")
 
+        if (signal.aborted) return
+
         const generated = await (input.generate ?? generateCharacterText)({
           endpoints: input.endpoints,
           server: input.server,

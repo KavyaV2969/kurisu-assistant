@@ -2,7 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { SegmentedControl, SegmentedControlItem } from "@opencode/ui/segmented-control"
 import { Spinner } from "@opencode/ui/spinner"
 import { Textarea } from "@opencode/ui/textarea"
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
+import { createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js"
 import { createLatest, useExtension, type SessionRef } from "../sdk"
 import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type RunCard } from "./agent"
 import type { ActivityLine } from "./activity"
@@ -653,9 +653,11 @@ export default function View(props: {
   const chat = props.chat
 
   // This visible view owns fresh reveal cues and sound while it is mounted; closing or hiding it withdraws that.
-  chat.clearFresh()
-  chat.claim()
-  onCleanup(() => chat.release())
+  onMount(() => {
+    chat.clearFresh()
+    chat.mount()
+  })
+  onCleanup(() => chat.unmount())
 
   // Reduced motion follows the system setting live; the listener goes with the view.
   const motion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")
@@ -896,7 +898,7 @@ export default function View(props: {
         onDelete: (conversation) => void chat.remove(conversation),
         onEarlier: () => void chat.earlier(),
       }}
-      chatPending={chat.pending()?.text}
+      chatPending={mode() === "chat" ? chat.pending()?.text : undefined}
       onRetryChat={() => chat.retry()}
       onDiscardChat={() => chat.discard()}
       onStopResponse={kurisu().status === "active" ? () => void chat.stop() : undefined}

@@ -64,9 +64,13 @@ export interface Chat {
   readonly fresh: Accessor<string | undefined>
   /** This window's view owns fresh presentation cues and sound. */
   readonly owned: Accessor<boolean>
+  /** Registers a mounted view and claims presentation for it. */
+  mount(): void
+  /** Withdraws one mounted view; presentation stays if another view in this window remains. */
+  unmount(): void
   /** Claims presentation for the mounted view, or refreshes its selected target. */
   claim(): void
-  /** Withdraws presentation when the view unmounts or hides. */
+  /** Withdraws presentation when the view hides. */
   release(): void
   /**
    * Sends text through main, creating and selecting a conversation first when none exists.
@@ -148,7 +152,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const [owned, setOwned] = createSignal(false)
   const [assets, setAssets] = createSignal<ReadonlyMap<string, Asset>>(new Map())
   const viewID = `view_${crypto.randomUUID()}`
-  let mounted = false
+  let mounts = 0
 
   // Reads are invalidated by a newer read or a selection change, so a late page never replaces newer state.
   let reads = 0
@@ -185,8 +189,6 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const claim = () => {
     const live = client()
 
-    mounted = true
-
     if (!live) return
 
     void live
@@ -201,15 +203,26 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   const release = () => {
     const live = client()
 
-    mounted = false
     setOwned(false)
 
     if (live)
       void live.releaseCharacterPresentation({ view: viewID }, { signal: ctx.signal }).catch(() => undefined)
   }
 
+  const mount = () => {
+    mounts += 1
+    claim()
+  }
+
+  const unmount = () => {
+    mounts = Math.max(0, mounts - 1)
+
+    if (mounts > 0) claim()
+    else release()
+  }
+
   const onVisibility = () => {
-    if (!mounted) return
+    if (mounts === 0) return
 
     if (visible()) claim()
     else release()
@@ -393,7 +406,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       setActive(target)
       await load(target, switched ? "replace" : "merge")
 
-      if (switched && mounted) claim()
+      if (switched && mounts > 0) claim()
     } finally {
       refreshing = false
 
@@ -445,6 +458,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   // One subscription per active main generation; hydration reruns when the coordinator reconnects.
   createKeyed(kurisu, (live) => {
     setError(undefined)
+
+    if (mounts > 0) claim()
     void hydrate(live)
 
     const remove = [
@@ -467,9 +482,14 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
           }
         }
 
-        if (change.reason === "deleted" && change.conversation === active()) {
-          resetView()
-          setMessages([])
+        if (change.reason === "deleted") {
+          // Invalidate every in-flight page read so a deleted conversation cannot be reinserted by a late answer.
+          selection += 1
+
+          if (change.conversation === active()) {
+            resetView()
+            setMessages([])
+          }
         }
 
         coalesce()
@@ -560,7 +580,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       setMessages([])
       setNext(undefined)
 
-      if (mounted) claim()
+      if (mounts > 0) claim()
     }
 
     const pending: PendingCharacterSend = {
@@ -593,6 +613,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     degraded,
     fresh,
     owned,
+    mount,
+    unmount,
     claim,
     release,
     send,
@@ -640,7 +662,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         setMessages([])
         await load(conversation, "replace")
 
-        if (mounted) claim()
+        if (mounts > 0) claim()
       } catch {
         if (!ctx.signal.aborted) setError(ctx.t("chat.selectFailed"))
       }
@@ -662,7 +684,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         setNext(undefined)
         void refresh()
 
-        if (mounted) claim()
+        if (mounts > 0) claim()
 
         return undefined
       } catch {

@@ -145,6 +145,12 @@ const nextSubmission = (): ExecutionSnapshot =>
     },
   })
 
+const disconnected = (): ExecutionSnapshot =>
+  Schema.decodeUnknownSync(ExecutionSnapshot)({
+    ...base,
+    connection: { state: "disconnected", since: 2 },
+  })
+
 const endpoints: ServerEndpoints = { get: () => undefined }
 
 const server = ServerId.make("sidecar")
@@ -277,7 +283,7 @@ describe("live narration", () => {
   })
 
   test("terminal execution, a pending interaction and a failed tool beat a delayed answer", async () => {
-    for (const change of ["terminal", "interaction", "failure"] as const) {
+    for (const change of ["terminal", "interaction", "failure", "disconnect"] as const) {
       const held = Promise.withResolvers<{ text: string; requestId: string }>()
       const host = harness({ answer: () => held.promise })
       host.owner.track(running())
@@ -288,6 +294,8 @@ describe("live narration", () => {
         host.owner.track(terminal())
 
       if (change === "interaction") host.owner.track(interaction())
+
+      if (change === "disconnect") host.owner.track(disconnected())
 
       if (change === "failure")
         host.owner.observe(
@@ -403,6 +411,34 @@ describe("live narration", () => {
     expect(host.prompts[0]).toContain("## Current factual constraints")
     expect(host.prompts[0]).toContain("CommandFailed")
     expect(host.prompts[0]).toContain("Do not claim that it succeeded")
+  })
+
+  test("chat priority aborts live work and never publishes it", async () => {
+    const held = Promise.withResolvers<{ text: string; requestId: string }>()
+    const host = harness({ answer: () => held.promise })
+    host.owner.track(running())
+    host.owner.observe(commentary("m1"))
+    await flush()
+
+    host.owner.yieldToChat()
+    held.resolve(reply())
+    await flush()
+    await flush()
+
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "invalidated", reason: "contended" })
+    expect(host.snapshots.some((item) => item.state === "ready")).toBe(false)
+  })
+
+  test("invalid live output is skipped without a repair request", async () => {
+    const host = harness({ answer: async () => reply("not json") })
+    host.owner.track(running())
+    host.owner.observe(commentary("m1"))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "skipped", reason: "invalid-output" })
+    expect(host.snapshots.some((item) => item.state === "ready")).toBe(false)
   })
 
   test("a configuration change invalidates current text and a delayed answer is not published", async () => {

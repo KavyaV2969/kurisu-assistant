@@ -138,10 +138,12 @@ prompt. JSON validity is not factual fidelity.
 3. aborts every in-flight character generation, because a reply written for the old persona must not be published;
 4. increments `characterConfig.revision` and publishes `characterConfigChanged`.
 
-A no-op selection of the same id/version changes nothing and does not invalidate output. There is no filesystem watcher
-for modified local packs: pack id/version content is treated as immutable for a live selection. Modified content is
-picked up by selecting another pack and back, or by restarting the extension; that real change aborts obsolete
-generation and publishes the new revision to every window.
+A no-op selection of the same id/version changes nothing and does not invalidate output. Pack id/version content is the
+supported unit of change: to change prompts or artwork, publish a new version and select it, which aborts obsolete
+generation and publishes the new revision to every window. In-place mutation of an already selected pack is unsupported
+and has no revision guarantee: each new chat and asset call loads the pack again, so an edited file can be seen without a
+selection change, while in-flight work is still guarded by the configuration revision it started under. There is no
+filesystem watcher; do not rely on editing a pack in place to propagate or to invalidate work.
 
 Capabilities are derived from the current configuration on every `getCharacterCapabilities` call; there is no separate
 capability store to keep in sync. `selectCharacterPack` replies `{ result: "selected", config }` or a tagged rejection:
@@ -153,7 +155,8 @@ untouched. There is no silent fallback to another pack.
 - `available`: whether the whole pack validates;
 - `expressions` and `fallbackExpression`: the renderer-safe inventory;
 - `promptReadiness`: separate core/chat/live/final availability;
-- `assetAvailability`: `available` when the fallback image can be read, otherwise `placeholder`;
+- `assetAvailability`: `available` when the declared fallback image passes the bounded structural PNG preflight,
+  otherwise `placeholder`. This is not a pixel decode; the renderer's image decode remains the final authority;
 - the current selection and discovery `truncated` flag.
 
 At chat time, an unavailable pack rejects the turn with
@@ -166,14 +169,18 @@ The renderer never receives a filesystem path or URL. `getCharacterAsset({ pack,
 
 1. resolves the identified pack and requires a unique match;
 2. looks up the manifest's own expression entry and repeats canonical containment;
-3. requires a regular file, PNG signature and IHDR dimensions;
+3. requires a regular file, PNG signature, IHDR dimensions, at least one IDAT chunk and the closing IEND;
 4. rejects files over 512 KiB or images over 4096 px in either dimension;
 5. returns bounded base64 PNG data plus size and dimensions.
 
-Base64 of 512 KiB stays below the 1 MiB IPC payload bound. Anything else returns `unavailable` with a reason and the
-pack's fallback expression. SVG, HTML, scripts, remote URLs and unknown expressions are never delivered as art. The
-renderer requests an expression, then the pack fallback, then shows a text placeholder. Load the visible/fallback
-portrait lazily; do not load all declared assets on listing. Release cached blobs when the selection changes.
+Base64 of 512 KiB stays below the 1 MiB IPC payload bound. The preflight is structural, not a pixel decode: corrupt
+image data still fails in the renderer and selects the fallback. Anything else returns `unavailable` with a reason and,
+when the pack's manifest could be read, its declared fallback expression. A completely unknown pack returns no
+`fallbackExpression` rather than inventing `neutral`. SVG, HTML, scripts, remote URLs and unknown expressions are never
+delivered as art. The renderer asks for the current expression, then the declared pack fallback, then shows a text
+placeholder. `view.tsx`/`portrait.tsx` load those two lazily through `getCharacterAsset`, cache a bounded number per pack
+version, and never retry a failed decode. Load the visible/fallback portrait only; do not load every declared asset on
+listing. A new selection changes the cache key, so a late answer for an old pack cannot become current.
 
 ## Content and limits
 
@@ -213,7 +220,8 @@ bounded failure summaries. `character.test.ts` drives the real Ipc: selection pe
 ids, invalid packs, `pack-unavailable` before provider dispatch, abort-on-selection and asset replies.
 `contract.test.ts` round-trips the tagged replies.
 
-**Not verified:** the packaged `resources/characters` path on an installed build, the pack picker and actual image
-rendering against A's components, and a real provider with the shipped prompts. `view.tsx` remains a placeholder.
-Bounded presentation preferences are deferred until A's supported controls exist; no pack may select providers, tools,
-approvals or execution policy. The held-out evaluation in [prompt-evaluation.md](prompt-evaluation.md) has not been run.
+**Not verified:** the packaged `resources/characters` path on an installed build, real rendering of the pack picker and
+portraits in Storybook or the app, and a real provider with the shipped prompts. The renderer wiring exists
+(`chat.ts`, `settings.tsx`, `portrait.tsx`), but this environment did not exercise it. No pack may select providers,
+tools, approvals or execution policy. The held-out evaluation in [prompt-evaluation.md](prompt-evaluation.md) has not
+been run.
