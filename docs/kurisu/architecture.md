@@ -598,7 +598,7 @@ The character runtime validates structure, text lengths, segment count and expre
 
 Use the pack's declared fallback expression when an expression is unsupported. Malformed output receives at most one bounded retry for chat/final narration; routine live narration can be skipped. The factual path remains available.
 
-Implemented for chat in B3: one strict JSON body (`segments` only), runtime-assigned segment ids, an own-key pack fallback, one bounded repair, a versioned durable conversation envelope, and publication only after persistence. The raw-text product IPC is retired; the existing transport stays private behind `submitCharacterChat`. The existing dialogue view's full integration, live/final narration, memory and speech remain later milestones.
+Implemented for chat in B3: one strict JSON body (`segments` only), runtime-assigned segment ids, an own-key pack fallback, one bounded repair, a versioned durable conversation envelope, and publication only after persistence. The raw-text product IPC is retired; the existing transport stays private behind `submitCharacterChat`. Bounded user memory (preferences, user-reported facts and pinned report references) is assembled as labelled chat context; live/final narration deliberately stays factual, and speech remains a later milestone.
 
 Begin with bounded non-streaming structured responses. Add validated segment streaming only if measured latency justifies the additional parser and cancellation complexity.
 

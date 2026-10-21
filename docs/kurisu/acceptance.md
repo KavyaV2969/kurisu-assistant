@@ -623,7 +623,63 @@ new bounded attempt after automatic exhaustion.
 cross-window freshness, the collapsed Chat path, the task-card narration and the matching peek; desktop storage delayed
 or failed during admission; two real windows; a real character provider/model Chat/Live/Final run and the held-out
 evaluation; upstream cancellation tracing through a slow local provider; installed `resources/characters` reachability;
-and packaged-app smoke. Narration text is rendered statically in the task card; the Silent/VN reveal and sound
-entitlement are not yet driven by narration freshness. The narrator still exposes the pre-existing `now`/`generate`
-injection parameters; durable coverage should move to the registered main boundary and the owning clock controls rather
-than expanding those seams.
+and packaged-app smoke. At the time of that review, narration text was rendered statically in the task card, the
+Silent/VN reveal and sound entitlement were not driven by narration freshness, and the narrator still exposed
+`now`/`generate` injection parameters. The closeout section below records their correction.
+
+## B closeout: runtime fixes and bounded memory (22 October 2026)
+
+Implemented on `b-closeout`, cut from the reviewed `dev2` tip `c49de558e9` (itself based on `origin/main`
+`b33f2c35c9`). This section records deterministic fixture evidence only.
+
+**Runtime fixes**
+
+- **Background final narration.** A task that finishes while another target is presented keeps its exact report
+  announcement. Presenting it again enqueues one automatic final attempt for that version inside the existing
+  two-version budget; leaving and returning never retries an attempted version, replays old text or builds a speech
+  backlog. The snapshot's own `report` status is recorded too, so a missed observation cannot lose it.
+- **No production test seams.** `createNarration` no longer accepts `now` or `generate`. Coverage drives the real
+  generate route through a loopback `Bun.serve` fixture and controls the five-second interval, final deadline and
+  supersession with fake timers.
+- **Companion isolation.** `companion.track` and `companion.observe` now fail inside the main boundary like the
+  narrator, so an adapter fault cannot stop `executionChanged` or `observation` from reaching windows.
+- **Narration presentation.** A `ready` narration event in the window that owns presentation now drives the same
+  reveal, skip, blip and portrait-expression path as a fresh chat reply. Snapshot reads, restored views and other
+  windows remain silent; a changing target clears the fresh marker.
+- **Honest capabilities.** `toolsExposed` is `unknown`, not `verified`: the generate route's request shape has no
+  tools, but upstream provider exposure is still open B1 evidence.
+
+**Bounded memory (brief B8)**
+
+- `Store.main` keeps a raw versioned envelope (`character/memory.ts`). An unreadable envelope is preserved and never
+  decoded as an empty store.
+- Preferences, user-reported facts and pinned report references are distinct tagged records with provenance and
+  `global`/`pack`/`conversation` scope. The model never writes memory.
+- Chat prompts gain labelled, bounded sections. Selection is deterministic: narrowest scope first, then newest.
+  Report references carry their captured age and exact verification limits and are marked stale by age or a newer
+  known version. If the prompt is tight, report references reduce first, then reported facts, then preferences; the
+  current message, application rules and core/mode prompts are never cut.
+- Caps are 24 records per kind, 64 in total, 512 UTF-16 code units per stored text, and the existing 64 conversations
+  with 256 messages each. Trimming removes the oldest record for the crowded kind.
+- Contract operations are `listCharacterMemory`, `upsertCharacterPreference`, `rememberCharacterFact`,
+  `deleteCharacterMemory`, `pinCharacterReport` and `unpinCharacterReport`; `characterMemoryChanged` carries identity
+  only. Conversation-scoped records are removed with their conversation.
+- A failed write rejects that write, marks list replies `degraded: "storage-failure"`, and never blocks chat or
+  execution. Pinning requires the exact report id and version still to be readable; a newer version is never
+  substituted.
+
+| Check | Result |
+|---|---|
+| `bun typecheck` in `packages/gui-extensions` | Pass |
+| `bun test src/kurisu` in `packages/gui-extensions` | **456 pass, 0 fail**, 26 files, 1,318 assertions |
+| Changed-file lint from the repository root | 0 problems across 106 changed files |
+| Background final narration | Cases cover a report announced while another target is presented, one attempt when that task returns, no retry after success, and no retry after a failed attempt |
+| Live interval and final deadline | Fake-timer cases prove a queued candidate waits five seconds and a final attempt skips at 45 seconds |
+| Bounded memory store | Cases cover scope selection, provenance, deletion, stale age and newer version, per-kind/per-section budgets, unreadable envelope preservation, write failure and absence of transcript fields |
+| Registered main boundary | Cases prove a preference reaches the next chat prompt and disappears after delete, scopes must exist, a failed write does not block chat, an unreadable store remains unreadable, and pinning an unknown report is rejected |
+
+**Still pending, not claimed:** the later milestone's speech host and TTS/STT, settings/privacy/operations controls,
+component and two-window renderer evidence, real-provider and held-out evaluation, packaged-pack reachability, upstream
+cancellation evidence, and the B11 integrated acceptance run. Narrator coverage currently exercises the real transport
+and main-owned store through `createNarration` rather than the full `setup(...)` harness; the `setup` path is covered for
+memory and chat, not yet for every narration race.

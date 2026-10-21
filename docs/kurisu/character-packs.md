@@ -3,7 +3,9 @@
 Status: implemented in `packages/gui-extensions/src/kurisu/character/pack.ts`, `prompts.ts`, `dialogue.ts` and the
 `Kurisu` Ipc. B3 adds validated, durable chat on top of this runtime. B4 defines the distinct Chat/Live/Final inputs and
 the shared truthfulness rules. B6 is Conversation Mode, B7 live narration, B8 final narration over exact report
-versions, and B9 the shared Chat/Live/Final scheduler; memory (B11) and speech (B12) remain outside these milestones.
+versions, and B9 the shared Chat/Live/Final scheduler. Bounded contextual memory (the brief's B8; previously deferred
+here as B11) uses the separate `character/memory.ts` envelope: preferences, user-reported facts and pinned report
+references stay distinct, scoped, bounded and labelled. Speech (B12) remains outside these milestones.
 
 ## What a pack is
 
