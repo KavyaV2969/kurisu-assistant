@@ -1,14 +1,20 @@
 import type { BrowserWindow } from "electron"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import type { CompanionView, Forwarded, LauncherReply, LauncherSubmission, SharedConfiguration } from "./contract"
-import { centre } from "./placement"
+import { beside, centre, keepInside, type Rect } from "./placement"
 import { trayIcon, trayIconWaiting } from "./tray-icon"
 
 /** The summonable companion's sizes, DIPs (SPEC.md §3.5). */
 export const launcherSizes = {
-  collapsed: { width: 640, height: 76 },
+  collapsed: { width: 780, height: 76 },
   expanded: { width: 960, height: 600 },
 } as const
+
+/** The smallest the user can resize the expanded companion to, DIPs. */
+export const expandedMinimum = { width: 520, height: 380 } as const
+
+/** The command bar stretches sideways only, between these widths, DIPs. */
+export const collapsedWidths = { minimum: 560, maximum: 1400 } as const
 
 /** The default global shortcut (PROGRESS.md Phase 4b plan; a setting comes with Phase 8). */
 export const summonShortcut = "Control+Alt+K"
@@ -45,8 +51,15 @@ export interface LauncherInput {
 export interface Launcher {
   /** Hidden, collapsed or expanded. */
   state(): LauncherState
-  /** Shows the command bar on the display under the pointer and focuses it. */
-  summon(): void
+  /**
+   * Shows the command bar and focuses it: next to `anchor` when the taskbar character summoned it, else where the user
+   * last left it, else centred on the display under the pointer.
+   *
+   * @param anchor - The summoning character's screen bounds.
+   */
+  summon(anchor?: Rect): void
+  /** The launcher's window while it exists, for menus shown over it. */
+  window(): BrowserWindow | undefined
   /**
    * Shows how many requests wait for the user on the tray icon and tooltip, so they stay discoverable while every
    * companion window is hidden.
@@ -112,6 +125,8 @@ export function createLauncher(input: LauncherInput): Launcher {
   // Each app window's new-task configuration; launcher submissions go to the last focused one.
   const configurations = new Map<number, SharedConfiguration>()
   const target = () => input.windows.focused() ?? input.windows.list()[0]
+  // Where the user last left each size, so moving or resizing the companion sticks for this session.
+  const placed = new Map<"collapsed" | "expanded", Rect>()
 
 
   const set = (next: LauncherState) => {
@@ -128,10 +143,42 @@ export function createLauncher(input: LauncherInput): Launcher {
     return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
   }
 
-  const resize = (window: BrowserWindow, next: "collapsed" | "expanded") => {
+  // The bar is a floating launcher above everything that stretches sideways; the expanded companion is an ordinary
+  // resizable window the user can move, put behind the app or bring back, so it never covers another conversation.
+  const resize = (window: BrowserWindow, next: "collapsed" | "expanded", anchor?: Rect) => {
     const current = area()
+    const expanded = next === "expanded"
+    const height = launcherSizes.collapsed.height
 
-    if (current) window.setBounds(centre(current, launcherSizes[next]))
+    window.setAlwaysOnTop(!expanded)
+    window.setResizable(true)
+    // Double-clicking a drag region maximises a frameless window; only the expanded companion should do that.
+    window.setMaximizable(expanded)
+    window.setMinimumSize(
+      expanded ? expandedMinimum.width : collapsedWidths.minimum,
+      expanded ? expandedMinimum.height : height,
+    )
+    // Unbounded while expanded; the bar keeps its height so only its width changes.
+    window.setMaximumSize(expanded ? 0 : collapsedWidths.maximum, expanded ? 0 : height)
+
+    if (!current) return
+
+    const remembered = placed.get(next)
+
+    const bounds = anchor
+      ? beside(current, anchor, { width: placed.get("collapsed")?.width ?? launcherSizes.collapsed.width, height })
+      : remembered
+        ? keepInside(current, remembered)
+        : centre(current, launcherSizes[next])
+
+    window.setBounds(bounds)
+  }
+
+  // Records where the user moves or resizes the window, per size. `will-move` and `will-resize` fire for the user's own
+  // drags only, never for the bounds this launcher sets.
+  const remember = (bounds: Rect) => {
+    if (state === "hidden") return
+    placed.set(state, bounds)
   }
 
   const ensure = () => {
@@ -150,6 +197,8 @@ export function createLauncher(input: LauncherInput): Launcher {
     })
 
     surface = opened
+    opened.window.on("will-move", (_event, bounds) => remember(bounds))
+    opened.window.on("will-resize", (_event, bounds) => remember(bounds))
     // The command bar is a launcher: it goes away when the user clicks elsewhere. The expanded companion stays.
     opened.window.on("blur", () => {
       if (state === "collapsed") dismiss()
@@ -163,11 +212,11 @@ export function createLauncher(input: LauncherInput): Launcher {
     return opened
   }
 
-  const summon = () => {
+  const summon = (anchor?: Rect) => {
     const opened = ensure()
 
     if (!opened) return
-    resize(opened.window, "collapsed")
+    resize(opened.window, "collapsed", anchor)
     set("collapsed")
     opened.show()
     opened.window.focus()
@@ -213,11 +262,11 @@ export function createLauncher(input: LauncherInput): Launcher {
     })
 
     // Another app may own the shortcut; the tray says so and still summons.
-    shortcut = globalShortcut.register(summonShortcut, toggle)
+    shortcut = globalShortcut.register(summonShortcut, () => toggle())
 
     const menu = () =>
       Menu.buildFromTemplate([
-        { label: input.t("companion.tray.summon"), click: summon },
+        { label: input.t("companion.tray.summon"), click: () => summon() },
         {
           label: input.t("companion.tray.taskbar"),
           type: "checkbox",
@@ -239,7 +288,7 @@ export function createLauncher(input: LauncherInput): Launcher {
 
     tray = new Tray(nativeImage.createFromDataURL(trayIcon))
     refreshTray()
-    tray.on("click", summon)
+    tray.on("click", () => summon())
     // Built when opened, so the checkboxes show the current choices.
     tray.on("right-click", () => tray?.popUpContextMenu(menu()))
   }
@@ -258,6 +307,7 @@ export function createLauncher(input: LauncherInput): Launcher {
   return {
     state: () => state,
     summon,
+    window: () => surface?.window,
     waiting(count) {
       if (count === pending) return
       pending = count

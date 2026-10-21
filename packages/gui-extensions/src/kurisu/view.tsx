@@ -309,6 +309,7 @@ export function Stage(props: StageProps) {
           failed={(value) => props.character.failed(value)}
           ensure={(value) => props.character.ensure(value)}
           onFailed={(value) => props.character.onAssetFailed(value)}
+          beats={shown().presentation === "vn" ? (listener) => props.blips.onBeat(listener) : undefined}
         />
       )}
     </Show>
@@ -592,7 +593,7 @@ export function Stage(props: StageProps) {
           <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`expression.${expression()}`)}</span>
         </aside>
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex shrink-0 items-center gap-2 border-b border-v2-border-border-muted px-4 py-2">
+          <header class="kurisu-drag flex shrink-0 items-center gap-2 border-b border-v2-border-border-muted px-4 py-2">
             <span class="min-w-0 flex-1 truncate text-12-regular text-v2-text-text-muted">{props.title}</span>
             {props.actions}
           </header>

@@ -28,7 +28,8 @@ const layout: Readonly<Record<CompanionView["edge"], string>> = {
  * The taskbar companion surface (SPEC.md §3.1): the character, driven by main's state machine through the companion
  * Ipc. The window ignores clicks except over the character: the pointer is tracked through forwarded mouse moves and
  * main is told when it enters or leaves `getHitArea()`. Resting on the character opens the peek card; right-click opens
- * main's menu; a click acknowledges the character and summons the command bar (the quick bubble arrives in Phase 4).
+ * main's menu; a click acknowledges the character and opens the command bar beside it, the primary way in. Alt+drag
+ * moves the character anywhere on screen and the spot is kept.
  */
 export default function Taskbar(props: {
   companion: Accessor<Live<Client>>
@@ -40,6 +41,13 @@ export default function Taskbar(props: {
   let timer: ReturnType<typeof setTimeout> | undefined
   const [over, setOver] = createSignal(false)
   const [peeking, setPeeking] = createSignal(false)
+  // An Alt-drag in progress: where the pointer grabbed the window, relative to its top-left, and whether it moved.
+  let drag: { readonly dx: number; readonly dy: number; readonly pointer: number; moved: boolean } | undefined
+  // A move waiting for the next frame, so a fast drag sends at most one position per frame.
+  let frame: number | undefined
+  let next: { readonly x: number; readonly y: number } | undefined
+  // The click that ends a drag is not a summon.
+  let suppressClick = false
 
   const client = () => {
     const live = props.companion()
@@ -61,8 +69,55 @@ export default function Taskbar(props: {
       .catch(() => undefined)
   }
 
+  const flush = () => {
+    frame = undefined
+    const point = next
+
+    if (point)
+      void client()
+        ?.move(point)
+        .catch(() => undefined)
+  }
+
+  // Alt+press on the character picks it up; the pointer is captured so a fast drag never slips off the window.
+  const grab = (event: PointerEvent) => {
+    if (!event.altKey || event.button !== 0 || !character) return
+    event.preventDefault()
+    character.setPointerCapture(event.pointerId)
+    drag = { dx: event.screenX - window.screenX, dy: event.screenY - window.screenY, pointer: event.pointerId, moved: false }
+    setPeeking(false)
+    renderer?.setGrabbed(true)
+  }
+
+  const carry = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.pointer) return
+    drag.moved = true
+    next = { x: event.screenX - drag.dx, y: event.screenY - drag.dy }
+    frame ??= requestAnimationFrame(flush)
+  }
+
+  const drop = (event: PointerEvent) => {
+    const current = drag
+
+    if (!current || event.pointerId !== current.pointer) return
+    drag = undefined
+    renderer?.setGrabbed(false)
+
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    frame = undefined
+
+    if (!current.moved) return
+    // A drop is a move, not a click: the click that follows must not open the command bar.
+    suppressClick = true
+    void client()
+      ?.moved({ x: event.screenX - current.dx, y: event.screenY - current.dy })
+      .catch(() => undefined)
+  }
+
   // The hit area is relative to the renderer's own element, so the pointer is measured against that element too.
   const track = (event: MouseEvent) => {
+    if (drag) return
+
     if (!renderer || !character) return
     const bounds = character.getBoundingClientRect()
     hover(inside(renderer.getHitArea(), event.clientX - bounds.left, event.clientY - bounds.top))
@@ -89,6 +144,7 @@ export default function Taskbar(props: {
   document.addEventListener("mouseleave", leave)
 
   onCleanup(() => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
     clearTimeout(timer)
     motion.removeEventListener("change", syncMotion)
     document.removeEventListener("mousemove", track)
@@ -107,6 +163,12 @@ export default function Taskbar(props: {
       </Show>
       <div
         ref={character}
+        class="touch-none"
+        title={props.name}
+        onPointerDown={grab}
+        onPointerMove={carry}
+        onPointerUp={drop}
+        onPointerCancel={drop}
         onContextMenu={(event) => {
           event.preventDefault()
           setPeeking(false)
@@ -114,8 +176,14 @@ export default function Taskbar(props: {
             ?.menu()
             .catch(() => undefined)
         }}
-        onClick={() => {
-          // Acknowledges the character, and summons the command bar until the quick bubble (Phase 4) exists.
+        onClick={(event) => {
+          if (suppressClick || event.altKey) {
+            suppressClick = false
+
+            return
+          }
+
+          // Acknowledges the character and opens the command bar beside it: the primary way in.
           const current = client()
 
           void current?.input({ type: "NOTICED" }).catch(() => undefined)

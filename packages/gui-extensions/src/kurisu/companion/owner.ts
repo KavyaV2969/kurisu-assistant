@@ -4,11 +4,11 @@ import type { CharacterNarration, ExecutionSnapshot, Observation, RunId, Submiss
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
 import { defaults } from "./config"
-import type { CompanionPrefs, CompanionView, Forwarded, OpenRequest, WindowEvent } from "./contract"
+import type { CompanionPrefs, CompanionView, Forwarded, OpenRequest, Point, WindowEvent } from "./contract"
 import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
 import type { Native } from "./native"
-import { place, type Edge } from "./placement"
+import { keepInside, place, type Edge } from "./placement"
 import { fromObservation, fromSnapshot } from "./source-execution"
 import { batteryFrom, cpuPercent, cpuTimes, isQuiet, memoryPercent, type CpuTimes } from "./system"
 import { createLauncher, type Launcher } from "./summon"
@@ -97,11 +97,31 @@ export interface Companion {
    */
   pointer(window: number, inside: boolean): void
   /**
-   * Shows the context menu over the calling companion window.
+   * Shows the context menu over the calling companion window: the taskbar character or the command bar.
    *
    * @param window - The calling window's id.
    */
   menu(window: number): void
+  /**
+   * Moves the taskbar character's window while the user Alt-drags it.
+   *
+   * @param window - The calling window's id; anything but the taskbar window is ignored.
+   * @param point - The window's new top-left, DIPs.
+   */
+  move(window: number, point: Point): void
+  /**
+   * The user dropped the taskbar character: keep it on screen and remember the spot.
+   *
+   * @param window - The calling window's id; anything but the taskbar window is ignored.
+   * @param point - The window's top-left, DIPs.
+   */
+  moved(window: number, point: Point): void
+  /**
+   * Summons the command bar: next to the taskbar character when that is the caller, else as the shortcut does.
+   *
+   * @param window - The calling window's id.
+   */
+  summonFrom(window: number): void
   /**
    * Switches the taskbar companion on or off.
    *
@@ -213,14 +233,28 @@ export function createCompanion(input: CompanionInput): Companion {
     if (waiting.size !== before) launcher.waiting(waiting.size)
   }
 
-  // Places the window and publishes a new taskbar edge, so the surface lays the character and card out against it.
+  // Places the window and publishes a new taskbar edge, so the surface lays the character and card out against it. A
+  // spot the user dragged it to wins over the taskbar corner, kept inside its display's work area.
   const apply = (window: BrowserWindow, screen: Electron.Screen) => {
-    const placement = place(screen.getPrimaryDisplay(), taskbarSize)
+    const placement = placeTaskbar(screen)
     window.setBounds(placement.bounds)
 
     if (placement.edge === edge) return
     edge = placement.edge
     publish()
+  }
+
+  const placeTaskbar = (screen: Electron.Screen) => {
+    const saved = input.prefs.value.position
+
+    if (!saved) return place(screen.getPrimaryDisplay(), taskbarSize)
+
+    const display = screen.getDisplayNearestPoint({ x: Math.round(saved.x), y: Math.round(saved.y) })
+
+    return {
+      edge: place(display, taskbarSize).edge,
+      bounds: keepInside(display.workArea, { x: saved.x, y: saved.y, ...taskbarSize }),
+    }
   }
 
   const reposition = () => {
@@ -317,7 +351,7 @@ export function createCompanion(input: CompanionInput): Companion {
     // Switched off, closed or opened again while Electron loaded.
     if (surface || input.signal.aborted || !input.prefs.value.enabled) return
     const screen = electron.screen
-    const placement = place(screen.getPrimaryDisplay(), taskbarSize)
+    const placement = placeTaskbar(screen)
     edge = placement.edge
 
     const opened = input.surfaces.open({
@@ -390,7 +424,9 @@ export function createCompanion(input: CompanionInput): Companion {
       surface.window.setIgnoreMouseEvents(!inside, { forward: true })
     },
     menu(window) {
-      if (surface?.window.id !== window || !electron) return
+      const over = surface?.window.id === window ? surface.window : launcher.window()
+
+      if (over?.id !== window || !electron) return
       const { app, Menu } = electron
 
       Menu.buildFromTemplate([
@@ -408,7 +444,25 @@ export function createCompanion(input: CompanionInput): Companion {
         // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
         // observing until the next start. Not yet verified end to end.
         { label: input.t("companion.menu.quit"), click: () => app.quit() },
-      ]).popup({ window: surface.window })
+      ]).popup({ window: over })
+    },
+    move(window, point) {
+      if (surface?.window.id !== window) return
+      surface.window.setPosition(Math.round(point.x), Math.round(point.y))
+    },
+    moved(window, point) {
+      if (surface?.window.id !== window || !electron) return
+      const display = electron.screen.getDisplayNearestPoint({ x: Math.round(point.x), y: Math.round(point.y) })
+      const bounds = keepInside(display.workArea, { x: point.x, y: point.y, ...taskbarSize })
+
+      input.prefs.update((draft) => {
+        draft.position = { x: bounds.x, y: bounds.y }
+      })
+      reposition()
+    },
+    summonFrom(window) {
+      if (surface?.window.id === window) launcher.summon(surface.window.getBounds())
+      else launcher.summon()
     },
     setEnabled(enabled) {
       input.prefs.update((draft) => {

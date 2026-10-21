@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { centre, place, taskbarEdge, type DisplayArea } from "./placement"
+import { beside, centre, keepInside, place, taskbarEdge, type DisplayArea } from "./placement"
 
 const size = { width: 160, height: 160 }
 
@@ -103,5 +103,32 @@ describe("centre", () => {
       width: 768,
       height: 528,
     })
+  })
+})
+
+describe("keepInside", () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1032 }
+
+  test("leaves a window that fits where it is and pulls a dragged-off one back by the least distance", () => {
+    expect(keepInside(area, { x: 100, y: 200, width: 300, height: 240 })).toEqual({ x: 100, y: 200, width: 300, height: 240 })
+    expect(keepInside(area, { x: 1800, y: -50, width: 300, height: 240 })).toEqual({ x: 1620, y: 0, width: 300, height: 240 })
+    expect(keepInside(area, { x: -400, y: 1000, width: 300, height: 240 })).toEqual({ x: 0, y: 792, width: 300, height: 240 })
+  })
+
+  test("a window larger than the area is pinned to its top-left", () => {
+    expect(keepInside(area, { x: 50, y: 50, width: 4000, height: 2000 })).toEqual({ x: 0, y: 0, width: 4000, height: 2000 })
+  })
+})
+
+describe("beside", () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1032 }
+  const bar = { width: 640, height: 76 }
+
+  test("opens above the character with right edges aligned", () => {
+    expect(beside(area, { x: 1600, y: 780, width: 300, height: 240 }, bar)).toEqual({ x: 1260, y: 696, width: 640, height: 76 })
+  })
+
+  test("opens below a character at the top of the screen, and stays on screen near the left edge", () => {
+    expect(beside(area, { x: 10, y: 10, width: 300, height: 240 }, bar)).toEqual({ x: 0, y: 258, width: 640, height: 76 })
   })
 })

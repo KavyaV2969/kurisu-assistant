@@ -267,6 +267,8 @@ export function TaskCard(props: {
   // Facts may be old while KURISU is not connected to the run's server; say when they were last seen.
   const stale = () => props.run.connection !== "connected" || props.run.status === "unknown"
   const [pinNotice, setPinNotice] = createSignal<string>()
+  // Folded to its status line so the conversation keeps the room; waiting requests stay visible either way.
+  const [folded, setFolded] = createSignal(false)
 
   // Pins this exact report version into the character's memory, with its limits; never a newer substitute.
   const pin = async (report: Report) => {
@@ -289,13 +291,24 @@ export function TaskCard(props: {
 
   return (
     <section
-      class="mx-4 mt-3 flex shrink-0 flex-col gap-1.5 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
+      class="mx-4 mt-3 flex max-h-[40vh] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2"
       aria-label={ctx.t("task.label")}
     >
       <div class="flex items-center justify-between gap-2">
-        <span class="truncate text-13-regular" data-status={props.run.status}>
-          {ctx.t(`run.status.${props.run.status}`)}
-        </span>
+        <button
+          type="button"
+          class="flex min-w-0 items-center gap-1.5 text-start"
+          aria-expanded={!folded()}
+          title={folded() ? ctx.t("task.unfold") : ctx.t("task.fold")}
+          onClick={() => setFolded((value) => !value)}
+        >
+          <span aria-hidden="true" class="text-12-regular text-v2-text-text-muted">
+            {folded() ? "▸" : "▾"}
+          </span>
+          <span class="truncate text-13-regular" data-status={props.run.status}>
+            {ctx.t(`run.status.${props.run.status}`)}
+          </span>
+        </button>
         <Show when={props.run.interruptible && props.onInterrupt}>
           {(stop) => (
             <Button size="small" variant="danger" disabled={props.stopping} onClick={() => stop()()}>
@@ -304,43 +317,45 @@ export function TaskCard(props: {
           )}
         </Show>
       </div>
-      <ConfigurationLine configuration={props.run.configuration} />
-      <Show when={props.run.error}>
-        {(error) => (
+      <Show when={!folded()}>
+        <ConfigurationLine configuration={props.run.configuration} />
+        <Show when={props.run.error}>
+          {(error) => (
+            <span class="text-12-regular text-text-danger-base" role="alert">
+              {error()}
+            </span>
+          )}
+        </Show>
+        <Show when={props.run.status === "completed"}>
+          <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.unverified")}</span>
+        </Show>
+        <Show when={props.run.divergent.length > 0}>
           <span class="text-12-regular text-text-danger-base" role="alert">
-            {error()}
+            {ctx.t("run.divergent", { fields: props.run.divergent.join(", ") })}
           </span>
-        )}
+        </Show>
+        <Show when={props.run.interruption}>
+          {(stop) => <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`run.interruption.${stop()}`)}</span>}
+        </Show>
+        <Show when={stale()}>
+          <span class="text-12-regular text-v2-text-text-muted">
+            {ctx.t("run.observed", {
+              connection: ctx.t(`run.connection.${props.run.connection}`),
+              time: time(locale(), props.run.observedAt),
+            })}
+          </span>
+        </Show>
+        <ActivityList lines={props.activity} />
+        <NarrationLine
+          narration={props.narration}
+          name={props.name}
+          presentation={props.presentation}
+          reveal={props.reveal}
+          reducedMotion={props.reducedMotion}
+          blips={props.blips}
+          onExpression={props.onNarrationExpression}
+        />
       </Show>
-      <Show when={props.run.status === "completed"}>
-        <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.unverified")}</span>
-      </Show>
-      <Show when={props.run.divergent.length > 0}>
-        <span class="text-12-regular text-text-danger-base" role="alert">
-          {ctx.t("run.divergent", { fields: props.run.divergent.join(", ") })}
-        </span>
-      </Show>
-      <Show when={props.run.interruption}>
-        {(stop) => <span class="text-12-regular text-v2-text-text-muted">{ctx.t(`run.interruption.${stop()}`)}</span>}
-      </Show>
-      <Show when={stale()}>
-        <span class="text-12-regular text-v2-text-text-muted">
-          {ctx.t("run.observed", {
-            connection: ctx.t(`run.connection.${props.run.connection}`),
-            time: time(locale(), props.run.observedAt),
-          })}
-        </span>
-      </Show>
-      <ActivityList lines={props.activity} />
-      <NarrationLine
-        narration={props.narration}
-        name={props.name}
-        presentation={props.presentation}
-        reveal={props.reveal}
-        reducedMotion={props.reducedMotion}
-        blips={props.blips}
-        onExpression={props.onNarrationExpression}
-      />
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
           <For each={props.run.interactions}>
@@ -353,49 +368,51 @@ export function TaskCard(props: {
       <Show when={props.run.interactionTotal > props.run.interactions.length && props.run.interactions.length > 0}>
         <span class="text-12-regular text-v2-text-text-muted">{ctx.t("run.interactions.more")}</span>
       </Show>
-      <div class="flex flex-wrap items-center gap-x-3 text-12-regular text-v2-text-text-muted">
-        <span>{ctx.t(`run.report.${props.run.report}`)}</span>
-        <Show when={props.run.gaps > 0}>
-          <span>{ctx.plural("run.gaps", props.run.gaps)}</span>
+      <Show when={!folded()}>
+        <div class="flex flex-wrap items-center gap-x-3 text-12-regular text-v2-text-text-muted">
+          <span>{ctx.t(`run.report.${props.run.report}`)}</span>
+          <Show when={props.run.gaps > 0}>
+            <span>{ctx.plural("run.gaps", props.run.gaps)}</span>
+          </Show>
+          <Show when={(props.run.report === "ready" || props.run.report === "incomplete") && props.onReport}>
+            {(toggle) => (
+              <button
+                type="button"
+                class="ms-auto text-v2-text-text-base underline-offset-2 hover:underline"
+                aria-expanded={props.report.state !== "hidden"}
+                onClick={() => toggle()()}
+              >
+                {props.report.state === "hidden" ? ctx.t("report.show") : ctx.t("report.hide")}
+              </button>
+            )}
+          </Show>
+        </div>
+        <Show when={props.report.state === "loading"}>
+          <span class="text-12-regular text-v2-text-text-muted" role="status">
+            {ctx.t("report.loading")}
+          </span>
         </Show>
-        <Show when={(props.run.report === "ready" || props.run.report === "incomplete") && props.onReport}>
-          {(toggle) => (
-            <button
-              type="button"
-              class="ms-auto text-v2-text-text-base underline-offset-2 hover:underline"
-              aria-expanded={props.report.state !== "hidden"}
-              onClick={() => toggle()()}
-            >
-              {props.report.state === "hidden" ? ctx.t("report.show") : ctx.t("report.hide")}
-            </button>
+        <Show when={props.report.state === "message" ? props.report.text : undefined}>
+          {(text) => <span class="text-12-regular text-v2-text-text-muted">{text()}</span>}
+        </Show>
+        <Show when={props.report.state === "shown" ? props.report.report : undefined}>
+          {(report) => (
+            <>
+              <ReportView
+                report={report()}
+                latest={latestVersion(report(), props.run)}
+                session={props.session}
+                onRefresh={() => props.onRefreshReport()}
+              />
+              <div class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+                <Button size="small" variant="ghost" onClick={() => void pin(report())}>
+                  {ctx.t("report.pin")}
+                </Button>
+                <Show when={pinNotice()}>{(message) => <span role="status">{message()}</span>}</Show>
+              </div>
+            </>
           )}
         </Show>
-      </div>
-      <Show when={props.report.state === "loading"}>
-        <span class="text-12-regular text-v2-text-text-muted" role="status">
-          {ctx.t("report.loading")}
-        </span>
-      </Show>
-      <Show when={props.report.state === "message" ? props.report.text : undefined}>
-        {(text) => <span class="text-12-regular text-v2-text-text-muted">{text()}</span>}
-      </Show>
-      <Show when={props.report.state === "shown" ? props.report.report : undefined}>
-        {(report) => (
-          <>
-            <ReportView
-              report={report()}
-              latest={latestVersion(report(), props.run)}
-              session={props.session}
-              onRefresh={() => props.onRefreshReport()}
-            />
-            <div class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
-              <Button size="small" variant="ghost" onClick={() => void pin(report())}>
-                {ctx.t("report.pin")}
-              </Button>
-              <Show when={pinNotice()}>{(message) => <span role="status">{message()}</span>}</Show>
-            </div>
-          </>
-        )}
       </Show>
     </section>
   )

@@ -155,8 +155,22 @@ export default function Launcher(props: {
 
   const session = () => submitter.shown()?.session
 
+  // A fresh button per place it appears: the bar and the expanded header are never shown together.
+  const menu = () => (
+    <Button
+      type="button"
+      variant="ghost"
+      size="small"
+      title={ctx.t("companion.launcher.menu.title")}
+      onClick={() => call((client) => client.menu())}
+    >
+      {ctx.t("companion.launcher.menu")}
+    </Button>
+  )
+
   const actions = (
     <>
+      {menu()}
       <Button
         type="button"
         variant="ghost"
@@ -210,7 +224,8 @@ export default function Launcher(props: {
                 )}
               </Show>
               <form
-                class="flex h-[68px] shrink-0 items-center gap-3 px-3"
+                class="kurisu-drag flex h-[68px] shrink-0 items-center gap-3 px-3"
+                title={ctx.t("companion.launcher.drag")}
                 onSubmit={(event) => {
                   event.preventDefault()
                   void send()
@@ -251,6 +266,7 @@ export default function Launcher(props: {
                 <Button type="button" variant="ghost" size="small" onClick={() => call((client) => client.expand())}>
                   {ctx.t("companion.launcher.expand")}
                 </Button>
+                {menu()}
                 <Button type="button" variant="ghost" size="small" onClick={() => call((client) => client.dismiss())}>
                   {ctx.t("companion.launcher.close")}
                 </Button>

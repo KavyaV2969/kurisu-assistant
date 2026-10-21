@@ -55,6 +55,9 @@ const badges: Readonly<Record<Overlay, string>> = {
   low_battery: "🪫",
 }
 
+// Startled at being picked up: the face while the user Alt-drags the character.
+const grabbedFace = "😳"
+
 const empty: HitArea = { x: 0, y: 0, width: 0, height: 0 }
 
 /**
@@ -75,11 +78,14 @@ export function PlaceholderRenderer(props: {
   const [overlays, setOverlays] = createSignal<readonly Overlay[]>([])
   const [mouth, setMouth] = createSignal(0)
   const [reduced, setReduced] = createSignal(false)
+  const [grabbed, setGrabbed] = createSignal(false)
   let disposed = false
   let root: HTMLDivElement | undefined
   let face: HTMLDivElement | undefined
 
   const label = () => {
+    if (grabbed()) return ctx.t("companion.label", { name: props.name, state: ctx.t("companion.grabbed") })
+
     const words = [ctx.t(`companion.state.${state()}`), ...overlays().map((item) => ctx.t(`companion.overlay.${item}`))]
 
     return ctx.t("companion.label", { name: props.name, state: words.join(", ") })
@@ -96,6 +102,9 @@ export function PlaceholderRenderer(props: {
     },
     setReducedMotion(next) {
       if (!disposed) setReduced(next)
+    },
+    setGrabbed(next) {
+      if (!disposed) setGrabbed(next)
     },
     getHitArea() {
       if (disposed || state() === "hidden" || !root || !face) return empty
@@ -120,10 +129,15 @@ export function PlaceholderRenderer(props: {
           role="img"
           aria-label={label()}
           title={label()}
-          class={`relative flex size-24 items-center justify-center rounded-full text-[44px] ${tints[state()]}`}
-          classList={{ [motion[state()] ?? ""]: !reduced() && !!motion[state()], "motion-reduce:animate-none": true }}
+          class={`relative flex size-24 items-center justify-center rounded-full text-[44px] ring-1 ring-[#19e6c866] ${grabbed() ? "bg-[#19e6c833]" : tints[state()]}`}
+          classList={{
+            [motion[state()] ?? ""]: !grabbed() && !reduced() && !!motion[state()],
+            "motion-reduce:animate-none": true,
+          }}
         >
-          <span aria-hidden="true">{faces[state()]}</span>
+          <span aria-hidden="true" class="kurisu-glitch">
+            {grabbed() ? grabbedFace : faces[state()]}
+          </span>
           <span
             aria-hidden="true"
             class="absolute bottom-3 left-1/2 w-6 -translate-x-1/2 rounded-full bg-v2-text-text-base"
@@ -134,7 +148,7 @@ export function PlaceholderRenderer(props: {
           </div>
         </div>
         <span class="rounded-full bg-v2-background-bg-layer-01/90 px-2 text-12-medium text-v2-text-text-base shadow-sm">
-          {ctx.t(`companion.state.${state()}`)}
+          {grabbed() ? ctx.t("companion.grabbed") : ctx.t(`companion.state.${state()}`)}
         </span>
       </Show>
     </div>

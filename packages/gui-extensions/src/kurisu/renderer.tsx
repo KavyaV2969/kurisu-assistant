@@ -6,6 +6,7 @@ import {
   onIdle,
   Panel,
   SettingsPage,
+  Style,
   Surface,
   TitlebarItem,
   type DialogHandle,
@@ -20,9 +21,12 @@ import type definition from "./index"
 import { volume } from "./presentation"
 import { trackActivity, trackRun } from "./runs"
 import { createSubmitter } from "./submit"
+import { kurisuStyle } from "./theme"
 import { createWindowState } from "./window"
 
 const setup: Setup<typeof definition> = (ctx) => {
+  // KURISU's terminal identity applies to every window the app opens, its own surfaces included.
+  ctx.add(Style, kurisuStyle())
   const View = lazy(() => import("./view"))
   const Taskbar = lazy(() => import("./companion/taskbar"))
   const Launcher = lazy(() => import("./companion/launcher"))
@@ -69,8 +73,8 @@ const setup: Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  // Panels exist only on a session screen, so Home and drafts open the same view in a dialog instead. Conversation
-  // needs no coding session, and opening one here would create execution state just to talk.
+  // Panels exist only on a session screen, so Home and drafts open the same view elsewhere. Conversation needs no
+  // coding session, and opening one here would create execution state just to talk.
   let dialog: DialogHandle | undefined
 
   const open = () => {
@@ -78,6 +82,27 @@ const setup: Setup<typeof definition> = (ctx) => {
 
     if (session) {
       ctx.layout.toggle(`${ctx.id}:main`, session)
+
+      return
+    }
+
+    // On the desktop, the expanded companion is its own movable, resizable window beside the app, so neither
+    // conversation hides the other. A modal dialog is only the fallback where companion windows do not exist.
+    const live = ctx.uses.companion()
+
+    if (live.status === "active") {
+      const companion = live.value
+
+      if (companion.state()?.launcher === "expanded") {
+        void companion.dismiss().catch(() => undefined)
+
+        return
+      }
+
+      void companion
+        .summon()
+        .then(() => companion.expand())
+        .catch(() => undefined)
 
       return
     }

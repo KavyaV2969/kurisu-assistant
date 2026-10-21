@@ -8,6 +8,13 @@ export interface Blips {
   stop(): void
   /** Stops and releases the audio context. The window's extension instance calls it when it ends. */
   dispose(): void
+  /**
+   * Runs `listener` on every blip beat the reveal produces, muted or not, so a visual can move with the sound.
+   *
+   * @param listener - Runs once per beat that passes the rate limit.
+   * @returns Removes the listener.
+   */
+  onBeat(listener: () => void): () => void
 }
 
 /** The settings a blip reads when it plays, so a change applies to the next sound without rebuilding anything. */
@@ -33,6 +40,7 @@ export function createBlips(settings: () => BlipSettings): Blips {
   let unavailable = false
   let last = 0
   const sounding = new Set<OscillatorNode>()
+  const beats = new Set<() => void>()
 
   const open = () => {
     if (context || unavailable) return context
@@ -92,6 +100,7 @@ export function createBlips(settings: () => BlipSettings): Blips {
       if (now - last < interval) return
       last = now
       play(520, 0.045, 0.18)
+      beats.forEach((listener) => listener())
     },
     cue() {
       play(660, 0.09, 0.22)
@@ -99,8 +108,14 @@ export function createBlips(settings: () => BlipSettings): Blips {
     stop,
     dispose() {
       stop()
+      beats.clear()
       void context?.close()
       context = undefined
+    },
+    onBeat(listener) {
+      beats.add(listener)
+
+      return () => beats.delete(listener)
     },
   }
 }

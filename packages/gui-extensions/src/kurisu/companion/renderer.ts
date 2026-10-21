@@ -48,6 +48,12 @@ export interface CharacterRenderer {
    * @param reduced - Reduce motion.
    */
   setReducedMotion(reduced: boolean): void
+  /**
+   * Shows that the user is holding the character to move it (Alt-drag), over whatever state it is in.
+   *
+   * @param grabbed - Being moved.
+   */
+  setGrabbed(grabbed: boolean): void
   /** The pointer-sensitive region; empty while hidden. */
   getHitArea(): HitArea
   /** Releases the renderer; later calls do nothing. */

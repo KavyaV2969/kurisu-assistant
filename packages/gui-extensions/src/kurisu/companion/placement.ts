@@ -148,3 +148,40 @@ export function centre(area: Rect, size: { readonly width: number; readonly heig
     height,
   }
 }
+
+/**
+ * Moves `bounds` the least distance that keeps it wholly inside `area` (a dragged character, a restored position after
+ * a monitor change). A window larger than the area is pinned to its top-left.
+ *
+ * @param area - The display's work area.
+ * @param bounds - The window's proposed bounds.
+ * @returns The bounds, moved inside the area.
+ */
+export function keepInside(area: Rect, bounds: Rect): Rect {
+  const x = Math.min(Math.max(bounds.x, area.x), Math.max(area.x, area.x + area.width - bounds.width))
+  const y = Math.min(Math.max(bounds.y, area.y), Math.max(area.y, area.y + area.height - bounds.height))
+
+  return { x: Math.round(x), y: Math.round(y), width: bounds.width, height: bounds.height }
+}
+
+/**
+ * Places a window of `size` next to `anchor`: above it, right edges aligned, or below it when there is no room above;
+ * always kept inside `area`. The command bar opens next to the character that summoned it.
+ *
+ * @param area - The work area of the anchor's display.
+ * @param anchor - The summoning element's screen bounds.
+ * @param size - The window's size.
+ * @param gap - Space between the anchor and the window.
+ * @returns The window's bounds.
+ */
+export function beside(
+  area: Rect,
+  anchor: Rect,
+  size: { readonly width: number; readonly height: number },
+  gap = 8,
+): Rect {
+  const above = anchor.y - gap - size.height
+  const y = above >= area.y ? above : anchor.y + anchor.height + gap
+
+  return keepInside(area, { x: anchor.x + anchor.width - size.width, y, width: size.width, height: size.height })
+}

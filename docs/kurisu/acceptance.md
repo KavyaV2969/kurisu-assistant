@@ -738,3 +738,35 @@ only).**
 permission/question handoff with narration running on a real model (covered by C's earlier real-model run and the
 fixture suites), the held-out prompt evaluation set, upstream cancellation tracing, packaged
 `resources/characters`, and two-window freshness in a real renderer.
+
+## Character voice and companion UI refinements (21 October 2026)
+
+- **Persona.** `core.md` now describes how Kurisu reasons and sounds (evidence first, dry and sparing sarcasm, brief
+  fluster under praise, calm when the user is stressed), what she avoids (assistant boilerplate, tsundere cliches,
+  repeated tics, stage directions) and eight loose style references. Every mode asks for a per-segment expression that
+  follows that segment's delivery. Real run: a compliment drew "…I'll accept the compliment. Briefly." shown as
+  `embarrassed`, followed by a practical answer.
+- **Command bar first.** Clicking the taskbar character opens the command bar beside it (above, or below near the top
+  of the screen). The bar has a Menu button for the former context menu (full view, settings, do not disturb, hide,
+  quit); right-click still opens it. The bar stretches sideways (560–1400 DIP) and Expand grows it into the full
+  companion.
+- **Moving things.** Alt+drag moves the taskbar character (pointer capture, one move per frame) and shows a startled
+  "being moved" face; the drop is kept on screen and saved. The command bar and the expanded companion move by their
+  headers; the expanded companion is resizable (min 520×380), maximisable, remembers where the user left it, and is an
+  ordinary window rather than always-on-top. On Home, "Open Kurisu" opens that window instead of a modal dialog, so the
+  conversation behind stays usable. The task card is capped at 40% of the window height with its own scroll and folds to
+  its status line; waiting requests stay visible when folded.
+- **Look.** A green-on-black theme with a teal accent, resolved through the app's own theme functions and applied to
+  every window, and a Courier/typewriter font for all text. Portraits get a brief teal glitch now and then; in Visual
+  Novel mode the portrait gives a short vertical shake on each dialogue blip. Both stop under reduced motion.
+
+| Check | Result |
+|---|---|
+| `bun typecheck` / `bun test src/kurisu` in `packages/gui-extensions` | Pass; **470 pass, 0 fail** |
+| `bun run lint:changed origin/dev2` | 0 problems |
+| Placement helpers | `keepInside` and `beside` tables in `companion/placement.test.ts` |
+| Isolated desktop | Theme and font across settings and companion windows; click opens the bar beside the character; Expand; Alt-drag with the grabbed face; Home opens the companion window; folded task card |
+
+**Not verified:** Alt+drag with a physical mouse (synthetic events drift as the window moves under them), the native
+menu popup itself, and the visual-novel shake by eye. During scripted runs the main window was sometimes minimised after
+the driver clicked in another window; no KURISU code minimises windows, but a hand check is worthwhile.

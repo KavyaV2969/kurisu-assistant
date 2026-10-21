@@ -69,6 +69,8 @@ export const CompanionPrefs = Schema.Struct({
   ),
   /** The state machine's thresholds (SPEC.md §2: "all thresholds live in config"); defaults when absent. */
   thresholds: Schema.optional(Thresholds),
+  /** Where the user dragged the taskbar character (its window's top-left, DIPs); the taskbar corner when absent. */
+  position: Schema.optional(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
 })
 
 export type CompanionPrefs = typeof CompanionPrefs.Type
@@ -123,6 +125,11 @@ export const OpenRequest = Schema.Literals(["full", "settings"])
 
 export type OpenRequest = typeof OpenRequest.Type
 
+/** A window position on the desktop, in DIPs. */
+export const Point = Schema.Struct({ x: Schema.Number, y: Schema.Number })
+
+export type Point = typeof Point.Type
+
 /** The companion bridge between KURISU's main coordinator and its windows (SPEC.md §3.1, PROGRESS.md 2b). */
 export const KurisuCompanion = Ipc.define({
   id: "kurisu.companion",
@@ -133,8 +140,12 @@ export const KurisuCompanion = Ipc.define({
      * it, clicks pass through to whatever is below.
      */
     pointer: { input: Schema.Boolean },
-    /** Shows the companion's context menu at the pointer. */
+    /** Shows the companion's context menu at the pointer, over the calling companion window. */
     menu: {},
+    /** Moves the taskbar character's window while the user Alt-drags it (top-left, DIPs). Not saved. */
+    move: { input: Point },
+    /** The user dropped the taskbar character here (top-left, DIPs): kept on screen and saved. */
+    moved: { input: Point },
     /** Reports a window-side event to the state machine. */
     input: { input: WindowEvent },
     /** Switches the taskbar companion on or off; saved. */

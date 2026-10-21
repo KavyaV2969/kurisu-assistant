@@ -1,5 +1,5 @@
 import { createKeyed } from "../sdk"
-import { createMemo, createSignal, Show } from "solid-js"
+import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import type { Expression } from "./model"
 import type { Pack } from "./pack"
 
@@ -28,8 +28,29 @@ export function Portrait(props: {
   ensure(expression: Expression): void
   /** Records a decode failure so this expression is not tried again. */
   onFailed(expression: Expression): void
+  /**
+   * Subscribes to visual-novel sound beats; the portrait gives a short vertical shake on each. Omitted outside VN.
+   *
+   * @param listener - Runs once per beat.
+   * @returns Removes the listener.
+   */
+  beats?: (listener: () => void) => () => void
 }) {
   const [lost, setLost] = createSignal<ReadonlySet<string>>(new Set())
+  let art: HTMLDivElement | undefined
+
+  // Restarts the shake animation on each beat: removing the class and reading layout lets it run again at once.
+  const shake = () => {
+    if (!art) return
+    art.classList.remove("kurisu-vibrate")
+    void art.offsetHeight
+    art.classList.add("kurisu-vibrate")
+  }
+
+  createKeyed(
+    () => props.beats,
+    (subscribe) => onCleanup(subscribe(shake)),
+  )
 
   // Ask for the requested and fallback images when the pack or expression changes; main coalesces repeats.
   createKeyed(
@@ -60,28 +81,30 @@ export function Portrait(props: {
       aria-label={props.label}
       data-expression={props.expression}
     >
-      <Show
-        when={source()}
-        fallback={
-          <span aria-hidden="true" classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}>
-            {glyph() ?? props.name.slice(0, 1)}
-          </span>
-        }
-      >
-        {(url) => (
-          <img
-            src={url()}
-            alt=""
-            class="size-full object-cover"
-            draggable={false}
-            onError={() => {
-              const expression = props.asset(props.expression) === url() ? props.expression : props.pack.fallback
-              props.onFailed(expression)
-              setLost((current) => new Set([...current, expression]))
-            }}
-          />
-        )}
-      </Show>
+      <div ref={art} class="kurisu-glitch flex size-full items-center justify-center">
+        <Show
+          when={source()}
+          fallback={
+            <span aria-hidden="true" classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}>
+              {glyph() ?? props.name.slice(0, 1)}
+            </span>
+          }
+        >
+          {(url) => (
+            <img
+              src={url()}
+              alt=""
+              class="size-full object-cover"
+              draggable={false}
+              onError={() => {
+                const expression = props.asset(props.expression) === url() ? props.expression : props.pack.fallback
+                props.onFailed(expression)
+                setLost((current) => new Set([...current, expression]))
+              }}
+            />
+          )}
+        </Show>
+      </div>
     </div>
   )
 }
