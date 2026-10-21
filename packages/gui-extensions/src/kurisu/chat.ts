@@ -205,6 +205,13 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     return live.status === "active" ? live.value : undefined
   }
 
+  /** The active provider generation; a reply from an older one never mutates current view state. */
+  const providerGeneration = () => {
+    const live = kurisu()
+
+    return live.status === "active" ? live.generation : -1
+  }
+
   const connection = (): Connection => {
     const live = kurisu()
 
@@ -633,6 +640,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   createKeyed(kurisu, (live) => {
     // A new provider generation invalidates reads from the old one.
     reads += 1
+    dispatching = false
+    setSending(false)
     setError(undefined)
 
     if (mounts > 0) claim()
@@ -721,6 +730,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
   }
 
   const dispatch = async (live: Client, send: PendingCharacterSend): Promise<string | undefined> => {
+    const epoch = providerGeneration()
+
     setSending(true)
     setError(undefined)
 
@@ -729,6 +740,9 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
         { requestKey: send.requestKey, text: send.text, conversation: send.conversation },
         { signal: ctx.signal },
       )
+
+      // A reply from a departed provider generation never mutates the current view state; hydration restores it.
+      if (epoch !== providerGeneration()) return undefined
 
       // Answered: main owns either a recorded request or a refusal. Clear only this key's pending record.
       await confirm(live, send.requestKey)
@@ -760,12 +774,14 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
       return reply.result === "joined" ? ctx.t("chat.joined") : undefined
     } catch {
+      if (epoch !== providerGeneration()) return undefined
+
       // The reply was lost or the window is closing. Main may have recorded it: recover its exact identity for a retry.
       if (!ctx.signal.aborted) await recoverPending(live)
 
       return ctx.signal.aborted ? undefined : ctx.t("chat.lost")
     } finally {
-      setSending(false)
+      if (epoch === providerGeneration()) setSending(false)
     }
   }
 
@@ -813,8 +829,12 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
       dispatching = true
       setSending(true)
 
+      const epoch = providerGeneration()
+
       try {
         const reply = await live.beginCharacterSend({ text }, { signal: ctx.signal })
+
+        if (epoch !== providerGeneration()) return undefined
 
         if (reply.result === "rejected") return reason(reply.reason)
 
@@ -835,12 +855,15 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
         return dispatch(live, reply.send)
       } catch {
+        if (epoch !== providerGeneration()) return undefined
+
         if (!ctx.signal.aborted) await recoverPending(live)
 
         return ctx.signal.aborted ? undefined : ctx.t("chat.lost")
       } finally {
         dispatching = false
-        setSending(false)
+
+        if (epoch === providerGeneration()) setSending(false)
       }
     },
     async retry() {

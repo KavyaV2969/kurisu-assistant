@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { createRoot } from "solid-js"
+import { createRoot, createSignal } from "solid-js"
 import { Live } from "../sdk"
 import type { CharacterGenerationStatus, SubmitCharacterChatReply } from "./contract"
 import { createChat } from "./chat"
@@ -60,16 +60,19 @@ const createHarness = () => {
     },
   }
 
-  const kurisu = Live.accessor(() => ({ status: "active" as const, value: client, generation: 1 }))
+  const [generation, setGeneration] = createSignal(1)
+  const restart = () => setGeneration((value) => value + 1)
+
+  const liveKurisu = Live.accessor(() => ({ status: "active" as const, value: client, generation: generation() }))
 
   // SAFETY: the harness provides exactly the members createChat reads; every other capability is unreachable.
   const ctx = {
-    uses: { kurisu },
+    uses: { kurisu: liveKurisu },
     signal: new AbortController().signal,
     t: (key: string) => key,
   } as never
 
-  return { ctx, emit, submit }
+  return { ctx, emit, submit, restart }
 }
 
 const flush = async () => {
@@ -106,6 +109,36 @@ test("a terminal event before an admission reply never revives the spinner", asy
   await flush()
 
   pending.resolve({ result: "accepted", requestId: "ccr_1", conversation: "ccv_1", revision: 0 })
+  await flush()
+
+  expect(chat.generating()).toBe(false)
+  dispose()
+})
+
+test("a reply from a departed provider generation does not mutate current state", async () => {
+  const host = createHarness()
+  const pending = Promise.withResolvers<SubmitCharacterChatReply>()
+
+  host.submit.current = () => pending.promise
+
+  let chat: ReturnType<typeof createChat> | undefined
+
+  const dispose = createRoot((stop) => {
+    chat = createChat(host.ctx)
+
+    return stop
+  })
+
+  await flush()
+
+  if (!chat) throw new Error("expected a controller")
+  void chat.send("hi")
+  await flush()
+
+  host.restart()
+  await flush()
+
+  pending.resolve({ result: "accepted", requestId: "ccr_3", conversation: "ccv_1", revision: 0 })
   await flush()
 
   expect(chat.generating()).toBe(false)
