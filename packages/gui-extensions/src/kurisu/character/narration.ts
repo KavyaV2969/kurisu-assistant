@@ -76,6 +76,8 @@ type FinalCandidate = {
   readonly requestKey: string
   readonly previous: readonly string[]
   readonly validity: number
+  /** An announced report spends the bounded automatic budget; a deliberate request does not. */
+  readonly automatic: boolean
 }
 
 type Candidate = LiveCandidate | FinalCandidate
@@ -121,6 +123,10 @@ type Scope = {
   automaticVersions: number
   /** The newest report version announced for this submission; an out-of-order older announcement is ignored. */
   finalVersion?: number
+  /** The newest exact report announcement, kept while this task is in the background so returning can enqueue one attempt. */
+  report?: { readonly report: ReportId; readonly version: number; readonly state: "ready" | "incomplete" }
+  /** The newest report version a final attempt actually started for; a background task never retries it. */
+  finalAttempted?: number
   seen: Set<string>
   finalSeen: Set<string>
   requests: Set<string>
@@ -178,9 +184,6 @@ export type NarrationInput = {
   /** Reads C's exact report version. Synchronous in main; never a second report implementation. */
   readonly report: (request: GetReportRequest) => GetReportReply
   readonly publish: (value: CharacterNarration) => void
-  readonly now?: () => number
-  /** Test seam: the transport, defaulting to the production tool-free generate call. */
-  readonly generate?: typeof generateCharacterText
 }
 
 type Next = Omit<CharacterNarration, "revision" | "at" | "generation" | "configRevision">
@@ -193,7 +196,7 @@ type Next = Omit<CharacterNarration, "revision" | "at" | "generation" | "configR
  * its only model-call categories. Chat, final and live share one physical slot authority (see `scheduler.ts`).
  */
 export function createNarration(input: NarrationInput): NarrationOwner {
-  const now = () => input.now?.() ?? Date.now()
+  const now = () => Date.now()
   const scopes = new Map<string, Scope>()
   let revision = 0
   let target: NarrationTarget | undefined
@@ -475,6 +478,16 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     }
 
     // Final waits a bounded time for a physical slot; a newer revision keeps only the newest candidate.
+    if (next.automatic && scope.automaticVersions >= FINAL_AUTOMATIC_VERSIONS) {
+      scope.pending = undefined
+      // A newer report supersedes the older explanation; exhaustion is explicit rather than leaving stale text current.
+      supersedeFinal(scope, "budget")
+
+      if (isTarget(scope)) show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
+
+      return
+    }
+
     scope.preserving = true
     const wait = AbortSignal.any([input.signal, AbortSignal.timeout(FINAL_SLOT_WAIT_MS)])
 
@@ -548,6 +561,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     if (next.kind === "live") {
       scope.lastStart = now()
       scope.calls += 1
+    } else {
+      scope.finalAttempted = Math.max(scope.finalAttempted ?? 0, next.report.version)
+
+      if (next.automatic) scope.automaticVersions += 1
     }
 
     const source: NarrationSource | undefined =
@@ -614,7 +631,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
         if (signal.aborted) return
 
-        const generated = await (input.generate ?? generateCharacterText)({
+        const generated = await generateCharacterText({
           endpoints: input.endpoints,
           server: input.server,
           prompt,
@@ -681,7 +698,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         }
 
         const generate = (prompt: string) =>
-          (input.generate ?? generateCharacterText)({
+          generateCharacterText({
             endpoints: input.endpoints,
             server: input.server,
             prompt,
@@ -784,6 +801,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         requestKey,
         previous: previousNarration,
         validity: scope.finalValidity,
+        automatic: true,
       }
       scope.at = now()
       schedule(scope)
@@ -824,6 +842,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
     if (scope.finalVersion !== undefined && observation.version < scope.finalVersion) return
     scope.finalVersion = Math.max(scope.finalVersion ?? 0, observation.version)
+    // The exact source stays known while this task is in the background, so returning to it can enqueue one attempt.
+    scope.report = { report: observation.report, version: observation.version, state: status.state }
 
     scope.finalSeen.add(key)
 
@@ -833,17 +853,35 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       if (oldest !== undefined) scope.finalSeen.delete(oldest)
     }
 
-    if (scope.automaticVersions >= FINAL_AUTOMATIC_VERSIONS) {
-      // A newer report supersedes the older explanation; exhaustion is explicit rather than leaving stale text current.
-      supersedeFinal(scope, "budget")
+    if (!isTarget(scope)) return
 
-      if (isTarget(scope)) show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
-
-      return
-    }
-
-    scope.automaticVersions += 1
     resolveFinal(scope, observation.report, observation.version, key)
+  }
+
+  /**
+   * Enqueues one automatic final attempt for the newest exact report when returning to a task that finished in the
+   * background. It never replays earlier text, retries an attempted version or starts a speech backlog.
+   */
+  const resumeFinal = (scope: Scope) => {
+    const announced = scope.report
+
+    if (!announced) return
+
+    const current = scope.narration
+
+    if (
+      current.state === "ready" &&
+      current.source?.kind === "final" &&
+      current.source.report === announced.report &&
+      current.source.version === announced.version
+    )
+      return
+
+    if (scope.finalAttempted !== undefined && scope.finalAttempted >= announced.version) return
+
+    if (scope.pending?.kind === "final" || scope.inflight?.captured.kind === "final") return
+
+    resolveFinal(scope, announced.report, announced.version, `${announced.report}/${announced.version}`)
   }
 
   const scopeOf = (snapshot: ExecutionSnapshot): Scope => {
@@ -956,6 +994,16 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       const announced = snapshot.report
 
       if (
+        (announced.state === "ready" || announced.state === "incomplete") &&
+        announced.report !== undefined &&
+        announced.version !== undefined &&
+        (scope.finalVersion === undefined || announced.version >= scope.finalVersion)
+      ) {
+        scope.finalVersion = announced.version
+        scope.report = { report: announced.report, version: announced.version, state: announced.state }
+      }
+
+      if (
         scope.waiting &&
         announced.report === scope.waiting.report &&
         announced.version === scope.waiting.version &&
@@ -963,7 +1011,11 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       )
         resolveFinal(scope, announced.report, announced.version, `${announced.report}/${announced.version}`)
 
-      if (isTarget(scope) && scope.pending) schedule(scope)
+      if (isTarget(scope)) {
+        resumeFinal(scope)
+
+        if (scope.pending) schedule(scope)
+      }
     },
 
     observe(observation) {
@@ -1085,6 +1137,9 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         }
         input.publish(scope.narration)
 
+        // A task that finished while another target was presented still owes its exact report one final attempt.
+        resumeFinal(scope)
+
         if (scope.pending) schedule(scope)
 
         return
@@ -1145,6 +1200,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         requestKey: request.requestKey,
         previous: previous(scope),
         validity: scope.finalValidity,
+        automatic: false,
       }
       schedule(scope)
 

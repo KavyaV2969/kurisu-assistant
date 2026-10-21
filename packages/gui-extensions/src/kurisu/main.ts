@@ -181,18 +181,28 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     log: ctx.log,
     emit: {
       snapshot: (snapshot) => {
-        // Invalidate obsolete narration before the factual state reaches any window. A narrator fault stays here.
+        // A narrator or companion adapter fault stays here; C's factual publication always reaches the windows.
         try {
           narration?.track(snapshot)
         } catch {
           ctx.log.write("warn", "kurisu live narration tracking failed", {})
         }
 
-        companion.track(snapshot)
+        try {
+          companion.track(snapshot)
+        } catch {
+          ctx.log.write("warn", "kurisu companion tracking failed", {})
+        }
+
         provider?.emit("executionChanged", snapshot)
       },
       observation: (observation) => {
-        companion.observe(observation)
+        try {
+          companion.observe(observation)
+        } catch {
+          ctx.log.write("warn", "kurisu companion observation failed", {})
+        }
+
         provider?.emit("observation", observation)
       },
     },

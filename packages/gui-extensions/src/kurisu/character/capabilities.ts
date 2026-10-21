@@ -25,15 +25,16 @@ export type CharacterCapabilities = typeof CharacterCapabilities.Type
  * Facts about the only route KURISU may call, `POST /api/experimental/generate`, from its public schema
  * (`packages/protocol/src/groups/generate.ts`): the request is `{ prompt, model }` and the response is
  * `{ data: { text } }`. No structured-output, usage or token-limit field exists, so those capabilities are unavailable
- * rather than unknown. Cancellation of the HTTP request and the absence of tools are verified by
- * `character/provider.test.ts`.
+ * rather than unknown. Request cancellation is verified at the client boundary by `character/provider.test.ts`; whether
+ * the route was ever given tools needs the upstream provider evidence recorded for the B1 exit gate, so it stays
+ * unknown instead of claiming a fact the request shape cannot prove.
  */
 const routeCapabilities: CharacterCapabilities = {
   structuredOutput: "unavailable",
   usageAccounting: "unavailable",
   outputTokenLimit: "unavailable",
   cancellation: "verified",
-  toolsExposed: "verified",
+  toolsExposed: "unknown",
 }
 
 export const defaultCapabilities: CharacterCapabilities = {

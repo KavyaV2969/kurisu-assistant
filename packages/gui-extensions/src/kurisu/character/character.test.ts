@@ -506,7 +506,7 @@ describe("character chat boundary", () => {
       usageAccounting: "unavailable",
       outputTokenLimit: "unavailable",
       cancellation: "verified",
-      toolsExposed: "verified",
+      toolsExposed: "unknown",
     })
 
     const prompt = stand.requests[0]?.prompt ?? ""

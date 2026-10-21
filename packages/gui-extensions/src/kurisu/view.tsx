@@ -212,6 +212,8 @@ export function Stage(props: StageProps) {
   const [notice, setNotice] = createSignal<string>()
   // The expression of the segment being revealed, while one is.
   const [revealing, setRevealing] = createSignal<Expression>()
+  // Fresh narration reveals through the same portrait path, without sharing a chat reveal's lifecycle.
+  const [narrationRevealing, setNarrationRevealing] = createSignal<Expression>()
   // A send is in flight: one click submits once, and the button stays off until the coordinator answers.
   const [sending, setSending] = createSignal(false)
 
@@ -219,7 +221,7 @@ export function Stage(props: StageProps) {
 
   // The portrait follows the segment being revealed, else the newest character segment, else the pack's fallback.
   const expression = createMemo((): Expression => {
-    const current = revealing()
+    const current = revealing() ?? narrationRevealing()
 
     if (current) return current
 
@@ -360,6 +362,12 @@ export function Stage(props: StageProps) {
                 onRefreshReport={() => props.onRefreshReport()}
                 activity={props.activity}
                 narration={props.narration}
+                name={props.name}
+                presentation={shown().presentation}
+                reveal={props.reveal}
+                reducedMotion={props.reducedMotion}
+                blips={props.blips}
+                onNarrationExpression={setNarrationRevealing}
                 onOpenSession={props.onOpenSession}
               />
             )}
@@ -776,6 +784,7 @@ export default function View(props: {
 
   // Narration is read for the exact shown run/submission; an event for another target never reaches this card.
   const [narration, setNarration] = createSignal<CharacterNarration>()
+  const [narrationFresh, setNarrationFresh] = createSignal<string>()
   const [requesting, setRequesting] = createSignal(false)
   let narrationRequest: { readonly key: OperationKey; readonly report: string; readonly version: number } | undefined
 
@@ -784,7 +793,11 @@ export default function View(props: {
 
   createKeyed(
     () => ({ mode: targetMode(), run: shown()?.run, submission: shown()?.submission }),
-    (target) => chat.present(target),
+    (target) => {
+      // Moving the foreground target makes the previous task's text history; it never reveals or plays again.
+      setNarrationFresh(undefined)
+      chat.present(target)
+    },
     {
       equals: (previous, next) =>
         previous.mode === next.mode && previous.run === next.run && previous.submission === next.submission,
@@ -792,7 +805,14 @@ export default function View(props: {
   )
 
   createKeyed(kurisu, (live) => {
-    const off = live.on("characterNarrationChanged", setNarration)
+    const off = live.on("characterNarrationChanged", (value) => {
+      setNarration(value)
+
+      // Freshness is the chat rule: only this window's owner reveals or plays, and only for text that arrived now.
+      if (value.state === "ready" && value.request !== undefined && chat.owned()) setNarrationFresh(value.request)
+      else if (value.state !== "ready") setNarrationFresh(undefined)
+    })
+
     onCleanup(off)
   })
 
@@ -805,6 +825,9 @@ export default function View(props: {
     () => {
       const live = kurisu()
       const current = shown()
+
+      // A snapshot read is history, never fresh sound.
+      setNarrationFresh(undefined)
 
       if (live.status !== "active" || !current?.submission) return setNarration(undefined)
 
@@ -837,10 +860,17 @@ export default function View(props: {
 
     const dialogue = matching?.state === "ready" ? matching.dialogue : undefined
 
+    const fresh =
+      matching?.state === "ready" &&
+      matching.request !== undefined &&
+      matching.request === narrationFresh()
+
     return {
       state: matching?.state ?? "idle",
       reason: matching?.reason ?? "no-commentary",
       text: dialogue?.segments.map((segment) => segment.text).join(" "),
+      segments: dialogue?.segments,
+      fresh,
       reportVersion: matching?.source?.kind === "final" ? matching.source.version : current.reportVersion,
       canRequest: mode() === "agent" && reportable,
       requesting: requesting(),

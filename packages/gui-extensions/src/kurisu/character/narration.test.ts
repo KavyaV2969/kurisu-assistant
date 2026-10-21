@@ -1,4 +1,5 @@
-﻿import { describe, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from "bun:test"
 import { Schema } from "effect"
 import type { ServerEndpoints } from "../../sdk/main"
 import {
@@ -44,10 +45,21 @@ const pack: LoadedPack = {
   prompts: { core: "CORE", chat: "CHAT", live: "LIVE", final: "FINAL" },
 }
 
-const reply = (text = '{"segments":[{"text":"still working","expression":"neutral"}]}') => ({
-  text,
-  requestId: "knr_test",
-})
+/** One loopback generate route reply carrying a JSON character body. */
+const body = (text: string) =>
+  new Response(JSON.stringify({ data: { text } }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  })
+
+const reply = (text = '{"segments":[{"text":"still working","expression":"neutral"}]}') => body(text)
+
+/** Answers only once the test opens the gate, with a fresh response per request. */
+const gated = (gate: Promise<void>, text?: string) => async () => {
+  await gate
+
+  return reply(text)
+}
 
 const commentary = (
   message: string,
@@ -231,38 +243,83 @@ const announcement = (
     status: { state: "ready", report: `krp_${options.submission ?? "ksb_1"}`, version },
   })
 
-const endpoints: ServerEndpoints = { get: () => undefined }
+// Main-process code runs on the runtime's own fetch, Response and AbortSignal, as Electron's main process does.
+beforeAll(() => GlobalRegistrator.unregister())
+
+const servers: Array<ReturnType<typeof Bun.serve>> = []
+
+// A loopback target that completes a request, so the event loop runs network work without relying on a timer.
+const ticker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") })
+
+afterAll(() => {
+  ticker.stop(true)
+  GlobalRegistrator.register()
+})
+
+afterEach(() => {
+  servers.splice(0).forEach((server) => server.stop(true))
+  jest.useRealTimers()
+})
 
 const server = ServerId.make("sidecar")
+
+type GeneratedBody = { readonly prompt: string }
+
+/** A loopback OpenCode service exposing only the generate route, recording what the client actually sent. */
+const standFor = (answer: (body: GeneratedBody, call: number) => Response | Promise<Response>) => {
+  const requests: GeneratedBody[] = []
+
+  const stand = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (incoming) => {
+      if (new URL(incoming.url).pathname !== "/api/experimental/generate")
+        return new Response("not found", { status: 404 })
+
+      // SAFETY: the loopback test server receives the client's own request body, whose shape this test controls.
+      const request = (await incoming.json()) as GeneratedBody
+      requests.push(request)
+
+      return answer(request, requests.length)
+    },
+  })
+
+  servers.push(stand)
+
+  return {
+    url: stand.url.origin,
+    prompts: () => requests.map((request) => request.prompt),
+    calls: () => requests.length,
+  }
+}
+
+const endpointsFor = (url: string): ServerEndpoints => ({
+  get: (id) =>
+    id === "sidecar" ? { id, url, headers: { authorization: "Bearer test" }, local: true } : undefined,
+})
 
 type Harness = {
   readonly owner: ReturnType<typeof createNarration>
   readonly slots: ReturnType<typeof createGenerationSlots>
   readonly snapshots: CharacterNarration[]
-  readonly prompts: string[]
+  readonly prompts: readonly string[]
   readonly calls: () => number
   target(target?: { readonly run?: string; readonly submission?: string; readonly generation?: number }): void
-  clock: number
   reports: Map<number, ReportType>
 }
 
 const harness = (
   options: {
-    readonly answer?: (request: { readonly prompt: string; readonly requestId?: string }) => Promise<{
-      text: string
-      requestId: string
-    }>
+    readonly answer?: (request: GeneratedBody, call: number) => Response | Promise<Response>
   } = {},
 ): Harness => {
   const snapshots: CharacterNarration[] = []
-  const prompts: string[] = []
   const reports = new Map<number, ReportType>()
   const slots = createGenerationSlots({ limit: 2 })
-  let calls = 0
-  let clock = 1_000_000
+  const stand = standFor(options.answer ?? (() => reply()))
 
   const input: NarrationInput = {
-    endpoints,
+    endpoints: endpointsFor(stand.url),
     server,
     signal: new AbortController().signal,
     log: { write: () => undefined },
@@ -277,13 +334,6 @@ const harness = (
       return { result: "unavailable", reason: "version-missing" }
     },
     publish: (value) => snapshots.push(value),
-    now: () => clock,
-    generate: async (request) => {
-      calls += 1
-      prompts.push(request.prompt)
-
-      return options.answer ? options.answer(request) : reply()
-    },
   }
 
   const owner = createNarration(input)
@@ -292,9 +342,11 @@ const harness = (
     owner,
     slots,
     snapshots,
-    prompts,
+    get prompts() {
+      return stand.prompts()
+    },
     reports,
-    calls: () => calls,
+    calls: stand.calls,
     target: (target = {}) =>
       owner.target({
         mode: "agent",
@@ -302,17 +354,21 @@ const harness = (
         submission: SubmissionId.make(target.submission ?? "ksb_1"),
         generation: target.generation ?? 1,
       }),
-    get clock() {
-      return clock
-    },
-    set clock(next) {
-      clock = next
-    },
   }
 }
 
 const flush = async () => {
-  for (let index = 0; index < 12; index += 1) await Promise.resolve()
+  for (let index = 0; index < 6; index += 1) {
+    await Promise.resolve()
+    await fetch(`http://127.0.0.1:${ticker.port}/`)
+  }
+}
+
+/** Moves fake time and runs the narrator's timer callbacks; only used by tests that opt into fake timers. */
+const advance = async (ms = 5_000) => {
+  jest.setSystemTime(Date.now() + ms)
+  jest.advanceTimersByTime(ms)
+  await flush()
 }
 
 describe("live narration", () => {
@@ -342,6 +398,7 @@ describe("live narration", () => {
   })
 
   test("source identity deduplicates while identical text in another message stays distinct", async () => {
+    jest.useFakeTimers({ now: 1_000_000 })
     const host = harness()
     host.target()
     host.owner.track(running())
@@ -350,7 +407,7 @@ describe("live narration", () => {
     await flush()
 
     host.owner.observe(commentary("m1", "same text"))
-    host.clock += 5_000
+    await advance()
     host.owner.observe(commentary("m2", "same text"))
     await flush()
     await flush()
@@ -360,8 +417,9 @@ describe("live narration", () => {
   })
 
   test("a flood during a held request stays at one in-flight plus the newest pending candidate", async () => {
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
-    const host = harness({ answer: () => held.promise })
+    jest.useFakeTimers({ now: 1_000_000 })
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
     host.target()
     host.owner.track(running())
     host.owner.observe(commentary("m1", "first"))
@@ -369,9 +427,10 @@ describe("live narration", () => {
 
     host.owner.observe(commentary("m2", "second"))
     host.owner.observe(commentary("m3", "third"))
-    host.clock += 5_000
-    held.resolve(reply())
+    held.resolve()
     await flush()
+    await flush()
+    await advance()
     await flush()
     await flush()
 
@@ -382,8 +441,8 @@ describe("live narration", () => {
 
   test("terminal execution, a pending interaction and a failed tool beat a delayed answer", async () => {
     for (const change of ["terminal", "interaction", "failure"] as const) {
-      const held = Promise.withResolvers<{ text: string; requestId: string }>()
-      const host = harness({ answer: () => held.promise })
+      const held = Promise.withResolvers<void>()
+      const host = harness({ answer: gated(held.promise) })
       host.target()
       host.owner.track(running())
       host.owner.observe(commentary("m1"))
@@ -395,7 +454,7 @@ describe("live narration", () => {
 
       if (change === "failure") host.owner.observe(failedTool())
 
-      held.resolve(reply())
+      held.resolve()
       await flush()
       await flush()
       await flush()
@@ -406,6 +465,7 @@ describe("live narration", () => {
   })
 
   test("routine revisions do not starve commentary; the per-submission budget is bounded and reported", async () => {
+    jest.useFakeTimers({ now: 1_000_000 })
     const host = harness()
     host.target()
     host.owner.track(running())
@@ -415,7 +475,7 @@ describe("live narration", () => {
       host.owner.observe(commentary(`m${index}`))
       await flush()
       await flush()
-      host.clock += 5_000
+      await advance()
     }
 
     expect(host.calls()).toBe(NARRATION_CALLS)
@@ -455,7 +515,6 @@ describe("live narration", () => {
     // A routine snapshot from task B never resets task A's dedupe or budget when A is presented again.
     host.target({ generation: 3 })
     host.owner.observe(commentary("m1"))
-    host.clock += 5_000
     await flush()
     await flush()
 
@@ -464,6 +523,7 @@ describe("live narration", () => {
   })
 
   test("a failed tool from another submission never contaminates the presented task's prompt", async () => {
+    jest.useFakeTimers({ now: 1_000_000 })
     const host = harness()
     host.target()
     host.owner.track(running())
@@ -474,7 +534,7 @@ describe("live narration", () => {
 
     const ready = host.snapshots.at(-1)
     host.owner.observe(failedTool({ run: "krn_2", submission: "ksb_2", session: "ses_2" }))
-    host.clock += 5_000
+    await advance()
     host.owner.observe(commentary("m2", "Continuing with another approach."))
     await flush()
     await flush()
@@ -485,9 +545,9 @@ describe("live narration", () => {
     expect(ready).toMatchObject({ state: "ready", run: "krn_1" })
   })
 
-  test("cancellation invalidates logically but the physical slot stays occupied until the transport settles", async () => {
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
-    const host = harness({ answer: () => held.promise })
+  test("cancellation invalidates logically and the slot is released only when the transport settles", async () => {
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
     host.target()
     host.owner.track(running())
     host.owner.observe(commentary("m1"))
@@ -496,19 +556,44 @@ describe("live narration", () => {
     expect(host.slots.occupied("live")).toBe(1)
 
     host.owner.yieldToChat()
-    await flush()
 
+    // Cancellation is intent only: the physical slot and the running flag wait for the transport finalizer.
     expect(host.snapshots.at(-1)).toMatchObject({ state: "invalidated", reason: "contended" })
     expect(host.slots.occupied("live")).toBe(1)
     expect(host.owner.running()).toBe(true)
 
-    held.resolve(reply())
+    held.resolve()
     await flush()
     await flush()
 
     expect(host.slots.occupied("live")).toBe(0)
     expect(host.owner.running()).toBe(false)
     expect(host.snapshots.some((item) => item.state === "ready")).toBe(false)
+  })
+
+  test("the live interval delays the next eligible start until five seconds have passed", async () => {
+    jest.useFakeTimers({ now: 1_000_000 })
+    const host = harness()
+    host.target()
+    host.owner.track(running())
+    host.owner.observe(commentary("m1", "first"))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+
+    // A newer eligible candidate is queued but cannot start inside the interval.
+    host.owner.observe(commentary("m2", "second"))
+    await flush()
+    expect(host.calls()).toBe(1)
+
+    await advance(4_999)
+    expect(host.calls()).toBe(1)
+
+    await advance(1)
+    await flush()
+    expect(host.calls()).toBe(2)
+    expect(host.prompts[1]).toContain("second")
   })
 
   test("invalid live output is skipped without a repair request", async () => {
@@ -525,22 +610,21 @@ describe("live narration", () => {
 
   test("a configuration change invalidates current text and a delayed answer is not published", async () => {
     let revision = 0
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
+    const held = Promise.withResolvers<void>()
+    const stand = standFor(gated(held.promise))
     const snapshots: CharacterNarration[] = []
     const slots = createGenerationSlots({ limit: 2 })
 
     const owner = createNarration({
-      endpoints,
+      endpoints: endpointsFor(stand.url),
       server,
       signal: new AbortController().signal,
       log: { write: () => undefined },
       slots,
       report: () => ({ result: "unavailable", reason: "version-missing" }),
       publish: (value) => snapshots.push(value),
-      now: () => 1_000_000,
       pack: () => pack,
       config: () => ({ ...config, revision }),
-      generate: () => held.promise,
     })
 
     owner.target({ mode: "agent", run: RunId.make("krn_1"), submission: SubmissionId.make("ksb_1"), generation: 1 })
@@ -549,7 +633,7 @@ describe("live narration", () => {
     await flush()
     revision = 1
     owner.configurationChanged()
-    held.resolve(reply())
+    held.resolve()
     await flush()
     await flush()
 
@@ -558,17 +642,21 @@ describe("live narration", () => {
   })
 
   test("an obsolete continuation publishes nothing after a replacement or disposal", async () => {
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
+    const held = Promise.withResolvers<void>()
 
     let calls = 0
 
     const host = harness({
-      answer: () => {
+      answer: async () => {
         calls += 1
 
-        return calls === 1
-          ? held.promise
-          : Promise.resolve(reply('{"segments":[{"text":"second task","expression":"neutral"}]}'))
+        if (calls === 1) {
+          await held.promise
+
+          return reply()
+        }
+
+        return reply('{"segments":[{"text":"second task","expression":"neutral"}]}')
       },
     })
 
@@ -586,22 +674,22 @@ describe("live narration", () => {
     expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", run: "krn_2", submission: "ksb_2" })
 
     const before = host.snapshots.length
-    held.resolve(reply())
+    held.resolve()
     await flush()
     await flush()
     expect(host.snapshots.length).toBe(before)
     expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", run: "krn_2" })
 
     // Disposal after an answer similarly publishes nothing.
-    const late = Promise.withResolvers<{ text: string; requestId: string }>()
-    const disposed = harness({ answer: () => late.promise })
+    const late = Promise.withResolvers<void>()
+    const disposed = harness({ answer: gated(late.promise) })
     disposed.target()
     disposed.owner.track(running())
     disposed.owner.observe(commentary("m3"))
     await flush()
     const count = disposed.snapshots.length
     disposed.owner.dispose()
-    late.resolve(reply())
+    late.resolve()
     await flush()
     await flush()
     expect(disposed.snapshots.length).toBe(count)
@@ -630,8 +718,20 @@ describe("final narration", () => {
   })
 
   test("a newer report version supersedes an in-flight one; only the newest becomes current", async () => {
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
-    const host = harness({ answer: async (request) => (request.requestId?.endsWith("/1") ? held.promise : reply("{\"segments\":[{\"text\":\"version two\",\"expression\":\"neutral\"}]}")) })
+    const held = Promise.withResolvers<void>()
+
+    const host = harness({
+      answer: async (request) => {
+        if (request.prompt.includes('"version":1')) {
+          await held.promise
+
+          return reply('{"segments":[{"text":"version one","expression":"neutral"}]}')
+        }
+
+        return reply('{"segments":[{"text":"version two","expression":"neutral"}]}')
+      },
+    })
+
     host.reports.set(1, report(1))
     host.reports.set(2, report(2))
     host.target()
@@ -641,7 +741,7 @@ describe("final narration", () => {
 
     host.owner.observe(announcement(2))
     await flush()
-    held.resolve(reply("{\"segments\":[{\"text\":\"version one\",\"expression\":\"neutral\"}]}"))
+    held.resolve()
     await flush()
     await flush()
     await flush()
@@ -731,8 +831,8 @@ describe("final narration", () => {
   })
 
   test("an explicit request is idempotent while pending and replays once ready", async () => {
-    const held = Promise.withResolvers<{ text: string; requestId: string }>()
-    const host = harness({ answer: () => held.promise })
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
     host.reports.set(1, report(1))
     host.target()
     host.owner.track(terminal())
@@ -750,10 +850,105 @@ describe("final narration", () => {
 
     expect(host.owner.request(request)).toBe("started")
     expect(host.owner.request(request)).toBe("pending")
-    held.resolve(reply())
+    held.resolve()
     await flush()
     await flush()
 
     expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
+  })
+
+  test("a task that finished in the background gets one final attempt when it is presented again", async () => {
+    const host = harness()
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(running())
+
+    // Another task is presented while this one finishes and announces its exact report.
+    host.owner.target({
+      mode: "agent",
+      run: RunId.make("krn_2"),
+      submission: SubmissionId.make("ksb_2"),
+      generation: 2,
+    })
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(0)
+
+    // Returning selects it and enqueues one automatic attempt for that exact version.
+    host.owner.target(undefined)
+    host.target({ generation: 3 })
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.prompts[0]).toContain("FINAL")
+    expect(host.snapshots.at(-1)).toMatchObject({
+      state: "ready",
+      source: { kind: "final", report: "krp_ksb_1", version: 1 },
+    })
+
+    // Leaving and returning is history, not a replay: the attempted version is never retried automatically.
+    host.owner.target(undefined)
+    host.target({ generation: 4 })
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+  })
+
+  test("returning to a background task never retries a version whose final attempt already failed", async () => {
+    const host = harness({ answer: async () => reply("not json") })
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(running())
+    host.owner.target({
+      mode: "agent",
+      run: RunId.make("krn_2"),
+      submission: SubmissionId.make("ksb_2"),
+      generation: 2,
+    })
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+
+    host.owner.target(undefined)
+    host.target({ generation: 3 })
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(2)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "failed", reason: "invalid-output" })
+
+    host.owner.target(undefined)
+    host.target({ generation: 4 })
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(2)
+  })
+
+  test("a final attempt past its 45 second deadline skips instead of publishing late text", async () => {
+    jest.useFakeTimers({ now: 1_000_000 })
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+    await flush()
+
+    // The provider never answers; the attempt's own deadline expires.
+    jest.setSystemTime(Date.now() + 46_000)
+    jest.advanceTimersByTime(46_000)
+    await flush()
+    await flush()
+
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "skipped", reason: "timeout" })
+    expect(host.snapshots.some((item) => item.state === "ready")).toBe(false)
+    held.resolve()
   })
 })

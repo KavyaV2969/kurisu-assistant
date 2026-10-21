@@ -8,6 +8,10 @@ import { latestVersion, modelLabel, type PendingInteraction, type ResolvedConfig
 import type { NarrationReason, Report, RunConfiguration } from "./contract"
 import type definition from "./index"
 import type { ActivityLine } from "./activity"
+import type { Blips } from "./audio/blips"
+import { Revealing } from "./dialogue"
+import type { DialogueSegment, Expression } from "./model"
+import type { Presentation, Reveal } from "./presentation"
 import { ActivityList } from "./activity-view"
 import { ReportView } from "./report"
 
@@ -119,6 +123,10 @@ export type NarrationPane = {
   readonly reason: NarrationReason | undefined
   /** The available text, when ready. */
   readonly text: string | undefined
+  /** The validated segments, when ready. */
+  readonly segments: readonly DialogueSegment[] | undefined
+  /** This window owns presentation and received this exact text as an event; only then does it reveal and play. */
+  readonly fresh: boolean
   /** The exact report version the text explains. */
   readonly reportVersion: number | undefined
   /** A deliberate attempt is meaningful now. */
@@ -133,16 +141,45 @@ export type NarrationPane = {
  * The character's explanation of the shown task's exact report. It never replaces the factual report or a pending
  * request: while narration is pending or unavailable, the facts above stay exactly as they are.
  */
-function NarrationLine(props: { narration: NarrationPane | undefined }) {
+function NarrationLine(props: {
+  narration: NarrationPane | undefined
+  name: string
+  presentation: Presentation
+  reveal: Reveal
+  reducedMotion: boolean
+  blips: Blips
+  onExpression(expression: Expression | undefined): void
+}) {
   const ctx = useExtension<typeof definition>()
   const text = () => (props.narration?.state === "ready" ? props.narration.text : undefined)
+
+  const segments = () =>
+    props.narration?.state === "ready" && props.narration.fresh ? props.narration.segments : undefined
 
   return (
     <Show when={props.narration}>
       {(value) => (
         <div class="flex flex-col gap-1 rounded-[4px] border border-v2-border-border-muted px-2 py-1.5" role="status">
-          <Show when={text()}>
-            {(line) => <span class="text-12-regular text-v2-text-text-base">{line()}</span>}
+          <Show
+            when={segments()}
+            fallback={
+              <Show when={text()}>
+                {(line) => <span class="text-12-regular text-v2-text-text-base">{line()}</span>}
+              </Show>
+            }
+          >
+            {(fresh) => (
+              <Revealing
+                segments={fresh()}
+                name={props.name}
+                presentation={props.presentation}
+                reveal={props.reveal}
+                reducedMotion={props.reducedMotion}
+                blips={props.blips}
+                skip={ctx.t("dialogue.skip")}
+                onExpression={props.onExpression}
+              />
+            )}
           </Show>
           <Show when={value().state === "pending"}>
             <span class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
@@ -203,6 +240,22 @@ export function TaskCard(props: {
   activity: readonly ActivityLine[]
   /** The matching final explanation, or undefined while another target owns narration. */
   narration: NarrationPane | undefined
+  /** The character's display name for fresh narration. */
+  name: string
+  /** The presentation that renders (after any fallback). */
+  presentation: Presentation
+  /** Visual Novel reveal style. */
+  reveal: Reveal
+  /** The user asked for reduced motion; narration text appears at once. */
+  reducedMotion: boolean
+  /** The window's blip player. */
+  blips: Blips
+  /**
+   * The expression of the narration segment being revealed, or undefined when nothing is revealing.
+   *
+   * @param expression - The active segment's expression.
+   */
+  onNarrationExpression(expression: Expression | undefined): void
   /**
    * Opens a request's own session in OpenCode, where it is answered; resolves with why it could not, else undefined.
    * Undefined hides the control.
@@ -259,7 +312,15 @@ export function TaskCard(props: {
         </span>
       </Show>
       <ActivityList lines={props.activity} />
-      <NarrationLine narration={props.narration} />
+      <NarrationLine
+        narration={props.narration}
+        name={props.name}
+        presentation={props.presentation}
+        reveal={props.reveal}
+        reducedMotion={props.reducedMotion}
+        blips={props.blips}
+        onExpression={props.onNarrationExpression}
+      />
       <Show when={props.run.interactions.length > 0}>
         <ul class="flex flex-col gap-1.5" aria-label={ctx.t("run.interactions")}>
           <For each={props.run.interactions}>

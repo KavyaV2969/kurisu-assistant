@@ -6,8 +6,6 @@ import type definition from "./index"
 import type { DialogueEntry, DialogueSegment, Expression } from "./model"
 import type { Presentation, Reveal } from "./presentation"
 
-type CharacterEntry = Extract<DialogueEntry, { kind: "character" }>
-
 /** How the dialogue renders; every field is read when it is used, so a change applies mid-reveal. */
 export interface DialogueProps {
   /** Conversation history, oldest first. */
@@ -110,17 +108,50 @@ export function Dialogue(props: DialogueProps) {
         )}
       </For>
       <Show when={live()} keyed>
-        {(entry) => <Revealing entry={entry} {...props} name={entry.name ?? props.name} skip={ctx.t("dialogue.skip")} />}
+        {(entry) => (
+          <Revealing
+            segments={entry.segments}
+            name={entry.name ?? props.name}
+            presentation={props.presentation}
+            reveal={props.reveal}
+            reducedMotion={props.reducedMotion}
+            blips={props.blips}
+            skip={ctx.t("dialogue.skip")}
+            onExpression={props.onExpression}
+          />
+        )}
       </Show>
     </>
   )
 }
 
-/** The newest character entry while it reveals; keyed by entry, so each new response starts its own reveal. */
-function Revealing(
-  props: DialogueProps & { entry: CharacterEntry; name: string; skip: string },
-) {
-  const segments: readonly DialogueSegment[] = props.entry.segments
+/** The props one fresh segment list reveals with; the same path serves chat and narration. */
+export interface RevealingProps {
+  /** The segments to reveal. */
+  readonly segments: readonly DialogueSegment[]
+  /** The speaker shown above the text. */
+  readonly name: string
+  /** The presentation that renders (after any fallback). */
+  readonly presentation: Presentation
+  /** Visual Novel reveal style. */
+  readonly reveal: Reveal
+  /** The user asked for reduced motion; text appears at once. */
+  readonly reducedMotion: boolean
+  /** The window's blip player. */
+  readonly blips: Blips
+  /** The skip control's label. */
+  readonly skip: string
+  /**
+   * The expression of the segment being revealed, or undefined when nothing is revealing.
+   *
+   * @param expression - The active segment's expression.
+   */
+  onExpression(expression: Expression | undefined): void
+}
+
+/** Reveals one fresh segment list with typewriter text and blips; used by a fresh reply and fresh narration. */
+export function Revealing(props: RevealingProps) {
+  const segments: readonly DialogueSegment[] = props.segments
   const total = segments.reduce((sum, segment) => sum + segment.text.length, 0)
   const [shown, setShown] = createSignal(0)
   // Typewriter text is paced to finish within eight seconds, the longest an extended effect may run.
