@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { Extension, Store } from "../sdk"
 import { Pending } from "./agent"
 import { CompanionPrefs, companionDefaults, KurisuCompanion } from "./companion/contract"
-import { CharacterProviderConfig, Kurisu, PendingCharacterSend } from "./contract"
+import { CharacterProviderConfig, CharacterSettings, defaultCharacterSettings, Kurisu, PendingCharacterSend } from "./contract"
 import en from "./i18n/en"
 import { defaults, Prefs } from "./presentation"
 
@@ -29,6 +29,8 @@ export default Extension.define({
     // Versioned user-memory envelope (preferences, reported facts, pinned reports), decoded by character/memory.ts.
     // Raw JSON preserves an unreadable envelope instead of replacing it with an empty list.
     characterMemory: Store.main(Schema.Unknown, null),
+    // Narration switches and the hourly character request limit. Optional character work only; execution ignores it.
+    characterSettings: Store.main(CharacterSettings, defaultCharacterSettings),
     // How dialogue is presented. Window-side only: presentation never changes what is generated or executed.
     presentation: Store.global(Prefs, defaults),
     // The submission whose reply was lost, kept across views and reloads so a retry repeats the same action.

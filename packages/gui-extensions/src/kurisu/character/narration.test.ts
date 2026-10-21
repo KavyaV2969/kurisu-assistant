@@ -10,8 +10,10 @@ import {
   RunId,
   ServerId,
   SubmissionId,
+  defaultCharacterSettings,
   type CharacterNarration,
   type CharacterProviderConfig,
+  type CharacterSettings,
   type GetReportReply,
   type Report as ReportType,
 } from "../contract"
@@ -23,6 +25,7 @@ import {
   type NarrationInput,
 } from "./narration"
 import { createGenerationSlots } from "./scheduler"
+import { createCharacterUsage } from "./usage"
 
 const config: CharacterProviderConfig = {
   providerID: "provider",
@@ -306,6 +309,8 @@ type Harness = {
   readonly calls: () => number
   target(target?: { readonly run?: string; readonly submission?: string; readonly generation?: number }): void
   reports: Map<number, ReportType>
+  /** Replaces the narration switches and tells the narrator, as main's `setCharacterSettings` does. */
+  configure(next: CharacterSettings): void
 }
 
 const harness = (
@@ -317,6 +322,7 @@ const harness = (
   const reports = new Map<number, ReportType>()
   const slots = createGenerationSlots({ limit: 2 })
   const stand = standFor(options.answer ?? (() => reply()))
+  let settings: CharacterSettings = defaultCharacterSettings
 
   const input: NarrationInput = {
     endpoints: endpointsFor(stand.url),
@@ -326,6 +332,8 @@ const harness = (
     config: () => config,
     pack: () => pack,
     slots,
+    settings: () => settings,
+    usage: createCharacterUsage({ limit: () => settings.hourlyRequestLimit }),
     report: (request): GetReportReply => {
       const found = reports.get(request.version ?? 0)
 
@@ -354,6 +362,10 @@ const harness = (
         submission: SubmissionId.make(target.submission ?? "ksb_1"),
         generation: target.generation ?? 1,
       }),
+    configure: (next) => {
+      settings = next
+      owner.settingsChanged()
+    },
   }
 }
 
@@ -395,6 +407,31 @@ describe("live narration", () => {
     })
     expect(host.prompts[0]).toContain("LIVE")
     expect(host.prompts[0]).toContain("I am editing the file now.")
+  })
+
+  test("switching live narration off stops a held request and queues nothing new", async () => {
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
+    host.target()
+    host.owner.track(running())
+    host.owner.observe(commentary("m1"))
+    await flush()
+
+    expect(host.calls()).toBe(1)
+
+    host.configure({ ...defaultCharacterSettings, liveNarration: false })
+    held.resolve()
+    await flush()
+    await flush()
+
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "invalidated", reason: "disabled" })
+
+    host.owner.observe(commentary("m2"))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.snapshots.some((value) => value.state === "ready")).toBe(false)
   })
 
   test("source identity deduplicates while identical text in another message stays distinct", async () => {
@@ -621,6 +658,8 @@ describe("live narration", () => {
       signal: new AbortController().signal,
       log: { write: () => undefined },
       slots,
+      settings: () => defaultCharacterSettings,
+      usage: createCharacterUsage({ limit: () => 0 }),
       report: () => ({ result: "unavailable", reason: "version-missing" }),
       publish: (value) => snapshots.push(value),
       pack: () => pack,
@@ -855,6 +894,56 @@ describe("final narration", () => {
     await flush()
 
     expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
+  })
+
+  test("switching final narration off skips automatic attempts while a deliberate request still runs", async () => {
+    const host = harness()
+    host.reports.set(1, report(1))
+    host.configure({ ...defaultCharacterSettings, finalNarration: false })
+    host.target()
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(0)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "skipped", reason: "disabled" })
+
+    const request = {
+      run: RunId.make("krn_1"),
+      submission: SubmissionId.make("ksb_1"),
+      report: ReportId.make("krp_ksb_1"),
+      version: 1,
+      requestKey: "explicit-off",
+    }
+
+    expect(host.owner.request(request)).toBe("started")
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { kind: "final", version: 1 } })
+  })
+
+  test("the hourly request limit stops a final attempt before anything reaches the provider", async () => {
+    const host = harness()
+    host.reports.set(1, report(1))
+    host.configure({ ...defaultCharacterSettings, hourlyRequestLimit: 1 })
+    host.target()
+    host.owner.track(running())
+    host.owner.observe(commentary("m1"))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "skipped", reason: "limit-reached" })
   })
 
   test("a task that finished in the background gets one final attempt when it is presented again", async () => {

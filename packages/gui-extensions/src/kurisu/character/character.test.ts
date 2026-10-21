@@ -14,6 +14,7 @@ import {
   CharacterGenerationStatus,
   CharacterProviderConfig,
   CharacterStore,
+  defaultCharacterSettings,
   Dialogue,
   Kurisu,
   ReportId,
@@ -21,6 +22,7 @@ import {
   SubmissionId,
   SubmissionKey,
   type CharacterMessage,
+  type CharacterSettings,
   type PendingCharacterSend,
   type SubmitCharacterChatReply,
 } from "../contract"
@@ -56,8 +58,13 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (incoming) => {
-      if (new URL(incoming.url).pathname !== "/api/experimental/generate")
-        return new Response("not found", { status: 404 })
+      const pathname = new URL(incoming.url).pathname
+
+      if (pathname === "/api/model") return Response.json({ location: { directory: "/w" }, data: serviceModels })
+
+      if (pathname === "/api/model/default") return Response.json({ location: { directory: "/w" }, data: serviceModels[0] })
+
+      if (pathname !== "/api/experimental/generate") return new Response("not found", { status: 404 })
 
       // SAFETY: the loopback test server receives the client's own request body, whose shape this test controls.
       const body = (await incoming.json()) as GeneratedBody
@@ -71,6 +78,21 @@ const standFor = (answer: (body: GeneratedBody, call: number) => Response | Prom
 
   return { url: server.url.origin, requests }
 }
+
+/** The service's model listing, carrying provider settings the character settings must never receive. */
+const serviceModels = [
+  {
+    id: "claude-sonnet",
+    modelID: "claude-sonnet-wire",
+    providerID: "anthropic",
+    name: "Claude Sonnet",
+    enabled: true,
+    headers: { authorization: "Bearer canary-model-secret" },
+    settings: { apiKey: "canary-model-secret" },
+  },
+  { id: "gpt-6-luna", modelID: "gpt-6-luna", providerID: "openai", name: "GPT-6 Luna", enabled: true },
+  { id: "retired", modelID: "retired", providerID: "openai", name: "Retired", enabled: false },
+]
 
 const generated = (text: string) =>
   new Response(JSON.stringify({ data: { text } }), {
@@ -260,6 +282,7 @@ const start = async (
   let failMemoryWrites = options.failMemoryWrites === true
   let failWrites = options.failWrites === true
   const references = null
+  let characterSettings: CharacterSettings = defaultCharacterSettings
 
   await setup({
     id: "kurisu",
@@ -294,6 +317,16 @@ const start = async (
         update: unused,
         set: (value) => {
           characterConfig = value
+        },
+      },
+      characterSettings: {
+        get value() {
+          return characterSettings
+        },
+        ready: () => true,
+        update: unused,
+        set: (value) => {
+          characterSettings = value
         },
       },
       characterConversations: {
@@ -1654,5 +1687,55 @@ describe("character memory boundary", () => {
       result: "rejected",
       reason: "unknown-record",
     })
+  })
+  test("models are listed with identity and name only, beside the service's default execution model", async () => {
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+
+    const reply = await host.methods.listCharacterModels(undefined, caller())
+
+    expect(reply).toEqual({
+      result: "listed",
+      models: [
+        { providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet" },
+        { providerID: "openai", modelID: "gpt-6-luna", name: "GPT-6 Luna" },
+      ],
+      execution: { providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet" },
+      truncated: false,
+    })
+    expect(JSON.stringify(reply)).not.toContain("canary-model-secret")
+  })
+
+  test("the hourly request limit refuses chat before the provider and the usage record counts it", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    expect(
+      await host.methods.setCharacterSettings(
+        { liveNarration: true, finalNarration: false, hourlyRequestLimit: 1 },
+        caller(),
+      ),
+    ).toEqual({ liveNarration: true, finalNarration: false, hourlyRequestLimit: 1 })
+
+    await host.methods.submitCharacterChat({ requestKey: key("limit-1"), text: "first" }, caller())
+    await until(() => settleEvent(host.events, "ready") !== undefined)
+
+    await host.methods.submitCharacterChat({ requestKey: key("limit-2"), text: "second" }, caller())
+    await until(() => settleEvent(host.events, "failed") !== undefined)
+
+    expect(settleEvent(host.events, "failed")).toMatchObject({ reason: "limit-reached" })
+    expect(stand.requests).toHaveLength(1)
+
+    const usage = await host.methods.getCharacterUsage(undefined, caller())
+
+    expect(usage).toMatchObject({ limit: 1, windowRequests: 1, refused: 1, usage: "unknown" })
+    expect(usage.lanes.find((lane) => lane.lane === "chat")).toMatchObject({ requests: 1, ready: 1 })
+    expect(await host.methods.getCharacterSettings(undefined, caller())).toMatchObject({ finalNarration: false })
   })
 })

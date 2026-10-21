@@ -116,6 +116,7 @@ export const CharacterFailure = Schema.Literals([
   "store-unreadable",
   "input-too-large",
   "invalid-output",
+  "limit-reached",
 ])
 
 export type CharacterFailure = typeof CharacterFailure.Type
@@ -1872,6 +1873,8 @@ export const NarrationReason = Schema.Literals([
   "terminal",
   "configuration-changed",
   "unloaded",
+  "disabled",
+  "limit-reached",
 ])
 
 export type NarrationReason = typeof NarrationReason.Type
@@ -1961,6 +1964,94 @@ export const RequestCharacterNarrationReply = Schema.Union([
 
 export type RequestCharacterNarrationReply = typeof RequestCharacterNarrationReply.Type
 
+// Character settings, usage and models (B10) -------------------------------------------------------------------------
+
+/** Largest accepted hourly request limit. */
+export const CHARACTER_REQUEST_LIMIT_MAX = 1_000
+
+/**
+ * User controls over optional character work. Turning narration off skips new attempts with `disabled`; it never
+ * affects execution, reports or chat. The hourly limit counts character provider requests across chat, live and final
+ * narration over a rolling hour (0 means no limit). It is a request count, not a cost or token cap.
+ */
+export const CharacterSettings = Schema.Struct({
+  liveNarration: Schema.Boolean,
+  finalNarration: Schema.Boolean,
+  hourlyRequestLimit: NonNegativeInt.check(Schema.isLessThanOrEqualTo(CHARACTER_REQUEST_LIMIT_MAX)),
+})
+
+export type CharacterSettings = typeof CharacterSettings.Type
+
+export const defaultCharacterSettings: CharacterSettings = {
+  liveNarration: true,
+  finalNarration: true,
+  hourlyRequestLimit: 0,
+}
+
+/** The three lanes that send character provider requests. */
+export const CharacterUsageLane = Schema.Literals(["chat", "live", "final"])
+
+export type CharacterUsageLane = typeof CharacterUsageLane.Type
+
+/**
+ * Main's in-memory operational record since this instance started. Counts are requests that reached the provider;
+ * repairs count separately. `usage` is `unknown` because the generate route reports no tokens or cost.
+ */
+export const CharacterUsage = Schema.Struct({
+  since: Timestamp,
+  limit: NonNegativeInt,
+  /** Requests admitted in the current rolling hour. */
+  windowRequests: NonNegativeInt,
+  /** Requests refused by the limit before anything was sent. */
+  refused: NonNegativeInt,
+  usage: Schema.Literal("unknown"),
+  lanes: Schema.Array(
+    Schema.Struct({
+      lane: CharacterUsageLane,
+      requests: NonNegativeInt,
+      ready: NonNegativeInt,
+      failed: NonNegativeInt,
+      cancelled: NonNegativeInt,
+      timeout: NonNegativeInt,
+      invalidOutput: NonNegativeInt,
+      meanLatencyMs: Schema.optional(NonNegativeInt),
+    }),
+  ).check(Schema.isMaxLength(3)),
+  /** Narration attempts skipped or superseded, by fixed reason. */
+  skipped: Schema.Array(Schema.Struct({ reason: NarrationReason, count: NonNegativeInt })).check(
+    Schema.isMaxLength(32),
+  ),
+})
+
+export type CharacterUsage = typeof CharacterUsage.Type
+
+/** One model the local service offers, without its provider settings, headers or credentials. */
+export const CharacterModelOption = Schema.Struct({
+  providerID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  modelID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+})
+
+export type CharacterModelOption = typeof CharacterModelOption.Type
+
+/**
+ * The models the local service can use for the character, and the service's default model, which new Agent tasks use
+ * unless OpenCode's configuration says otherwise. The two selections are independent.
+ */
+export const ListCharacterModelsReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("listed"),
+    models: Schema.Array(CharacterModelOption).check(Schema.isMaxLength(512)),
+    execution: Schema.optional(CharacterModelOption),
+    truncated: Schema.Boolean,
+  }),
+  Schema.Struct({ result: Schema.Literal("unavailable") }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type ListCharacterModelsReply = typeof ListCharacterModelsReply.Type
+
 // Live Ipc -----------------------------------------------------------------------------------------------------------
 
 /**
@@ -1995,6 +2086,14 @@ export const Kurisu = Ipc.define({
     },
     /** Reads the current character capability record. */
     getCharacterCapabilities: { output: CharacterCapabilities },
+    /** Reads the narration switches and the hourly request limit. */
+    getCharacterSettings: { output: CharacterSettings },
+    /** Replaces the narration switches and the hourly request limit. */
+    setCharacterSettings: { input: CharacterSettings, output: CharacterSettings },
+    /** Reads main's operational counters for character requests since this instance started. */
+    getCharacterUsage: { output: CharacterUsage },
+    /** Lists the models the local service offers and its default execution model, without credentials. */
+    listCharacterModels: { output: ListCharacterModelsReply },
     /** Lists available character packs with the current selection, availability and whether discovery was truncated. */
     listCharacterPacks: { output: ListCharacterPacksReply },
     /** Validates and selects a character pack, then increments the configuration revision. */

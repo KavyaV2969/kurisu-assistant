@@ -2,6 +2,7 @@ import { Option, Schema } from "effect"
 import type { ServerEndpoints } from "../../sdk/main"
 import type { ServerId } from "../contract"
 import { call, connect } from "../native"
+import type { CharacterMeter } from "./usage"
 import type { CallCause } from "../native"
 
 export type CharacterGenerationErrorKind =
@@ -14,6 +15,7 @@ export type CharacterGenerationErrorKind =
   | "empty-input"
   | "oversized-input"
   | "oversized-output"
+  | "limit-reached"
 
 /**
  * One transport failure. The message is the classified kind, never the provider's text: provider messages may echo
@@ -52,6 +54,8 @@ export type CharacterGenerationRequest = {
   readonly timeoutMs?: number
   readonly maxPromptChars?: number
   readonly requestId?: string
+  /** Counts this call against main's request limit and records its outcome. Omitted calls are not metered. */
+  readonly meter?: CharacterMeter
 }
 
 export type CharacterGenerationResult = { readonly text: string; readonly requestId: string }
@@ -75,6 +79,11 @@ export async function generateCharacterText(request: CharacterGenerationRequest)
 
   if (!connection) throw new CharacterGenerationError("endpoint-unavailable", requestId)
 
+  // The limit counts requests that reach the provider; a refused call sends nothing.
+  if (request.meter && !request.meter.admit()) throw new CharacterGenerationError("limit-reached", requestId)
+
+  const started = performance.now()
+
   const answer = await call(
     (signal) =>
       connection.client.generate.text(
@@ -88,7 +97,17 @@ export async function generateCharacterText(request: CharacterGenerationRequest)
     request.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   )
 
-  if (!answer.ok) throw generationFailure(answer.cause, requestId)
+  if (!answer.ok) {
+    const failure = generationFailure(answer.cause, requestId)
+    request.meter?.settle(
+      failure.kind === "cancelled" || failure.kind === "timeout" ? failure.kind : "failed",
+      performance.now() - started,
+    )
+
+    throw failure
+  }
+
+  request.meter?.settle(request.signal?.aborted ? "cancelled" : "ready", performance.now() - started)
 
   // The transport can resolve after the caller stopped caring; the reply is discarded rather than published.
   if (request.signal?.aborted) throw new CharacterGenerationError("cancelled", requestId)

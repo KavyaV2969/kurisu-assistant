@@ -3,6 +3,7 @@ import {
   type CharacterNarration,
   type CharacterPackRef,
   type CharacterProviderConfig,
+  type CharacterSettings,
   type ExecutionSnapshot,
   type GetReportReply,
   type GetReportRequest,
@@ -21,6 +22,7 @@ import { CharacterPackError, type LoadedPack } from "./pack"
 import { assembleCharacterPrompt, PROMPT_REPAIRS, repairInstruction, type PromptContext } from "./prompts"
 import { CharacterGenerationError, generateCharacterText } from "./provider"
 import type { GenerationSlot, GenerationSlots } from "./scheduler"
+import type { createCharacterUsage } from "./usage"
 
 /** Smallest interval between routine live narration starts, ms. A slow generation retains only the newest candidate. */
 export const NARRATION_INTERVAL_MS = 5_000
@@ -167,6 +169,8 @@ export type NarrationOwner = {
   }): NarrationRequestResult
   /** Whether any physical generation request is outstanding. */
   running(): boolean
+  /** The narration switches changed; work for a mode that is now off stops with `disabled`. */
+  settingsChanged(): void
   /** Aborts all work; the next instance starts suppressed. */
   dispose(): void
 }
@@ -184,6 +188,10 @@ export type NarrationInput = {
   /** Reads C's exact report version. Synchronous in main; never a second report implementation. */
   readonly report: (request: GetReportRequest) => GetReportReply
   readonly publish: (value: CharacterNarration) => void
+  /** The user's narration switches. Off skips new automatic work; a deliberate final request still runs. */
+  readonly settings: () => CharacterSettings
+  /** Main's request meter and counters, shared with chat. */
+  readonly usage: ReturnType<typeof createCharacterUsage>
 }
 
 type Next = Omit<CharacterNarration, "revision" | "at" | "generation" | "configRevision">
@@ -280,6 +288,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
   const show = (scope: Scope, next: Next) => {
     if (same(scope.narration, next)) return
+
+    if ((next.state === "skipped" || next.state === "invalidated") && next.reason) input.usage.skipped(next.reason)
     publish(scope, next)
   }
 
@@ -414,6 +424,13 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   const candidate = (scope: Scope, observation: Commentary) => {
     if (!isTarget(scope) || !liveEligible(scope, observation)) return
 
+    // Live narration switched off: nothing is queued or shown, and the factual activity stays as it is.
+    if (!input.settings().liveNarration) {
+      input.usage.skipped("disabled")
+
+      return
+    }
+
     // Final explanation supersedes routine Live work for the same submission: a live candidate never replaces it.
     if (scope.pending?.kind === "final" || scope.inflight?.captured.kind === "final") return
 
@@ -473,6 +490,14 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       }
 
       void start(scope, next, slot)
+
+      return
+    }
+
+    // Automatic final narration switched off: the factual report stays; a deliberate request still runs.
+    if (next.automatic && !input.settings().finalNarration) {
+      scope.pending = undefined
+      show(scope, { state: "skipped", reason: "disabled", ...identity(scope) })
 
       return
     }
@@ -639,6 +664,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           signal,
           timeoutMs: NARRATION_TIMEOUT_MS,
           requestId: captured.requestKey,
+          meter: input.usage.meter("live"),
         })
 
         // Live output gets zero repair requests: one decode, then skip.
@@ -653,6 +679,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         if (!valid(scope, captured)) return
 
         if (decoded.result === "invalid") {
+          input.usage.invalidOutput("live")
           show(scope, { state: "skipped", reason: "invalid-output", ...identity(scope) })
 
           return
@@ -706,6 +733,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
             signal,
             timeoutMs: remaining(),
             requestId: captured.requestKey,
+            meter: input.usage.meter("final"),
           })
 
         let generated = await generate(assembleCharacterPrompt(promptInput))
@@ -718,6 +746,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         })
 
         // At most one structural repair, inside the same deadline and ownership. The malformed output is never echoed.
+        if (decoded.result === "invalid") input.usage.invalidOutput("final")
+
         if (decoded.result === "invalid" && PROMPT_REPAIRS.final > 0 && valid(scope, captured) && now() < deadline) {
           generated = await generate(
             assembleCharacterPrompt({ ...promptInput, repair: repairInstruction(decoded.summary) }),
@@ -728,6 +758,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
             fallbackExpression,
             requestId: generated.requestId,
           })
+
+          if (decoded.result === "invalid") input.usage.invalidOutput("final")
         }
 
         if (!valid(scope, captured)) return
@@ -1211,6 +1243,17 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       return [...scopes.values()].some((scope) => scope.inflight !== undefined)
     },
 
+    settingsChanged() {
+      const settings = input.settings()
+
+      for (const scope of scopes.values()) {
+        if (!settings.liveNarration) invalidateLive(scope, "disabled")
+
+        if (!settings.finalNarration && (scope.pending?.kind === "final" || scope.inflight?.captured.kind === "final"))
+          supersedeFinal(scope, "disabled")
+      }
+    },
+
     dispose() {
       disposed = true
 
@@ -1265,6 +1308,8 @@ function classify(error: Error, mode: "live" | "final"): NarrationReason {
       case "oversized-input":
       case "oversized-output":
         return mode === "final" ? "invalid-output" : "not-ready"
+      case "limit-reached":
+        return "limit-reached"
     }
   }
 

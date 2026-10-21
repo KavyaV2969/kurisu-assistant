@@ -1,3 +1,4 @@
+import { Schema } from "effect"
 import path from "node:path"
 import type { IpcProvider } from "../sdk"
 import type { MainSetup } from "../sdk/main"
@@ -23,6 +24,8 @@ import { createCharacterMemory } from "./character/memory"
 import { createGenerationSlots, type GenerationSlot } from "./character/scheduler"
 import { createPresentation } from "./character/presentation"
 import { capabilitiesFor } from "./character/capabilities"
+import { createCharacterUsage } from "./character/usage"
+import { call, connect, decoded as decodedCall } from "./native"
 import { CharacterPackError, discoverCharacterPacks, hasPackAsset, loadPack, promptAvailable, readPackAsset } from "./character/pack"
 import type { LoadedPack } from "./character/pack"
 import { decodeDialogue } from "./character/dialogue"
@@ -52,6 +55,23 @@ const CHAT_QUEUE_MS = 8_000
 
 /** Desktop-wide concurrent generations. A single conversation is always limited to one. */
 const CHAT_CONCURRENCY = 2
+
+/** Most model options one listing returns; the reply reports `truncated` beyond this. */
+const CHARACTER_MODEL_LIST = 512
+
+/** The model fields main reads from the service's model routes. Settings, headers and bodies are dropped at decode. */
+const ServiceModel = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  providerID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  name: Schema.String.check(Schema.isMaxLength(256)),
+  enabled: Schema.Boolean,
+})
+
+type ServiceModel = typeof ServiceModel.Type
+
+const ServiceModels = Schema.Struct({ data: Schema.Array(ServiceModel) })
+
+const ServiceDefaultModel = Schema.Struct({ data: Schema.NullOr(ServiceModel) })
 
 /**
  * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive development override. A packaged app reads only its
@@ -135,6 +155,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   // One capacity authority for Chat, Final and Live. Chat preempts optional narration; a slot is released only when
   // the request's transport finalizer runs.
   const slots = createGenerationSlots({ limit: CHAT_CONCURRENCY })
+
+  // Optional-work switches and the hourly request limit, plus main's in-memory request counters (B10).
+  const characterSettings = ctx.stores.characterSettings
+  const usage = createCharacterUsage({ limit: () => characterSettings.value.hourlyRequestLimit })
 
   // One foreground presentation target for every window: readable dialogue is never limited, fresh cues and sound are.
   const presentation = createPresentation({
@@ -244,6 +268,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     config: () => characterConfig.value,
     pack: (reference) => resolvePack(packRoot, reference),
     slots,
+    settings: () => characterSettings.value,
+    usage,
     // Reads C's exact report version; never a second report implementation and never an unversioned "latest".
     report: (request) => execution.getReport(request),
     publish: (value) => {
@@ -511,6 +537,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         signal,
         timeoutMs: remaining(),
         requestId: input.requestId,
+        meter: usage.meter("chat"),
       })
 
     try {
@@ -522,6 +549,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         fallbackExpression: promptInput.fallbackExpression,
         requestId: input.requestId,
       })
+
+      if (decoded.result === "invalid") usage.invalidOutput("chat")
 
       // One repair attempt, inside the same deadline and ownership. The malformed response is never echoed. A request
       // that already lost its slot or overall deadline must not spend another provider call.
@@ -535,6 +564,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
           fallbackExpression: promptInput.fallbackExpression,
           requestId: input.requestId,
         })
+
+        if (decoded.result === "invalid") usage.invalidOutput("chat")
       }
 
       if (decoded.result === "invalid") throw new InvalidDialogue()
@@ -691,6 +722,51 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
 
     getCharacterCapabilities: () => capabilitiesFor(characterConfig.value),
+
+    getCharacterSettings: () => characterSettings.value,
+
+    setCharacterSettings: (request) => {
+      const previous = characterSettings.value
+      characterSettings.set(request)
+
+      // Turning narration off stops its in-flight and queued work now; it never touches execution or reports.
+      if ((previous.liveNarration && !request.liveNarration) || (previous.finalNarration && !request.finalNarration))
+        narration?.settingsChanged()
+
+      return request
+    },
+
+    getCharacterUsage: () => usage.snapshot(),
+
+    listCharacterModels: async (_request, caller) => {
+      const connection = connect(ctx.serverEndpoints, LocalServer)
+
+      if (!connection) return { result: "unavailable" as const }
+
+      const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
+      const [listed, fallback] = await Promise.all([
+        call((inner) => connection.client.model.list(undefined, { signal: inner }), signal).then((answer) =>
+          decodedCall(answer, ServiceModels),
+        ),
+        call((inner) => connection.client.model.default(undefined, { signal: inner }), signal).then((answer) =>
+          decodedCall(answer, ServiceDefaultModel),
+        ),
+      ])
+
+      if (!listed.ok) return { result: "unavailable" as const }
+
+      // Only identity and display name leave main: provider settings, headers and request bodies stay behind.
+      const option = (model: ServiceModel) => ({ providerID: model.providerID, modelID: model.id, name: model.name })
+      const enabled = listed.value.data.filter((model) => model.enabled)
+      const execution = fallback.ok && fallback.value.data ? option(fallback.value.data) : undefined
+
+      return {
+        result: "listed" as const,
+        models: enabled.slice(0, CHARACTER_MODEL_LIST).map(option),
+        truncated: enabled.length > CHARACTER_MODEL_LIST,
+        ...(execution ? { execution } : {}),
+      }
+    },
 
     listCharacterPacks: () => {
       const inventory = discoverCharacterPacks(packRoot)
@@ -1341,6 +1417,8 @@ function classify(error: CharacterRuntimeError): CharacterFailure {
         return "provider-unavailable"
       case "provider-error":
         return "provider-error"
+      case "limit-reached":
+        return "limit-reached"
     }
   }
 

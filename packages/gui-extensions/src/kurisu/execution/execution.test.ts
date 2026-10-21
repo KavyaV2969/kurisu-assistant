@@ -15,6 +15,7 @@ import {
   InterruptRequest,
   GetReportRequest,
   TaskId,
+  defaultCharacterSettings,
   type CharacterProviderConfig,
   type CharacterStore,
   type ExecutionSnapshot,
@@ -1719,6 +1720,14 @@ describe("submission", () => {
           set: (value) => {
             characterConfig = value
           },
+        },
+        characterSettings: {
+          get value() {
+            return defaultCharacterSettings
+          },
+          ready: () => true,
+          update: unused,
+          set: unused,
         },
         characterConversations: {
           get value() {
