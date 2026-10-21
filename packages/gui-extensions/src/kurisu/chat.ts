@@ -457,6 +457,8 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
 
   // One subscription per active main generation; hydration reruns when the coordinator reconnects.
   createKeyed(kurisu, (live) => {
+    // A new provider generation invalidates reads from the old one.
+    reads += 1
     setError(undefined)
 
     if (mounts > 0) claim()
