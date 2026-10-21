@@ -162,6 +162,27 @@ describe("character pack", () => {
     expect(kindOf(() => loadPack(inherited))).toBe("invalid")
   })
 
+  test("accepts emoji stand-ins for declared expressions and rejects any other text", () => {
+    const root = writePack(join(temp(), "ok"), {
+      manifest: manifest({ expressions: { neutral: "n.png", smug: "s.png" }, emoji: { neutral: "😐", smug: "😏" } }),
+    })
+    expect(readPackManifest(root).manifest.emoji).toEqual({ neutral: "😐", smug: "😏" })
+
+    const cases: Array<Record<string, string>> = [
+      { worried: "😟" },
+      { neutral: "ab" },
+      { neutral: "1" },
+      { neutral: "https://x" },
+      { neutral: "" },
+      { neutral: "😐".repeat(9) },
+    ]
+
+    cases.forEach((emoji, index) => {
+      const bad = writePack(join(temp(), `bad-${index}`), { manifest: manifest({ emoji }) })
+      expect(kindOf(() => readPackManifest(bad))).toBe("invalid")
+    })
+  })
+
   test("validates every expression id and every declared asset path before prompt files are read", () => {
     const badId = writePack(join(temp(), "bad-id"), {
       manifest: manifest({ expressions: { "not a token": "expressions/a.png" } }),

@@ -4,7 +4,8 @@ import type { Expression } from "./model"
 import type { Pack } from "./pack"
 
 /**
- * The character's portrait: the expression's image, else the pack's declared fallback image, else the name's initial.
+ * The character's portrait: the expression's image, else the pack's declared fallback image, else the pack's emoji for
+ * the expression (or its fallback), else the name's initial.
  * Main returns only a fixed `image/png` data representation for a declared expression. A failed decode is not retried,
  * so a broken file never blanks the portrait or loops. Key it by pack identity so a new character keeps no old state.
  */
@@ -46,6 +47,8 @@ export function Portrait(props: {
     return usable(props.expression) ?? usable(props.pack.fallback)
   })
 
+  const glyph = () => props.pack.emoji?.[props.expression] ?? props.pack.emoji?.[props.pack.fallback]
+
   return (
     <div
       class="flex shrink-0 items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
@@ -57,7 +60,14 @@ export function Portrait(props: {
       aria-label={props.label}
       data-expression={props.expression}
     >
-      <Show when={source()} fallback={<span aria-hidden="true">{props.name.slice(0, 1)}</span>}>
+      <Show
+        when={source()}
+        fallback={
+          <span aria-hidden="true" classList={{ "text-[28px] leading-none": glyph() !== undefined && props.size !== "large" }}>
+            {glyph() ?? props.name.slice(0, 1)}
+          </span>
+        }
+      >
         {(url) => (
           <img
             src={url()}

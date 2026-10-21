@@ -13,6 +13,15 @@
     "worried": "expressions/worried.png"
   },
   "fallbackExpression": "neutral",
+  "emoji": {
+    "neutral": "😐",
+    "thinking": "🤔",
+    "smug": "😏",
+    "annoyed": "😤",
+    "happy": "😊",
+    "embarrassed": "😳",
+    "worried": "😟"
+  },
   "prompts": {
     "core": "core.md",
     "chat": "chat.md",

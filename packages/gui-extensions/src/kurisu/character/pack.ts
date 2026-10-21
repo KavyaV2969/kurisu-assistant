@@ -13,6 +13,8 @@ export const PackManifest = Schema.Struct({
   version: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   expressions: Schema.Record(Schema.String, Schema.String),
   fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** Optional emoji stand-ins by expression id, shown when the expression has no usable art. Plain text only. */
+  emoji: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   prompts: Schema.Struct({
     core: Schema.String,
     chat: Schema.String,
@@ -54,6 +56,12 @@ export const PACK_DISCOVERY_ENTRIES = 512
 
 /** One expression id: a bounded, filesystem- and JSON-safe token used by the dialogue contract. */
 const ExpressionId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+/**
+ * One emoji stand-in: 1–16 UTF-16 code units of pictographs and their joiners/modifiers, no letters, digits, markup or
+ * URL characters. It is rendered as text, never as a path or image source.
+ */
+const PackEmoji = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|‍|️)+$/u
 
 /** Bound on one declared asset path before it is resolved. */
 const PACK_ASSET_PATH = 512
@@ -195,6 +203,12 @@ export function readPackManifest(root: string): PackHeader {
   // Membership must be an own key: `toString` or `constructor` is not a declared expression.
   if (!Object.hasOwn(value.expressions, value.fallbackExpression))
     throw invalid("fallback expression is not declared")
+
+  for (const [id, glyph] of Object.entries(value.emoji ?? {})) {
+    if (!Object.hasOwn(value.expressions, id)) throw invalid("emoji names an undeclared expression")
+
+    if (glyph.length > 16 || !PackEmoji.test(glyph)) throw invalid("emoji is not a short pictographic stand-in")
+  }
 
   for (const name of PromptNames) lexicalInside(resolvedRoot, value.prompts[name])
 

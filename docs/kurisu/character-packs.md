@@ -30,6 +30,11 @@ prompt paths. `fallbackExpression` must be an own key of `expressions`; inheriti
 is not a declaration. These names are canonical for the shared contract; there is no second `schema`/`fallback`
 interpretation.
 
+An optional `emoji` object maps declared expression ids to short emoji stand-ins (pictographs, modifiers, regional
+indicators and joiners only; at most 16 UTF-16 code units). The listing returns them, and the portrait shows the
+expression's emoji, then the fallback expression's emoji, whenever that expression has no usable PNG. The bundled Kurisu
+pack ships emoji only; its declared PNG paths remain placeholders until finished art replaces them.
+
 ## Reachability
 
 The main runtime picks exactly one root source:

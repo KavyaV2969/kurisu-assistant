@@ -1509,6 +1509,13 @@ export const CharacterPackSummary = Schema.Struct({
   ),
   /** The expression to use when the presentation has no art for a custom id. */
   fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  /** Emoji stand-ins by declared expression id, shown as text when the expression has no usable art. */
+  emoji: Schema.optional(
+    Schema.Record(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+    ),
+  ),
   /** Prompt availability by mode. A missing live/final prompt makes only that narration mode unavailable. */
   promptReadiness: Schema.Struct({
     core: Schema.Boolean,

@@ -15,6 +15,8 @@ export interface Pack {
   readonly fallback: string
   /** Expression ids the pack declares. */
   readonly expressions: readonly string[]
+  /** Emoji stand-ins by expression id, shown when an expression has no usable art. */
+  readonly emoji?: Readonly<Record<string, string>>
 }
 
 /** A neutral fallback for stories and the companion before the selected pack is known. */
@@ -24,6 +26,7 @@ export const defaultPack: Pack = {
   name: "Kurisu",
   fallback: "neutral",
   expressions: ["neutral"],
+  emoji: { neutral: "😐" },
 }
 
 /**
@@ -41,5 +44,6 @@ export function packOf(summary: CharacterPackSummary | undefined): Pack {
     name: summary.name,
     fallback: summary.fallbackExpression,
     expressions: summary.expressions,
+    emoji: summary.emoji,
   }
 }

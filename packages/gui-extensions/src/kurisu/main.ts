@@ -706,6 +706,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
             available: loaded !== undefined,
             expressions: Object.keys(entry.manifest.expressions),
             fallbackExpression: entry.manifest.fallbackExpression,
+            ...(entry.manifest.emoji ? { emoji: entry.manifest.emoji } : {}),
             promptReadiness: {
               core: loaded !== undefined,
               chat: loaded !== undefined,
