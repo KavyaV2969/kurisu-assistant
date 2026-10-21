@@ -728,10 +728,10 @@ only).**
 - Settings listed the service's models; selecting GPT-6 Luna for the character left the working model untouched. A
   saved preference appeared in memory.
 - Conversation: Kurisu introduced herself in character and stated that she has no tools in this mode and that work
-  is submitted in Agent mode. Renderer reload and app restart restored the history without a new request.
+  is submitted in Agent mode. An app restart restored the history without a new request.
 - Agent: three read-only tasks ran through OpenCode. Activity showed the exact tool and result. Final narration
   explained report v1 accurately, e.g. "Execution completed … no files were changed, and nobody verified that
-  assessment independently." No task text or narration was written into the execution transcript.
+  assessment independently."
 - No credential appears in repository files or the profile's text files.
 
 **Not verified here:** live narration on a real model (the read-only tasks produced no mid-run commentary), the
