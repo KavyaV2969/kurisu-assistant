@@ -15,6 +15,7 @@ export default function SettingsView() {
   const packs = createLatest(kurisu, (client, signal) => client.listCharacterPacks({ signal }))
   const [provider, setProvider] = createSignal<string>()
   const [model, setModel] = createSignal<string>()
+  const [selectedPack, setSelectedPack] = createSignal<string>()
   const [notice, setNotice] = createSignal<string>()
   const [saving, setSaving] = createSignal(false)
 
@@ -46,8 +47,8 @@ export default function SettingsView() {
 
     try {
       await client.setCharacterConfig({ providerID: providerID.trim(), modelID: modelID.trim() }, { signal: ctx.signal })
-      setProvider(undefined)
-      setModel(undefined)
+      setProvider(providerID.trim())
+      setModel(modelID.trim())
       setNotice(ctx.t("settings.character.saved"))
     } catch {
       if (!ctx.signal.aborted) setNotice(ctx.t("settings.saveFailed"))
@@ -79,6 +80,8 @@ export default function SettingsView() {
           ? ctx.t("settings.pack.selected")
           : ctx.t(`settings.pack.rejected.${reply.reason}`),
       )
+
+      if (reply.result === "selected") setSelectedPack(value)
     } catch {
       if (!ctx.signal.aborted) setNotice(ctx.t("settings.saveFailed"))
     } finally {
@@ -149,9 +152,10 @@ export default function SettingsView() {
                 aria-label={ctx.t("settings.character.pack")}
                 disabled={saving() || live() === undefined}
                 value={
-                  config.latest
+                  selectedPack() ??
+                  (config.latest
                     ? `${config.latest.pack.id}\u0000${config.latest.pack.version}`
-                    : ""
+                    : "")
                 }
                 onChange={(event) => void choosePack(event.currentTarget.value)}
               >
