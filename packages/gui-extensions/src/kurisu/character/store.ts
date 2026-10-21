@@ -166,12 +166,13 @@ export function createCharacterStore(store: Persisted<unknown, unknown>, log: Lo
      * Settles requests a previous process left pending. They are never auto-resumed: a pending character message
      * becomes an `interrupted` outcome, and the same request key now returns that outcome. With `live`, only requests
      * this process no longer owns are settled; listing history uses that to stop presenting an ownerless record as
-     * normal in-flight work.
+     * normal in-flight work. Returns the readable state after recovery and whether a changed state could be written;
+     * a write failure must stay visible to readers instead of presenting ownerless work as active.
      */
     recover(live?: ReadonlySet<string>) {
       const current = load()
 
-      if (!current) return
+      if (!current) return { changed: false, written: true, state: undefined }
 
       const settled = {
         ...current,
@@ -187,7 +188,10 @@ export function createCharacterStore(store: Persisted<unknown, unknown>, log: Lo
         })),
       }
 
-      if (JSON.stringify(settled) !== JSON.stringify(current)) save(settled)
+      if (JSON.stringify(settled) === JSON.stringify(current))
+        return { changed: false, written: true, state: current }
+
+      return { changed: true, written: save(settled), state: settled }
     },
   }
 }
@@ -273,9 +277,27 @@ export function conversationPage(
 
   const start = Math.max(0, end - Math.min(limit, CHARACTER_MESSAGES))
   const next = start > 0 ? conversation.messages[start]?.id : undefined
-  const page = { messages: conversation.messages.slice(start, end), complete: start === 0 }
+  const page = { messages: attribute(conversation.messages, conversation.messages.slice(start, end)), complete: start === 0 }
 
   return next ? { ...page, next } : page
+}
+
+/**
+ * Fills a character record's missing configuration from the user request that shares its id, so pages written by the
+ * previous B3 build still name their originating pack and revision. Unrecoverable records stay unknown: the current
+ * global configuration is never substituted.
+ */
+function attribute(all: readonly CharacterMessage[], messages: readonly CharacterMessage[]): CharacterMessage[] {
+  return messages.map((message) => {
+    if (message.config || !message.requestId) return message
+
+    const source = all.find(
+      (candidate) =>
+        candidate.role === "user" && candidate.requestId === message.requestId && candidate.config !== undefined,
+    )
+
+    return source?.config ? { ...message, config: source.config } : message
+  })
 }
 
 /**

@@ -1287,7 +1287,10 @@ export const CharacterPackSummary = Schema.Struct({
     live: Schema.Boolean,
     final: Schema.Boolean,
   }),
-  /** Whether declared art can be read now. `placeholder` means text/pack fallback is shown instead. */
+  /**
+   * Whether declared art passes the bounded structural PNG preflight (signature, IHDR, IDAT, IEND and limits). This is
+   * not a pixel decode; corrupt image data still selects fallback or placeholder in the renderer.
+   */
   assetAvailability: Schema.Literals(["available", "placeholder"]),
 })
 
@@ -1360,7 +1363,11 @@ export const GetCharacterAssetReply = Schema.Union([
       "unsupported-format",
       "pack-unavailable",
     ]),
-    fallbackExpression: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+    /**
+     * The pack's declared fallback expression, when its metadata could be read. Absent when nothing is known about the
+     * pack, so the renderer shows a text placeholder instead of inventing an expression the pack may not declare.
+     */
+    fallbackExpression: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
   }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
@@ -1482,7 +1489,15 @@ export const CharacterConversationPage = Schema.Struct({
 export type CharacterConversationPage = typeof CharacterConversationPage.Type
 
 export const GetCharacterConversationReply = Schema.Union([
-  Schema.Struct({ result: Schema.Literal("available"), page: CharacterConversationPage }),
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    page: CharacterConversationPage,
+    /**
+     * Ownerless pending work was settled in this view but the write failed. The returned records are already
+     * interrupted; a later write may still be needed, and other windows may lag until their next read.
+     */
+    degraded: Schema.optional(Schema.Literal("recovery-unwritten")),
+  }),
   Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
 ])
   .pipe(Schema.toTaggedUnion("result"))
@@ -1495,6 +1510,8 @@ export const ListCharacterConversationsReply = Schema.Union([
     result: Schema.Literal("available"),
     conversations: Schema.Array(CharacterConversationSummary).check(Schema.isMaxLength(CHARACTER_CONVERSATIONS)),
     activeConversationId: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
+    /** See `GetCharacterConversationReply`: recovery could be seen but not written. */
+    degraded: Schema.optional(Schema.Literal("recovery-unwritten")),
   }),
   Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterFailure }),
 ])

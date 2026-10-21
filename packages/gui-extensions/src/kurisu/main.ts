@@ -175,7 +175,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   ) => provider?.emit("characterConversationsChanged", conversation ? { reason, conversation } : { reason })
 
   /** Settles pending records this process no longer owns, so listing never presents them as normal in-flight work. */
-  const recoverOwnerless = () => conversations.recover(new Set(activeGenerations.keys()))
+  const recoverOwnerless = () => {
+    const recovered = conversations.recover(new Set(activeGenerations.keys()))
+
+    // A write that failed still yields the readable settled state below; the read reply reports the degradation.
+    if (recovered.changed && recovered.written) conversationsChanged("settled")
+
+    return recovered
+  }
 
   /** Diagnostics only: never the prompt, the credential or a provider message. */
   const logFailure = (requestId: string, reason: CharacterFailure, revision: number, started: number) => {
@@ -212,6 +219,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     )
       return false
 
+    const source = target.messages.find(
+      (message) => message.role === "user" && message.requestId === requestId && message.config !== undefined,
+    )
+
     const next: CharacterStore = {
       ...state,
       conversations: state.conversations.map((conversation) =>
@@ -222,7 +233,8 @@ const setup: MainSetup<typeof definition> = (ctx) => {
               createdAt: message.createdAt,
               status,
               requestId: message.requestId,
-              config: message.config,
+              // An older pending record has no configuration of its own; its originating request does.
+              config: message.config ?? source?.config,
               reason,
               segments,
             }))
@@ -510,10 +522,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       try {
         pack = resolvePack(packRoot, request.pack)
       } catch {
+        // The pack cannot be loaded. Its manifest may still be readable; use only that declared fallback, never an
+        // invented expression that the pack might not define.
+        const known = matchingPacks(packRoot, request.pack.id, request.pack.version)
+
         return {
           result: "unavailable" as const,
           reason: "pack-unavailable" as const,
-          fallbackExpression: "neutral",
+          ...(known.length === 1 ? { fallbackExpression: known[0].manifest.fallbackExpression } : {}),
         }
       }
 
@@ -564,21 +580,22 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     },
 
     listCharacterConversations: () => {
-      recoverOwnerless()
-
-      const state = conversations.load()
+      const recovered = recoverOwnerless()
+      const state = recovered.state
 
       if (!state) return reject("store-unreadable")
 
       const result = { result: "available" as const, conversations: summarize(state) }
+      const degraded = recovered.changed && !recovered.written ? { degraded: "recovery-unwritten" as const } : {}
 
-      return state.activeConversationId ? { ...result, activeConversationId: state.activeConversationId } : result
+      return state.activeConversationId
+        ? { ...result, activeConversationId: state.activeConversationId, ...degraded }
+        : { ...result, ...degraded }
     },
 
     getCharacterConversation: (request) => {
-      recoverOwnerless()
-
-      const state = conversations.load()
+      const recovered = recoverOwnerless()
+      const state = recovered.state
 
       if (!state) return reject("store-unreadable")
 
@@ -595,10 +612,12 @@ const setup: MainSetup<typeof definition> = (ctx) => {
         messages: page.messages,
         complete: page.complete,
       }
+      const degraded = recovered.changed && !recovered.written ? { degraded: "recovery-unwritten" as const } : {}
 
       return {
         result: "available",
         page: page.next ? { ...result, next: page.next } : result,
+        ...degraded,
       }
     },
 

@@ -4,6 +4,7 @@ import { Option, Schema } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { deflateSync } from "node:zlib"
 import { ServiceUnavailableError } from "@opencode/protocol/errors"
 import type { IpcImpl, Persisted } from "../../sdk/core"
 import { Scope } from "../../sdk/main"
@@ -120,8 +121,7 @@ const writePack = (
   prompts: Partial<Record<"core" | "chat" | "live" | "final", string>> = {},
   expressions: Record<string, string> = { neutral: "expressions/neutral.png" },
   fallback = "neutral",
-) => {
-  mkdirSync(root, { recursive: true })
+) => {  mkdirSync(root, { recursive: true })
   writeFileSync(
     join(root, "manifest.json"),
     JSON.stringify({
@@ -153,8 +153,52 @@ const configuration = (pack = { id: "kurisu", version: "0.1.0" }, revision = 0):
   revision,
 })
 
-/** A minimal PNG header with real dimensions; asset delivery validates signature and IHDR without decoding pixels. */
+const crcTable = Array.from({ length: 256 }, (_, index) => {
+  let value = index
+
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+
+  return value >>> 0
+})
+
+const crc32 = (bytes: Buffer) => {
+  let crc = 0xffffffff
+
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff]! ^ (crc >>> 8)
+
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+const chunk = (type: string, data: Buffer) => {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+
+  return Buffer.concat([length, body, crc])
+}
+
+/** A real, decodable RGBA PNG, so asset and renderer coverage uses valid artwork rather than a header stub. */
 const png = (width = 1, height = 1) => {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 6
+  const pixels = Buffer.alloc((width * 4 + 1) * height)
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  return Buffer.concat([
+    signature,
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(pixels)),
+    chunk("IEND", Buffer.alloc(0)),
+  ])
+}
+
+/** A file with only a PNG signature and IHDR: a plausible header, but no image data and no IEND. */
+const headerOnlyPng = (width = 1, height = 1) => {
   const bytes = Buffer.alloc(33)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0)
   bytes.writeUInt32BE(13, 8)
@@ -841,15 +885,29 @@ describe("character chat boundary", () => {
     expect(dialogueEvents(host.events)).toEqual([])
     expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({ status: "pending" })
 
+    const conversation = reservation(reply).conversation
+
+    // Reads while writes still fail must disclose degradation and never present the ownerless record as active.
+    expect(await host.methods.listCharacterConversations(undefined, caller())).toMatchObject({
+      result: "available",
+      degraded: "recovery-unwritten",
+      conversations: [{ pending: false }],
+    })
+    expect(await host.methods.getCharacterConversation({ conversation }, caller())).toMatchObject({
+      result: "available",
+      degraded: "recovery-unwritten",
+      page: { messages: [{}, { status: "interrupted", reason: "interrupted" }] },
+    })
+    expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({ status: "pending" })
+
     // With writes restored, listing settles the ownerless pending record instead of presenting it as in-flight.
     host.setFailWrites(false)
-
-    const conversation = reservation(reply).conversation
 
     expect(await host.methods.listCharacterConversations(undefined, caller())).toMatchObject({
       result: "available",
       conversations: [{ pending: false }],
     })
+    expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({ status: "interrupted" })
     expect(await host.methods.getCharacterConversation({ conversation }, caller())).toMatchObject({
       result: "available",
       page: { messages: [{}, { status: "interrupted", reason: "interrupted" }] },
@@ -893,6 +951,64 @@ describe("character chat boundary", () => {
     expect(writes.conversations[0]?.messages.at(-1)).toMatchObject({ status: "pending" })
   })
 
+  test("a page attributes history written before per-message configuration", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    writePack(join(packs, "beta"), { id: "beta" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const original = configuration({ id: "alpha", version: "1.0.0" })
+    const seed: CharacterStore = {
+      version: 2,
+      activeConversationId: "ccv_1",
+      conversations: [
+        {
+          id: "ccv_1",
+          updatedAt: 2,
+          messages: [
+            {
+              id: "m1",
+              role: "user",
+              createdAt: 1,
+              status: "complete",
+              text: "hi",
+              requestId: "ccr_1",
+              requestKey: key("legacy-attributes"),
+              config: original,
+            },
+            {
+              id: "m2",
+              role: "character",
+              createdAt: 2,
+              status: "complete",
+              requestId: "ccr_1",
+              segments: [{ id: "s1", text: "hello", expression: "neutral" }],
+            },
+            {
+              id: "m3",
+              role: "character",
+              createdAt: 3,
+              status: "complete",
+              segments: [{ id: "s2", text: "no source", expression: "neutral" }],
+            },
+          ],
+        },
+      ],
+    }
+
+    const host = await start(standFor(() => dialogue()).url, { seed })
+    await host.methods.selectCharacterPack({ id: "beta" }, caller())
+
+    const page = await host.methods.getCharacterConversation({ conversation: "ccv_1" }, caller())
+
+    if (page.result !== "available") throw new Error("expected an available page")
+
+    // The reply written by B3 without configuration names its original pack, never the newly selected one.
+    expect(page.page.messages[1]?.config).toEqual(original)
+    // A record with no recoverable request stays explicitly unknown.
+    expect(page.page.messages[2]?.config).toBeUndefined()
+  })
+
   test("a pack change discards a held reply and a later selection is the new revision", async () => {
     const packs = packRoot()
     writePack(join(packs, "alpha"), { id: "alpha" })
@@ -921,7 +1037,7 @@ describe("character chat boundary", () => {
     expect(storedConversations(host).conversations[0]?.messages.at(-1)).toMatchObject({ status: "cancelled" })
   })
 
-  test("cancellation during repair spends no second provider call", async () => {
+  test("cancellation during repair completes the repair but spends no third provider call", async () => {
     const packs = packRoot()
     writePack(join(packs, "alpha"), { id: "alpha" })
     process.env.KURISU_CHARACTERS_DIR = packs
@@ -1159,7 +1275,45 @@ describe("character chat boundary", () => {
     })
     expect(
       await host.methods.getCharacterAsset({ pack: { id: "absent", version: "1.0.0" }, expression: "neutral" }, caller()),
-    ).toMatchObject({ result: "unavailable", reason: "pack-unavailable" })
+    ).toEqual({
+      result: "unavailable",
+      reason: "pack-unavailable",
+    })
+
+    // A header with no image data is not renderable artwork, and a text file is not art at all.
+    writeFileSync(join(packs, "alpha", "expressions", "neutral.png"), headerOnlyPng(2, 3))
+    expect(await host.methods.getCharacterAsset({ pack, expression: "neutral" }, caller())).toEqual({
+      result: "unavailable",
+      reason: "unsupported-format",
+      fallbackExpression: "neutral",
+    })
+    writeFileSync(join(packs, "alpha", "expressions", "neutral.png"), "not a png")
+    expect(await host.methods.getCharacterAsset({ pack, expression: "neutral" }, caller())).toMatchObject({
+      result: "unavailable",
+      reason: "unsupported-format",
+    })
+
+    const listed = await host.methods.listCharacterPacks(undefined, caller())
+    expect(listed.packs).toMatchObject([{ id: "alpha", assetAvailability: "placeholder" }])
+  })
+
+  test("an unavailable pack never introduces a fallback expression it does not declare", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" }, { core: "" }, { happy: "expressions/happy.png" }, "happy")
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const host = await start(standFor(() => dialogue()).url)
+    const asset = await host.methods.getCharacterAsset(
+      { pack: { id: "alpha", version: "1.0.0" }, expression: "neutral" },
+      caller(),
+    )
+
+    // The manifest is readable, so its declared fallback is known; "neutral" is not invented.
+    expect(asset).toEqual({
+      result: "unavailable",
+      reason: "pack-unavailable",
+      fallbackExpression: "happy",
+    })
   })
 
   test("pack chat uses the selected pack's prompts and rejects a pack that fails validation", async () => {

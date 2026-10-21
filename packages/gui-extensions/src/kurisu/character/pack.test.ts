@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { deflateSync } from "node:zlib"
 import {
   CharacterPackError,
   PACK_IMAGE_BYTES,
@@ -75,15 +76,48 @@ const kindOf = (run: () => void) => {
 }
 
 /** A minimal PNG header with real dimensions; the reader validates signature and IHDR without decoding pixels. */
-const png = (width: number, height: number) => {
-  const bytes = Buffer.alloc(33)
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0)
-  bytes.writeUInt32BE(13, 8)
-  bytes.write("IHDR", 12, "ascii")
-  bytes.writeUInt32BE(width, 16)
-  bytes.writeUInt32BE(height, 20)
+const crcTable = Array.from({ length: 256 }, (_, index) => {
+  let value = index
 
-  return bytes
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+
+  return value >>> 0
+})
+
+const crc32 = (bytes: Buffer) => {
+  let crc = 0xffffffff
+
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff]! ^ (crc >>> 8)
+
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+const chunk = (type: string, data: Buffer) => {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+
+  return Buffer.concat([length, body, crc])
+}
+
+/** A real, decodable RGBA PNG, so packing tests prove a file the renderer can display. */
+const png = (width: number, height: number) => {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 6
+  const pixels = Buffer.alloc((width * 4 + 1) * height)
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  return Buffer.concat([
+    signature,
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(pixels)),
+    chunk("IEND", Buffer.alloc(0)),
+  ])
 }
 
 describe("character pack", () => {
@@ -256,7 +290,7 @@ describe("character pack", () => {
       mimeType: "image/png",
       width: 2,
       height: 3,
-      bytes: 33,
+      bytes: png(2, 3).length,
     })
     expect(readPackAsset(pack, "missing")).toMatchObject({
       result: "unavailable",
@@ -274,6 +308,10 @@ describe("character pack", () => {
     writeFileSync(join(root, "expressions", "neutral.png"), "not a png")
     const pack = loadPack(root)
 
+    expect(readPackAsset(pack, "neutral")).toMatchObject({ result: "unavailable", reason: "unsupported-format" })
+
+    writeFileSync(join(root, "expressions", "neutral.png"), png(1, 1).subarray(0, 33))
+    expect(hasPackAsset(pack, "neutral")).toBe(false)
     expect(readPackAsset(pack, "neutral")).toMatchObject({ result: "unavailable", reason: "unsupported-format" })
 
     writeFileSync(join(root, "expressions", "neutral.png"), png(PACK_IMAGE_DIMENSION + 1, 1))

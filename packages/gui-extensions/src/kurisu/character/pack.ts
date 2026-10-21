@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect"
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
+import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, relative, resolve } from "node:path"
 
 /**
@@ -275,6 +275,9 @@ export type PackAsset =
 
 const PngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
 
+/** The empty IEND chunk every complete PNG ends with. */
+const PngIend = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])
+
 const unavailable = (pack: LoadedPack, reason: PackAssetFailure): PackAsset => ({
   result: "unavailable",
   reason,
@@ -326,9 +329,12 @@ export function readPackAsset(pack: LoadedPack, expression: string): PackAsset {
   }
 }
 
-/** Reads only the PNG signature and IHDR dimensions; no decoder or third-party image library is involved. */
+/**
+ * Structural PNG preflight: signature, IHDR dimensions, at least one IDAT chunk and the closing IEND. It does not
+ * decode pixels; the renderer's image decode is still the final authority, and corrupt image data fails there.
+ */
 function pngSize(bytes: Buffer): { readonly width: number; readonly height: number } | undefined {
-  if (bytes.length < 24) return undefined
+  if (bytes.length < 45) return undefined
 
   if (!PngSignature.every((value, index) => bytes[index] === value)) return undefined
 
@@ -337,15 +343,47 @@ function pngSize(bytes: Buffer): { readonly width: number; readonly height: numb
   const width = bytes.readUInt32BE(16)
   const height = bytes.readUInt32BE(20)
 
-  return width > 0 && height > 0 ? { width, height } : undefined
+  if (width === 0 || height === 0) return undefined
+
+  // Image data must be present somewhere after IHDR; ancillary chunks such as PLTE may precede it.
+  if (bytes.indexOf("IDAT", 33) < 0) return undefined
+
+  if (!bytes.subarray(bytes.length - 12).equals(PngIend)) return undefined
+
+  return { width, height }
 }
 
-/** True when a declared expression resolves to an existing regular file. Discovery/listing never reads its bytes. */
+/** Bytes read from the head of an image for the structural preflight; enough for IHDR and small ancillary chunks. */
+const PACK_IMAGE_PREFLIGHT = 4_096
+
+/**
+ * A bounded structural preflight: presence, a complete PNG chunk layout and permitted dimensions. It does not decode
+ * pixels, so listing proves a plausible file rather than renderable artwork; the renderer's decode selects fallback or
+ * placeholder when image data is corrupt.
+ */
 export function hasPackAsset(pack: LoadedPack, expression: string): boolean {
   if (!Object.hasOwn(pack.manifest.expressions, expression)) return false
 
   try {
-    return statSync(inside(pack.root, pack.manifest.expressions[expression])).isFile()
+    const path = inside(pack.root, pack.manifest.expressions[expression])
+    const stats = statSync(path)
+
+    if (!stats.isFile() || stats.size < 45 || stats.size > PACK_IMAGE_BYTES) return false
+
+    const head = Buffer.alloc(Math.min(PACK_IMAGE_PREFLIGHT, stats.size))
+    const tail = Buffer.alloc(12)
+    const descriptor = openSync(path, "r")
+
+    try {
+      readSync(descriptor, head, 0, head.length, 0)
+      readSync(descriptor, tail, 0, 12, stats.size - 12)
+    } finally {
+      closeSync(descriptor)
+    }
+
+    const size = pngSize(Buffer.concat([head, tail]))
+
+    return size !== undefined && size.width <= PACK_IMAGE_DIMENSION && size.height <= PACK_IMAGE_DIMENSION
   } catch {
     return false
   }
