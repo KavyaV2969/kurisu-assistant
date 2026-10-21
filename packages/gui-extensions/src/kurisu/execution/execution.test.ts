@@ -1738,6 +1738,7 @@ describe("submission", () => {
           update: unused,
           set: unused,
         },
+        characterMemory: { value: null, ready: () => true, update: unused, set: unused },
         // Switched off: the companion opens no window and touches no Electron API in this test.
         companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
       },

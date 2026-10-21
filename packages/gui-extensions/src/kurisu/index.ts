@@ -26,6 +26,9 @@ export default Extension.define({
     // Versioned conversation envelope, decoded and migrated by character/store.ts. Raw JSON preserves unreadable data
     // instead of letting the store's initial-value fallback silently discard it.
     characterConversations: Store.main(Schema.Unknown, null),
+    // Versioned user-memory envelope (preferences, reported facts, pinned reports), decoded by character/memory.ts.
+    // Raw JSON preserves an unreadable envelope instead of replacing it with an empty list.
+    characterMemory: Store.main(Schema.Unknown, null),
     // How dialogue is presented. Window-side only: presentation never changes what is generated or executed.
     presentation: Store.global(Prefs, defaults),
     // The submission whose reply was lost, kept across views and reloads so a retry repeats the same action.

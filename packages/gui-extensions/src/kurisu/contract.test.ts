@@ -614,6 +614,12 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "listCharacterPacks",
     "selectCharacterPack",
     "getCharacterAsset",
+    "listCharacterMemory",
+    "upsertCharacterPreference",
+    "rememberCharacterFact",
+    "deleteCharacterMemory",
+    "pinCharacterReport",
+    "unpinCharacterReport",
     "listCharacterConversations",
     "getCharacterConversation",
     "createCharacterConversation",
@@ -643,6 +649,7 @@ test("the live Kurisu Ipc exposes only its working operations", () => {
     "characterConfigChanged",
     "characterConversationsChanged",
     "characterPresentationChanged",
+    "characterMemoryChanged",
     "characterNarrationChanged",
   ])
 })

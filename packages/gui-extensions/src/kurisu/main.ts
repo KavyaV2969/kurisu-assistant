@@ -9,14 +9,17 @@ import type {
   CharacterConversation,
   CharacterFailure,
   CharacterGenerationStatus,
+  CharacterMemoryFailure,
   CharacterMessage,
   CharacterPackRef,
   CharacterProviderConfig,
+  MemoryScope,
   PendingCharacterSend,
 } from "./contract"
 import { SubmissionKey } from "./contract"
 import { createExecution } from "./execution/execution"
 import { createNarration } from "./character/narration"
+import { createCharacterMemory } from "./character/memory"
 import { createGenerationSlots, type GenerationSlot } from "./character/scheduler"
 import { createPresentation } from "./character/presentation"
 import { capabilitiesFor } from "./character/capabilities"
@@ -123,6 +126,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const characterConfig = ctx.stores.characterConfig
   const pendingSend = ctx.stores.characterPendingSend
   const conversations = createCharacterStore(ctx.stores.characterConversations, ctx.log)
+  const memory = createCharacterMemory(ctx.stores.characterMemory, ctx.log)
   const packRoot = packRoots(ctx.build.packaged)
   let provider: IpcProvider<typeof Kurisu.spec> | undefined
   let companionProvider: IpcProvider<typeof KurisuCompanion.spec> | undefined
@@ -207,6 +211,18 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       },
     },
   })
+
+  /** Memory is read fresh for every chat admission; a deleted record is already absent from the next prompt. */
+  const memoryPrompt = (pack: CharacterPackRef, conversation?: string) =>
+    memory.prompt({
+      pack,
+      conversation,
+      latest: (reference) => {
+        const reply = execution.getReport({ run: reference.run, submission: reference.submission })
+
+        return reply.result === "available" && reply.report.id === reference.report ? reply.report.version : undefined
+      },
+    })
 
   const activeGenerations = new Map<
     string,
@@ -356,6 +372,26 @@ const setup: MainSetup<typeof definition> = (ctx) => {
   const storedConversation = (conversationId: string) =>
     conversations.load()?.conversations.some((conversation) => conversation.id === conversationId) ?? false
 
+  /** A record's scope must name something that exists here before it can affect a prompt. */
+  const scopeFailure = (scope: MemoryScope): CharacterMemoryFailure | undefined => {
+    if (scope.kind === "conversation") {
+      if (!storedConversation(scope.conversation)) return "unknown-conversation"
+
+      return undefined
+    }
+
+    if (scope.kind === "pack") {
+      const { found, truncated } = matchingPacks(packRoot, scope.pack.id, scope.pack.version)
+
+      if (truncated || found.length !== 1) return "unknown-record"
+    }
+
+    return undefined
+  }
+
+  const memoryChanged = (reason: "saved" | "deleted" | "pinned" | "unpinned" | "trimmed", id?: string) =>
+    provider?.emit("characterMemoryChanged", id ? { reason, id } : { reason })
+
   /**
    * The reply for a key that is already recorded. It checks identity before anything else, so a retry after a
    * configuration or selection change never sends again. A pending record without a live owner is the residue of an
@@ -461,6 +497,7 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       mode: "chat" as const,
       history: input.history,
       message: input.text,
+      memory: memoryPrompt(input.config.pack, input.conversationId),
       expressions: Object.keys(input.pack.manifest.expressions),
       fallbackExpression: input.pack.manifest.fallbackExpression,
     }
@@ -706,6 +743,94 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       return readPackAsset(pack, request.expression)
     },
 
+    listCharacterMemory: (request) => memory.list(request.kind),
+
+    upsertCharacterPreference: (request) => {
+      const invalid = scopeFailure(request.scope)
+
+      if (invalid) return { result: "rejected", reason: invalid }
+
+      const result = memory.upsertPreference(request)
+
+      if (result.result === "rejected") return result
+
+      memoryChanged("saved", result.record.id)
+      result.trimmed.forEach((id) => memoryChanged("trimmed", id))
+
+      return { result: "saved", record: result.record }
+    },
+
+    rememberCharacterFact: (request) => {
+      const invalid = scopeFailure(request.scope)
+
+      if (invalid) return { result: "rejected", reason: invalid }
+
+      const result = memory.rememberFact(request)
+
+      if (result.result === "rejected") return result
+
+      memoryChanged("saved", result.record.id)
+      result.trimmed.forEach((id) => memoryChanged("trimmed", id))
+
+      return { result: "saved", record: result.record }
+    },
+
+    deleteCharacterMemory: (request) => {
+      const result = memory.remove(request.id)
+
+      if (result.result === "rejected") return result
+
+      memoryChanged("deleted", request.id)
+      result.trimmed.forEach((id) => memoryChanged("trimmed", id))
+
+      return { result: "deleted" }
+    },
+
+    pinCharacterReport: (request) => {
+      const reply = execution.getReport({
+        run: request.run,
+        submission: request.submission,
+        version: request.version,
+      })
+
+      // The exact version must still be readable; a newer version is never substituted.
+      if (
+        reply.result !== "available" ||
+        reply.report.id !== request.report ||
+        reply.report.version !== request.version
+      )
+        return { result: "rejected", reason: "report-unavailable" }
+
+      const scope: MemoryScope = request.scope ?? { kind: "global" }
+      const invalid = scopeFailure(scope)
+
+      if (invalid) return { result: "rejected", reason: invalid }
+
+      const result = memory.pin({
+        run: request.run,
+        submission: request.submission,
+        report: reply.report,
+        scope,
+      })
+
+      if (result.result === "rejected") return result
+
+      memoryChanged("pinned", result.record.id)
+      result.trimmed.forEach((id) => memoryChanged("trimmed", id))
+
+      return { result: "pinned", record: result.record }
+    },
+
+    unpinCharacterReport: (request) => {
+      const result = memory.unpin(request.id)
+
+      if (result.result === "rejected") return result
+
+      memoryChanged("unpinned", request.id)
+
+      return { result: "unpinned" }
+    },
+
     selectCharacterPack: (request) => {
       const { found, truncated } = matchingPacks(packRoot, request.id, request.version)
 
@@ -865,6 +990,11 @@ const setup: MainSetup<typeof definition> = (ctx) => {
       }
 
       if (!conversations.save(next)) return reject("storage-failure")
+
+      // Conversation-scoped memory cannot outlive its conversation; global and pack records stay.
+      const forgotten = memory.forgetConversation(request.conversation)
+
+      if (forgotten.result === "deleted") forgotten.removed.forEach((id) => memoryChanged("deleted", id))
 
       conversationsChanged("deleted", request.conversation)
 

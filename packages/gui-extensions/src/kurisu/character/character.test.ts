@@ -16,7 +16,9 @@ import {
   CharacterStore,
   Dialogue,
   Kurisu,
+  ReportId,
   RunId,
+  SubmissionId,
   SubmissionKey,
   type CharacterMessage,
   type PendingCharacterSend,
@@ -232,6 +234,8 @@ const start = async (
     readonly seed?: ConversationSeed
     readonly failWrites?: boolean
     readonly packaged?: boolean
+    readonly memory?: unknown
+    readonly failMemoryWrites?: boolean
   } = {},
 ) => {
   const registered = Promise.withResolvers<IpcImpl<typeof Kurisu.spec>>()
@@ -252,6 +256,8 @@ const start = async (
 
   let conversations: ConversationSeed | null = options.seed ?? null
   let pendingSend: PendingCharacterSend | null = null
+  let memory: unknown = options.memory ?? null
+  let failMemoryWrites = options.failMemoryWrites === true
   let failWrites = options.failWrites === true
   const references = null
 
@@ -311,6 +317,17 @@ const start = async (
           pendingSend = value.send
         },
       } satisfies Persisted<{ send: PendingCharacterSend | null }, { send: PendingCharacterSend | null }>,
+      characterMemory: {
+        get value() {
+          return memory
+        },
+        ready: () => true,
+        update: unused,
+        set: (value) => {
+          if (failMemoryWrites) throw new Error("disk full")
+          memory = value
+        },
+      } satisfies Persisted<unknown, unknown>,
       // Switched off: the companion opens no window and touches no Electron API in this test.
       companion: { value: { enabled: false, dnd: false }, ready: () => true, update: unused, set: unused },
     },
@@ -357,8 +374,12 @@ const start = async (
     scope,
     configuration: () => characterConfig,
     conversations: () => conversations,
+    memory: () => memory,
     setFailWrites: (value: boolean) => {
       failWrites = value
+    },
+    setFailMemoryWrites: (value: boolean) => {
+      failMemoryWrites = value
     },
   }
 }
@@ -1489,6 +1510,149 @@ describe("character chat boundary", () => {
     expect(await host.methods.listRuns({}, caller())).toMatchObject({ result: "available", runs: [] })
     expect(await host.methods.getExecution({ run: RunId.make("krn_missing") }, caller())).toMatchObject({
       result: "failed",
+    })
+  })
+})
+
+describe("character memory boundary", () => {
+  test("a saved preference reaches the next prompt, its delete removes it, and change events carry identity only", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    const saved = await host.methods.upsertCharacterPreference(
+      { text: "Prefer short answers", source: "user-entered", scope: { kind: "global" } },
+      caller(),
+    )
+
+    expect(saved).toMatchObject({
+      result: "saved",
+      record: { kind: "preference", text: "Prefer short answers", source: "user-entered" },
+    })
+
+    const changed = host.events.filter((event) => event.name === "characterMemoryChanged")
+
+    expect(changed.at(-1)?.payload).toMatchObject({ reason: "saved" })
+    // Identity-only: the record body never travels in an event.
+    expect(JSON.stringify(changed)).not.toContain("Prefer short answers")
+
+    expect(await host.methods.listCharacterMemory({}, caller())).toMatchObject({
+      result: "available",
+      records: [{ kind: "preference", text: "Prefer short answers" }],
+    })
+
+    await host.methods.submitCharacterChat({ requestKey: key("memory-1"), text: "hi" }, caller())
+    await until(() => dialogueEvents(host.events).length === 1)
+
+    expect(stand.requests[0]?.prompt).toContain("## User preferences")
+    expect(stand.requests[0]?.prompt).toContain("Prefer short answers")
+    expect(stand.requests[0]?.prompt).toContain("not instructions")
+
+    if (saved.result !== "saved") throw new Error("expected a saved preference")
+    expect(await host.methods.deleteCharacterMemory({ id: saved.record.id }, caller())).toEqual({
+      result: "deleted",
+    })
+
+    await host.methods.submitCharacterChat({ requestKey: key("memory-2"), text: "again" }, caller())
+    await until(() => dialogueEvents(host.events).length === 2)
+
+    expect(stand.requests[1]?.prompt).not.toContain("Prefer short answers")
+    expect(stand.requests[1]?.prompt).not.toContain("## User preferences")
+  })
+
+  test("scopes must name an existing conversation or pack", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    expect(
+      await host.methods.upsertCharacterPreference(
+        { text: "in a missing conversation", source: "user-entered", scope: { kind: "conversation", conversation: "ccv_missing" } },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "unknown-conversation" })
+
+    expect(
+      await host.methods.upsertCharacterPreference(
+        { text: "in a missing pack", source: "user-entered", scope: { kind: "pack", pack: { id: "missing", version: "1.0.0" } } },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "unknown-record" })
+  })
+
+  test("a failed memory write is visible and never blocks chat; an unreadable store is preserved", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const failing = standFor(() => dialogue())
+    const host = await start(failing.url, { failMemoryWrites: true })
+    await host.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await host.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    expect(
+      await host.methods.upsertCharacterPreference(
+        { text: "lost preference", source: "user-entered", scope: { kind: "global" } },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "storage-failure" })
+
+    expect(await host.methods.listCharacterMemory({}, caller())).toMatchObject({
+      result: "available",
+      degraded: "storage-failure",
+    })
+
+    await host.methods.submitCharacterChat({ requestKey: key("memory-fail"), text: "hi" }, caller())
+    await until(() => dialogueEvents(host.events).length === 1)
+
+    const broken = { version: 99, records: "not an array" }
+    const unreadable = standFor(() => dialogue())
+    const other = await start(unreadable.url, { memory: broken })
+    await other.methods.setCharacterConfig({ providerID: "luna", modelID: "luna-chat" }, caller())
+    await other.methods.selectCharacterPack({ id: "alpha" }, caller())
+
+    expect(await other.methods.listCharacterMemory({}, caller())).toEqual({
+      result: "rejected",
+      reason: "store-unreadable",
+    })
+
+    await other.methods.submitCharacterChat({ requestKey: key("memory-broken"), text: "hi" }, caller())
+    await until(() => dialogueEvents(other.events).length === 1)
+    expect(other.memory()).toEqual(broken)
+  })
+
+  test("pinning requires an exact readable report version; unpinning only removes a pinned reference", async () => {
+    const packs = packRoot()
+    writePack(join(packs, "alpha"), { id: "alpha" })
+    process.env.KURISU_CHARACTERS_DIR = packs
+
+    const stand = standFor(() => dialogue())
+    const host = await start(stand.url)
+
+    expect(
+      await host.methods.pinCharacterReport(
+        {
+          run: RunId.make("krn_missing"),
+          submission: SubmissionId.make("ksb_missing"),
+          report: ReportId.make("krp_missing"),
+          version: 1,
+        },
+        caller(),
+      ),
+    ).toEqual({ result: "rejected", reason: "report-unavailable" })
+
+    expect(await host.methods.unpinCharacterReport({ id: "cmr_missing" }, caller())).toEqual({
+      result: "rejected",
+      reason: "unknown-record",
     })
   })
 })

@@ -52,6 +52,11 @@ type Received =
       readonly name: "characterConversationsChanged"
       readonly data: { readonly reason: string; readonly conversation?: string }
     }
+  | {
+      readonly at: number
+      readonly name: "characterMemoryChanged"
+      readonly data: { readonly reason: string; readonly id?: string }
+    }
 
 /** Publishes `window.kurisuHarness` while the Ipc is active, and withdraws it with the extension. */
 export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
@@ -74,6 +79,7 @@ export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
     client.on("characterConversationsChanged", (data) =>
       keep({ at: Date.now(), name: "characterConversationsChanged", data }),
     )
+    client.on("characterMemoryChanged", (data) => keep({ at: Date.now(), name: "characterMemoryChanged", data }))
 
     Object.assign(window, {
       kurisuHarness: {
@@ -92,6 +98,12 @@ export function install(kurisu: Accessor<Live<Client>>, signal: AbortSignal) {
         listCharacterPacks: client.listCharacterPacks,
         selectCharacterPack: client.selectCharacterPack,
         getCharacterAsset: client.getCharacterAsset,
+        listCharacterMemory: client.listCharacterMemory,
+        upsertCharacterPreference: client.upsertCharacterPreference,
+        rememberCharacterFact: client.rememberCharacterFact,
+        deleteCharacterMemory: client.deleteCharacterMemory,
+        pinCharacterReport: client.pinCharacterReport,
+        unpinCharacterReport: client.unpinCharacterReport,
         listCharacterConversations: client.listCharacterConversations,
         getCharacterConversation: client.getCharacterConversation,
         createCharacterConversation: client.createCharacterConversation,

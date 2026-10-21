@@ -126,6 +126,18 @@ export const CHARACTER_CONVERSATIONS = 64
 /** At most this many messages per conversation are kept. */
 export const CHARACTER_MESSAGES = 256
 
+/** At most this many preferences, reported facts and report references are kept, per kind. */
+export const CHARACTER_MEMORY_PER_KIND = 24
+
+/** At most this many memory records are kept in total, across every kind. */
+export const CHARACTER_MEMORY_RECORDS = 64
+
+/** One memory record's text bound, in UTF-16 code units. */
+export const CHARACTER_MEMORY_TEXT = 512
+
+/** A pinned report reference older than this is stale even when no newer version is known, ms. */
+export const CHARACTER_MEMORY_STALE_MS = 7 * 24 * 60 * 60 * 1_000
+
 /**
  * One stored message. A request is a user message carrying `requestKey`, `requestId` and the configuration snapshot it
  * was admitted under, followed by one character message with the same `requestId`. Legacy B1 text is retained as
@@ -895,6 +907,223 @@ export const Report = Schema.Struct({
 }).check(WithinPayload)
 
 export type Report = typeof Report.Type
+
+// Character memory ---------------------------------------------------------------------------------------------------
+
+/** The one bounded memory record id, shared by every kind. */
+const MemoryId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))
+
+/**
+ * Where a memory record applies. `global` applies everywhere; `pack` to one character pack version; `conversation`
+ * to one stored conversation. A narrower scope is selected before a wider one when a prompt is assembled.
+ */
+export const MemoryScope = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("global") }),
+  Schema.Struct({ kind: Schema.Literal("pack"), pack: CharacterPackRef }),
+  Schema.Struct({
+    kind: Schema.Literal("conversation"),
+    conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  }),
+]).pipe(Schema.toTaggedUnion("kind"))
+
+export type MemoryScope = typeof MemoryScope.Type
+
+/** How a preference was supplied. A chat-derived preference is always confirmed by the user before it is stored. */
+export const PreferenceSource = Schema.Literals(["user-entered", "user-confirmed-from-chat"])
+
+export type PreferenceSource = typeof PreferenceSource.Type
+
+/** A user-stated preference. It is not a fact about execution and never authorizes an action. */
+export const CharacterPreference = Schema.Struct({
+  id: MemoryId,
+  kind: Schema.Literal("preference"),
+  text: Text(CHARACTER_MEMORY_TEXT),
+  source: PreferenceSource,
+  scope: MemoryScope,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+})
+
+export type CharacterPreference = typeof CharacterPreference.Type
+
+/** Something the user reported. It remains labelled "user reported", never verified machine state. */
+export const CharacterReportedFact = Schema.Struct({
+  id: MemoryId,
+  kind: Schema.Literal("reported-fact"),
+  text: Text(CHARACTER_MEMORY_TEXT),
+  scope: MemoryScope,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+})
+
+export type CharacterReportedFact = typeof CharacterReportedFact.Type
+
+/** The verification limits copied verbatim from one exact report version; a reference is never re-summarised. */
+export const ReportLimits = Schema.Struct({
+  complete: Report.fields.complete,
+  verification: Report.fields.verification,
+  outstanding: Report.fields.outstanding,
+  residual: Report.fields.residual,
+  gaps: Report.fields.gaps,
+  assessment: Report.fields.assessment,
+})
+
+export type ReportLimits = typeof ReportLimits.Type
+
+/** A user-selected report version, kept with its exact identity and limits for labelled context. */
+export const CharacterReportReference = Schema.Struct({
+  id: MemoryId,
+  kind: Schema.Literal("report-reference"),
+  scope: MemoryScope,
+  run: RunId,
+  submission: SubmissionId,
+  report: ReportId,
+  version: PositiveInt,
+  capturedAt: Timestamp,
+  limits: ReportLimits,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+})
+
+export type CharacterReportReference = typeof CharacterReportReference.Type
+
+/** One memory record. The three kinds stay distinct by type and are never merged into a single text store. */
+export const CharacterMemoryRecord = Schema.Union([
+  CharacterPreference,
+  CharacterReportedFact,
+  CharacterReportReference,
+]).pipe(Schema.toTaggedUnion("kind"))
+
+export type CharacterMemoryRecord = typeof CharacterMemoryRecord.Type
+
+/**
+ * The versioned memory envelope. The store holds raw JSON, so an envelope this build cannot read is preserved rather
+ * than replaced by the store's initial-value fallback. There is no database, search index or vector store.
+ */
+export const CharacterMemoryStore = Schema.Struct({
+  version: Schema.Literal(1),
+  records: Schema.Array(CharacterMemoryRecord).check(Schema.isMaxLength(CHARACTER_MEMORY_RECORDS)),
+})
+
+export type CharacterMemoryStore = typeof CharacterMemoryStore.Type
+
+/** A bounded reason a memory read or write is refused. It never carries record text or provider detail. */
+export const CharacterMemoryFailure = Schema.Literals([
+  "store-unreadable",
+  "storage-failure",
+  "unknown-record",
+  "unknown-conversation",
+  "report-unavailable",
+  "input-too-large",
+])
+
+export type CharacterMemoryFailure = typeof CharacterMemoryFailure.Type
+
+/** Reads every memory record, or one kind. Bodies stay bounded by the record schemas. */
+export const ListCharacterMemoryRequest = Schema.Struct({
+  kind: Schema.optional(Schema.Literals(["preference", "reported-fact", "report-reference"])),
+}).check(WithinPayload)
+
+export type ListCharacterMemoryRequest = typeof ListCharacterMemoryRequest.Type
+
+export const ListCharacterMemoryReply = Schema.Union([
+  Schema.Struct({
+    result: Schema.Literal("available"),
+    records: Schema.Array(CharacterMemoryRecord),
+    /** A write failed earlier in this instance; edits are refused until the next successful write. */
+    degraded: Schema.optional(Schema.Literal("storage-failure")),
+  }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type ListCharacterMemoryReply = typeof ListCharacterMemoryReply.Type
+
+/** Creates or replaces one user-stated preference. The model never supplies this record. */
+export const UpsertCharacterPreferenceRequest = Schema.Struct({
+  id: Schema.optional(MemoryId),
+  text: Text(CHARACTER_MEMORY_TEXT),
+  source: PreferenceSource,
+  scope: MemoryScope,
+}).check(WithinPayload)
+
+export type UpsertCharacterPreferenceRequest = typeof UpsertCharacterPreferenceRequest.Type
+
+export const UpsertCharacterPreferenceReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("saved"), record: CharacterPreference }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type UpsertCharacterPreferenceReply = typeof UpsertCharacterPreferenceReply.Type
+
+/** Creates or replaces one user-reported fact. It is stored and shown as reported, never verified. */
+export const RememberCharacterFactRequest = Schema.Struct({
+  id: Schema.optional(MemoryId),
+  text: Text(CHARACTER_MEMORY_TEXT),
+  scope: MemoryScope,
+}).check(WithinPayload)
+
+export type RememberCharacterFactRequest = typeof RememberCharacterFactRequest.Type
+
+export const RememberCharacterFactReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("saved"), record: CharacterReportedFact }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type RememberCharacterFactReply = typeof RememberCharacterFactReply.Type
+
+/** Deletes one record by id. Only an explicit user action reaches this operation. */
+export const DeleteCharacterMemoryRequest = Schema.Struct({ id: MemoryId }).check(WithinPayload)
+
+export type DeleteCharacterMemoryRequest = typeof DeleteCharacterMemoryRequest.Type
+
+export const DeleteCharacterMemoryReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("deleted") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type DeleteCharacterMemoryReply = typeof DeleteCharacterMemoryReply.Type
+
+/** Pins one exact user-selected report version; the limits are copied from that version, not re-summarised. */
+export const PinCharacterReportRequest = Schema.Struct({
+  run: RunId,
+  submission: SubmissionId,
+  report: ReportId,
+  version: PositiveInt,
+  scope: Schema.optional(MemoryScope),
+}).check(WithinPayload)
+
+export type PinCharacterReportRequest = typeof PinCharacterReportRequest.Type
+
+export const PinCharacterReportReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("pinned"), record: CharacterReportReference }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type PinCharacterReportReply = typeof PinCharacterReportReply.Type
+
+export const UnpinCharacterReportRequest = Schema.Struct({ id: MemoryId }).check(WithinPayload)
+
+export type UnpinCharacterReportRequest = typeof UnpinCharacterReportRequest.Type
+
+export const UnpinCharacterReportReply = Schema.Union([
+  Schema.Struct({ result: Schema.Literal("unpinned") }),
+  Schema.Struct({ result: Schema.Literal("rejected"), reason: CharacterMemoryFailure }),
+])
+  .pipe(Schema.toTaggedUnion("result"))
+  .check(WithinPayload)
+
+export type UnpinCharacterReportReply = typeof UnpinCharacterReportReply.Type
+
 
 // Operation payloads -------------------------------------------------------------------------------------------------
 
@@ -1765,6 +1994,21 @@ export const Kurisu = Ipc.define({
     selectCharacterPack: { input: SelectCharacterPackRequest, output: SelectCharacterPackReply },
     /** Reads one bounded expression image for an identified pack; the renderer never gets filesystem access. */
     getCharacterAsset: { input: GetCharacterAssetRequest, output: GetCharacterAssetReply },
+    /** Reads bounded memory records; bodies never reach an execution provider or another extension. */
+    listCharacterMemory: { input: ListCharacterMemoryRequest, output: ListCharacterMemoryReply },
+    /** Creates or replaces one user-stated preference. Only an explicit user action reaches this operation. */
+    upsertCharacterPreference: {
+      input: UpsertCharacterPreferenceRequest,
+      output: UpsertCharacterPreferenceReply,
+    },
+    /** Creates or replaces one user-reported fact; it is never stored or shown as verified state. */
+    rememberCharacterFact: { input: RememberCharacterFactRequest, output: RememberCharacterFactReply },
+    /** Deletes one memory record by id. */
+    deleteCharacterMemory: { input: DeleteCharacterMemoryRequest, output: DeleteCharacterMemoryReply },
+    /** Pins one exact user-selected report version with its verification limits. */
+    pinCharacterReport: { input: PinCharacterReportRequest, output: PinCharacterReportReply },
+    /** Removes one pinned report reference. */
+    unpinCharacterReport: { input: UnpinCharacterReportRequest, output: UnpinCharacterReportReply },
     /** Reads bounded conversation summaries and the active selection; never message bodies. */
     listCharacterConversations: { output: ListCharacterConversationsReply },
     /** Reads one bounded page of a conversation, oldest first. */
@@ -1861,6 +2105,11 @@ export const Kurisu = Ipc.define({
     }),
     /** The foreground presentation owner changed; every window compares `owner` with its own view id. */
     characterPresentationChanged: CharacterPresentation,
+    /** A memory record was saved, deleted, pinned, unpinned or trimmed. Carries identity only. */
+    characterMemoryChanged: Schema.Struct({
+      reason: Schema.Literals(["saved", "deleted", "pinned", "unpinned", "trimmed"]),
+      id: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+    }),
     /** Live narration state changed for the active managed submission. */
     characterNarrationChanged: CharacterNarration,
   },
