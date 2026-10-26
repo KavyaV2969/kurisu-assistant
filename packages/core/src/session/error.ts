@@ -50,6 +50,9 @@ export class StepFailedError extends Schema.TaggedError<StepFailedError>()("Sess
   }
 }
 
+/** The user declined a tool call or cancelled a question; execution settles as a user interruption. */
+export class StepDeclinedError extends Schema.TaggedError<StepDeclinedError>()("Session.StepDeclinedError", {}) {}
+
 export class PromptConflictError extends Schema.TaggedError<PromptConflictError>()("Session.PromptConflictError", {
   sessionID: SessionSchema.ID,
   messageID: SessionMessage.ID,

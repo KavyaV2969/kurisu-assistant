@@ -8,6 +8,7 @@ import { emitIpcEvent } from "../ipc-events"
 import { DesktopLogging, scoped } from "../native/logging"
 import { DesktopStorage } from "../storage"
 import { safeWebContentsURL } from "../windows/state"
+// oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- SAFETY: This window factory runs in this lifecycle's Effect scope and uses its storage and logging services directly.
 import { getLastFocusedWindow, getWindowByID, makeMainWindows, setAppQuitting, setRelaunchHandler } from "../windows"
 import { marks } from "./marks"
 import { initializeFirstLaunchOnboarding } from "./onboarding"
@@ -83,8 +84,6 @@ const runtime = Layer.effect(
         runFork(Effect.logInfo("deep link received via second-instance", { urls }))
         focusWindow(emitDeepLinks(urls) ?? null)
       }
-
-      if (!urls.length) focusWindow(getLastFocusedWindow())
     }
 
     const openUrl = (event: Event, url: string) => {

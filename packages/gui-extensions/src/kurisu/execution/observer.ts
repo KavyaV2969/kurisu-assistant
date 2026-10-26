@@ -1,4 +1,4 @@
-import { DateTime, Exit, Option, Schema } from "effect"
+import { DateTime, Exit, Match, Option, Schema } from "effect"
 import type { Event } from "@opencode/schema/event"
 import { Form } from "@opencode/schema/form"
 import { Permission } from "@opencode/schema/permission"
@@ -47,7 +47,7 @@ import {
   decoded,
   type Call,
   type NativeConnection,
-} from "./native"
+} from "../native"
 import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
 import { cancelled, delivered, ended, finished, pending } from "./submission"
@@ -184,6 +184,7 @@ type ToolEntry = {
   call: string
   name: string
   phase: "called" | "progress" | "succeeded" | "failed"
+  summary?: Excerpt
   content?: Excerpt
   error?: { type: string; message: string }
   dirty: boolean
@@ -749,6 +750,7 @@ export function createObserver(input: {
         tool: { server, session: entry.session, message: entry.message, call: entry.call },
         name: entry.name,
         phase: entry.phase,
+        summary: entry.summary,
         content: entry.content,
         error: entry.error,
       }))
@@ -932,6 +934,8 @@ export function createObserver(input: {
         // The name arrives with the input; the call itself does not repeat it.
         if (event.type === "session.tool.input.started")
           entry.name = bounded(event.data.name, ExecutionLimits.label, "unknown")
+
+        if (event.type === "session.tool.called") entry.summary = toolSummary(entry.name, event.data.input)
 
         // A result is authoritative; progress that arrives after it changes nothing.
         if (event.type === "session.tool.progress" && entry.phase !== "succeeded" && entry.phase !== "failed")
@@ -1223,10 +1227,13 @@ export function createObserver(input: {
   }
 
   const announce = (state: RunState, interaction: Interaction, source: Source, message?: { readonly owner: Owner }) => {
-    const summary =
-      interaction.kind === "permission"
-        ? `${interaction.action} ${interaction.resources.join(", ")}`
-        : interaction.title
+    const summary = Match.value(interaction).pipe(
+      Match.discriminatorsExhaustive("kind")({
+        permission: (item) => `${item.action} ${item.resources.join(", ")}`,
+        question: (item) => item.questions.map((question) => question.question).join(" | "),
+        form: (item) => item.title,
+      }),
+    )
 
     observe(state, (revision) => ({
       ...base(state, interaction.session, revision, source, message),
@@ -1236,7 +1243,10 @@ export function createObserver(input: {
           ? { kind: "permission", request: interaction.request }
           : { kind: interaction.kind, form: interaction.form },
       status: interaction.status,
-      summary: excerpt(summary, summary.length, ExecutionLimits.label),
+      summary: {
+        ...excerpt(summary, summary.length, ExecutionLimits.label),
+        complete: interaction.complete && summary.length <= ExecutionLimits.label,
+      },
     }))
   }
 
@@ -1305,7 +1315,7 @@ export function createObserver(input: {
     const fields = info.fields.slice(0, DETAIL.questions)
 
     const questions = fields.map((field) => {
-      const text = field.title ?? field.description ?? field.key
+      const text = field.description ?? field.title ?? field.key
       const options = "options" in field && field.options ? field.options : []
 
       return {
@@ -1969,6 +1979,7 @@ export function createObserver(input: {
           tool: { server: common.source.server, session, message: message.id, call: bounded(part.id, 256, "unknown") },
           name: bounded(part.name, ExecutionLimits.label, "unknown"),
           phase: phaseOf(tool.status),
+          summary: tool.status === "streaming" ? undefined : toolSummary(part.name, tool.input),
           content,
           error: tool.status === "error" ? nativeError(tool.error) : undefined,
         },
@@ -2223,7 +2234,7 @@ export function createObserver(input: {
 // older work, so a dispatched prompt not yet delivered is `starting`, or `unknown` when its admission is uncertain and no
 // evidence of it was found. An end after delivery is recorded on the submission.
 function lifecycleOf(facts: Facts, state: RunState, current: SubmissionRecord | undefined, now: number): Execution {
-  const derived = derive(facts, state.execution, now)
+  const derived = derive(facts, state, now)
 
   if (!current || current.delivery.state === "cancelled") return derived
   const idle = derived.state === "ended" || derived.state === "not-started"
@@ -2272,6 +2283,17 @@ function nativeError(error: { readonly type: string; readonly message: string })
     type: bounded(error.type, ExecutionLimits.label, "error"),
     message: error.message.slice(0, ExecutionLimits.excerpt),
   }
+}
+
+function toolSummary(name: string, input: Extract<Handled, { type: "session.tool.called" }>["data"]["input"]) {
+  // shortcut: only shipped command/path inputs are summarised; add fields when another tool needs a useful label.
+  if (name !== "shell" && !["read", "write", "edit", "glob", "grep"].includes(name)) return undefined
+
+  const text = Option.getOrUndefined(
+    Schema.decodeUnknownOption(Schema.NonEmptyString)(name === "shell" ? input.command : input.path),
+  )
+
+  return text ? excerpt(text, text.length, ExecutionLimits.label) : undefined
 }
 
 function contentText(content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) {
@@ -2330,15 +2352,29 @@ function isActivity(message: NativeMessage) {
 
 // The newest activity message decides: an older idle marker never ends newer work, and absence from the active set
 // alone proves nothing. A period the snapshot cannot establish stays unknown.
-function derive(facts: Facts, previous: Execution, now: number): Execution {
+function derive(facts: Facts, state: RunState, now: number): Execution {
+  const previous = state.execution
+
   if (facts.active)
     return { state: "running", since: previous.state === "running" ? previous.since : now, lastObservedAt: now }
   const newest = facts.messages.find(isActivity)
 
   if (!newest) return { state: "not-started", lastObservedAt: now }
 
-  if (newest.type === "idle")
-    return { state: "ended", at: millis(newest.time.created), lastObservedAt: now, end: idleEnd(newest) }
+  if (newest.type === "idle") {
+    // The idle message omits the interruption reason; retain it only for this exact observed terminal.
+    const observed = state.record.submissions.find(
+      (item) => item.end?.ref && SessionMessage.ID.fromEvent(item.end.ref.event) === newest.id,
+    )?.end
+
+    return {
+      state: "ended",
+      at: millis(newest.time.created),
+      lastObservedAt: now,
+      end: observed?.end ?? idleEnd(newest),
+      ref: observed?.ref,
+    }
+  }
 
   if (previous.state === "suspended") return { ...previous, lastObservedAt: now }
 

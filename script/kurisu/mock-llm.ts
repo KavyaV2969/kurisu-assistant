@@ -2,7 +2,13 @@
 // history paths run with no real provider and no credentials. Triggers are matched in the last user message:
 //   MOCK:BASH            asks the shell tool to run a harmless echo
 //   MOCK:WRITE <path>    asks the write tool to create <path> (an absolute path inside a disposable workspace)
-// Anything else gets a plain text reply. A tool result is answered with a short text summary.
+//   MOCK:WRITE <path>    asks the write tool to create <path> (an absolute path inside a disposable workspace)
+//   MOCK:INVALID         makes a character prompt answer with an invalid dialogue body (exercises one repair)
+//   MOCK:QUESTION        asks the user one question with two options (the question tool)
+//   MOCK:CHILD           starts a subagent whose prompt is MOCK:BASH, so a permission comes from a child session
+//                        (subagents are not offered the question tool)
+// Character prompts otherwise answer with valid dialogue JSON. Anything else gets a plain text reply. A tool result is
+// answered with a short text summary.
 const port = Number(process.env.KURISU_MOCK_LLM_PORT ?? 4010)
 
 type Message = { role: string; content?: string | { type: string; text?: string }[] | null }
@@ -29,7 +35,12 @@ const text = (message: Message | undefined) => {
   return (content ?? []).map((part) => part.text ?? "").join("")
 }
 
-const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
+type Answer = {
+  readonly text?: string
+  readonly tool?: { readonly name: string; readonly args: Record<string, string | undefined> }
+}
+
+const reply = (body: { messages: Message[]; tools?: Tool[] }): Answer => {
   const last = body.messages.at(-1)
   if (last?.role === "tool") return { text: `Mock: the tool finished. Result: ${text(last).slice(0, 160)}` }
 
@@ -38,6 +49,21 @@ const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
   const find = (name: string) => names.find((candidate) => candidate === name || candidate.endsWith(name))
 
   const schemaOf = (name: string) => body.tools?.find((tool) => tool.function?.name === name)?.function?.parameters
+
+  // Character prompts are tool-free and ask for one JSON dialogue object. The mock answers in that shape so the isolated
+  // dev profile can exercise chat, validation and one-repair failure without a real provider.
+  if (user.includes("## Response format") && user.includes('"segments"')) {
+    if (user.includes("MOCK:INVALID")) return { text: '{"segments":[]}' }
+
+    return {
+      text: JSON.stringify({
+        segments: [
+          { text: "Mock character reply.", expression: "neutral" },
+          { text: "The isolated profile is doing what the prompt says.", expression: "neutral" },
+        ],
+      }),
+    }
+  }
 
   if (user.includes("MOCK:BASH")) {
     const name = find("shell") ?? find("bash")
@@ -48,6 +74,22 @@ const reply = (body: { messages: Message[]; tools?: Tool[] }) => {
   if (write) {
     const name = find("write")
     if (name) return { tool: { name, args: fill(schemaOf(name), { path: write[1], content: "kurisu mock write\n" }) } }
+  }
+
+  if (user.includes("MOCK:QUESTION")) {
+    const name = find("question")
+    const options = [
+      { label: "main", description: "Work on the main branch" },
+      { label: "dev", description: "Work on the dev branch" },
+    ]
+
+    if (name) return { tool: { name, args: { questions: [{ question: "Which branch should I use?", header: "Branch", options }] } } }
+  }
+
+  if (user.includes("MOCK:CHILD")) {
+    const name = find("subagent")
+
+    if (name) return { tool: { name, args: { agent: "general", description: "Run a shell command", prompt: "MOCK:BASH" } } }
   }
 
   return { text: `Mock reply. Offered tools: ${names.join(", ") || "none"}` }

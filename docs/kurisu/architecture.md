@@ -598,6 +598,8 @@ The character runtime validates structure, text lengths, segment count and expre
 
 Use the pack's declared fallback expression when an expression is unsupported. Malformed output receives at most one bounded retry for chat/final narration; routine live narration can be skipped. The factual path remains available.
 
+Implemented for chat in B3: one strict JSON body (`segments` only), runtime-assigned segment ids, an own-key pack fallback, one bounded repair, a versioned durable conversation envelope, and publication only after persistence. The raw-text product IPC is retired; the existing transport stays private behind `submitCharacterChat`. Bounded user memory (preferences, user-reported facts and pinned report references) is assembled as labelled chat context; live/final narration deliberately stays factual, and speech remains a later milestone.
+
 Begin with bounded non-streaming structured responses. Add validated segment streaming only if measured latency justifies the additional parser and cancellation complexity.
 
 ## 15. Narration selection, scheduling and truthfulness
@@ -667,6 +669,8 @@ characters/kurisu/
 ```
 
 The manifest includes a schema version, pack identity/version, expression mapping, fallback expression and bounded presentation preferences. Assets resolve only within the pack. Validate paths, sizes and supported formats.
+
+Prompt documents are plain UTF-8 data, loaded and bounded before a pack is selected or used; there is no template language. Discovery reads only the manifest, while selection and chat require a full load. `KURISU_CHARACTERS_DIR` is an exclusive override. Without it, a packaged build reads only `resources/characters` and a source run reads only `characters/` under the process working directory; the launch directory never contributes to a packaged build. Development sets the override to the repository root. A missing or malformed `live.md`/`final.md` makes only that narration mode unavailable. See [character-packs.md](character-packs.md) for the runtime contract, asset delivery, limits and rejection kinds.
 
 The initial Kurisu pack provides `neutral`, `thinking`, `smug`, `annoyed`, `happy`, `embarrassed` and `worried` expressions. Other packs may declare different supported identifiers. Start from the existing character prompt and curated examples: preserve her scientific reasoning, restrained emotion and contextual sarcasm without mechanically rotating expressions, forcing verbal tics or reducing the persona to generic tsundere behaviour. Dialogue quality is evaluated in ordinary conversation as well as successful, uncertain and failed technical work.
 

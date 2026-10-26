@@ -20,8 +20,8 @@ Private Core and app internals are cited only to explain behaviour. The bridge m
    runner end the step with `Effect.interrupt`. That interruption carries no reason, so execution settlement classifies
    it as `shutdown`, keeps the write-ahead recovery claim, and writes no idle marker. The next service start resumes the
    session with a synthetic "server restarted" notice and a new model step. Observed twice (S1, S1b); the explicit
-   `session.interrupt` path is classified `user` and is not resumed (S2). This is an upstream defect; a proposed
-   correction is under [Blockers and follow-up](#blockers-and-follow-up).
+   `session.interrupt` path is classified `user` and is not resumed (S2). This is an upstream defect in the baseline;
+   the narrow fix is now integrated in KURISU (see [Fix](#fix-integrated-in-kurisu)).
 2. **The durable session log is not available on the managed service.** `session.log` returns only the `log.synced`
    watermark. The CLI service never enables `Bus` payload persistence, so the `event` table stays empty while sequence
    numbers advance. Gap recovery must use snapshots (session, messages, inbox, pending requests), not log replay.
@@ -280,6 +280,21 @@ resumed at the next service start, at most 10 times per turn. With the scripted 
 text; with a real model the continuation prompt asks it to "continue from where you left off", so it may retry the
 denied action and raise a new permission request after every service restart.
 
+### Fix integrated in KURISU
+
+Developer C integrated the patch from `decline-interrupt-reason` (`cb35924026`) into `developer-a1-v1` on
+20 October 2026. The step fails with `StepDeclinedError` only for a tool decline/question cancellation outside a
+closing Location. `SessionExecution` catches it, records the user-caused end and re-raises an interrupt-only exit for
+joiners. Settlement uses `interrupted(user)`, releases the claim and cancels the session's jobs; an explicit
+interruption reason still wins. No generic reasonless interrupt is reclassified: scope shutdown/process death retains
+recovery, a closing Location still continues, and a denial with feedback remains model-facing feedback.
+
+The existing runner decline/cancel and feedback scenarios, plus the execution claim regression, cover the change.
+The original S1 evidence above remains an observation of the unpatched baseline, not a result for the integrated fix.
+An isolated native-UI denial/cancellation and restart check passed in the Developer C interface closeout in
+[`acceptance.md`](acceptance.md#developer-c-interface-closeout-20-october-2026); no real provider was used.
+Track the patch in [`upstream-patches.md`](upstream-patches.md); drop it when an equivalent upstream fix lands.
+
 ## 5. Bridge requirements
 
 1. **Subscribe before dispatch.** Iterate the shared stream until `server.connected`, then send. Afterwards reconcile
@@ -308,7 +323,8 @@ denied action and raise a new permission request after every service restart.
 10. **Classify endings by observed native semantics.**
     - `interrupted(user)` and `failed` are final; `succeeded` is final for the busy period.
     - `interrupted(shutdown)` is **suspended, not ended**: the service may resume it at its next start without any
-      KURISU action. This includes permission denials and cancelled questions until the upstream defect is fixed.
+      KURISU action. An unpatched backend also uses this for permission denials and cancelled questions; a patched
+      backend reports those as `interrupted(user)`. The bridge follows the observed reason, not the UI action.
     - Process death leaves no terminal; the next start resumes the claimed turn. Pending permissions and forms vanish
       without a reply event, so a pending interaction the bridge was showing must be closed when it disappears from
       `permission.list`/`session.form.list` or when the session's busy period ends.
@@ -355,7 +371,7 @@ Avoid for now: `session.log` (empty replay on the managed service), `session.sta
 
 | Item | Evidence | Next action |
 |---|---|---|
-| **Upstream defect: denial and question cancellation are classified as `shutdown`** | S1, S1b; [step.ts#L274](../../packages/core/src/session/runner/step.ts#L274), [execution.ts#L50](../../packages/core/src/session/execution.ts#L50) | Separate upstream-patch change (see [`upstream-patches.md`](upstream-patches.md)): give user-caused ends an explicit reason instead of a bare interrupt, e.g. have the step return a typed "declined" outcome that the drain settles as `interrupted(user)`, or have the coordinator record `shutdown` only when its scope closes and default other reasonless interrupts to `user`. Add one regression test in `session-execution.test.ts` (a drain that ends because of a decline releases its claim and is not listed by `listSuspended`) and keep the runner decline scenario. Not done here by design |
+| **Baseline defect: denial and question cancellation classified as `shutdown`** | S1, S1b; [step.ts](../../packages/core/src/session/runner/step.ts), [execution.ts](../../packages/core/src/session/execution.ts) | **Fix integrated in KURISU**, pending upstream equivalence check: typed `StepDeclinedError` settles as `interrupted(user)`; claim-release and runner regressions included. Native-UI denial/cancellation and isolated restart verified with the mock provider (Developer C closeout in acceptance.md) |
 | Durable log unusable on the managed service | `event` table 0 rows; `/log` returns only `log.synced` | Product decision: either the bridge relies on snapshots (recommended for the next milestone), or propose enabling `events.persist` for the service upstream and measure the database growth first |
 | Interaction dispositions not published or retained | S2, S3: no `permission.replied`; forms in memory | Bridge closes pending interactions on disappearance. Optionally propose an upstream `permission.replied` with a `cancelled` reply when a pending request is abandoned |
 | Graceful shutdown not observed live on Windows | No graceful stop path; relied on the upstream teardown test | If a graceful path is added (for example a service shutdown endpoint), repeat S3 with it |

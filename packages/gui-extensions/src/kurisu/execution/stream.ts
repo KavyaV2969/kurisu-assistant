@@ -1,6 +1,6 @@
 import type { Log, ServerEndpoints } from "../../sdk/main"
 import type { Connection, ServerId } from "../contract"
-import { connect, type NativeConnection } from "./native"
+import { connect, type NativeConnection } from "../native"
 
 // One public `event.subscribe()` consumer per tracked server, shared by every run and window on it. Each connection
 // attempt is a generation: callers capture the generation they started under and drop results once it is no longer

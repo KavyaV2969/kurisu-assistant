@@ -4,10 +4,13 @@ import {
   Assessment,
   ExecutionLimits,
   ExecutionSnapshot,
+  GetCharacterAssetReply,
   Interaction,
   Kurisu,
+  ListCharacterPacksReply,
   Observation,
   Report,
+  SelectCharacterPackReply,
   SubmitReply,
   SubmitRequest,
 } from "./contract"
@@ -295,6 +298,31 @@ describe("execution snapshot", () => {
 })
 
 describe("observations", () => {
+  test("tool summaries are optional, bounded and preserve truncation across IPC", () => {
+    const tool = {
+      ...observationBase,
+      kind: "tool",
+      id: "kob_summary",
+      tool: { server, session, message: assistant, call: "call_1" },
+      name: "shell",
+      phase: "called",
+    } as const
+
+    expect(roundTrip(Observation, tool).kind).toBe("tool")
+    expect(
+      roundTrip(Observation, {
+        ...tool,
+        summary: { text: "x".repeat(ExecutionLimits.label), complete: false, total: 600 },
+      }),
+    ).toMatchObject({ summary: { complete: false, total: 600 } })
+    expect(
+      Schema.decodeUnknownExit(Observation)({
+        ...tool,
+        summary: { text: "x".repeat(ExecutionLimits.label + 1), complete: true },
+      })._tag,
+    ).toBe("Failure")
+  })
+
   test("parent and child activity stay distinguishable", () => {
     const parent = roundTrip(Observation, {
       kind: "tool",
@@ -506,18 +534,135 @@ test("the lifecycle example in execution-contract.md is representable", () => {
   expect(decoded.map((step) => step.execution.state)).toEqual(["running", "unknown", "ended"])
 })
 
+test("character pack selection round-trips as a tagged reply", () => {
+  expect(
+    roundTrip(SelectCharacterPackReply, {
+      result: "selected",
+      config: {
+        providerID: "luna",
+        modelID: "luna-chat",
+        pack: { id: "kurisu", version: "0.1.0" },
+        revision: 2,
+      },
+    }),
+  ).toMatchObject({ result: "selected", config: { pack: { id: "kurisu", version: "0.1.0" } } })
+
+  expect(roundTrip(SelectCharacterPackReply, { result: "rejected", reason: "pack-ambiguous" })).toEqual({
+    result: "rejected",
+    reason: "pack-ambiguous",
+  })
+})
+
+test("character pack listing carries the selection, availability and truncation", () => {
+  const listed = roundTrip(ListCharacterPacksReply, {
+    packs: [
+      {
+        id: "kurisu",
+        name: "Kurisu",
+        version: "0.1.0",
+        available: true,
+        expressions: ["neutral", "smile"],
+        fallbackExpression: "neutral",
+        promptReadiness: { core: true, chat: true, live: true, final: false },
+        assetAvailability: "placeholder",
+      },
+    ],
+    selected: { id: "kurisu", version: "0.1.0" },
+    truncated: false,
+  })
+
+  expect(listed.packs[0]?.available).toBe(true)
+  expect(listed.packs[0]?.expressions).toEqual(["neutral", "smile"])
+  expect(listed.packs[0]?.fallbackExpression).toBe("neutral")
+  expect(listed.packs[0]?.promptReadiness).toEqual({ core: true, chat: true, live: true, final: false })
+  expect(listed.packs[0]?.assetAvailability).toBe("placeholder")
+  expect(listed.selected).toEqual({ id: "kurisu", version: "0.1.0" })
+  expect(listed.truncated).toBe(false)
+})
+
+test("a character asset reply carries bounded PNG bytes or a fallback expression", () => {
+  expect(
+    roundTrip(GetCharacterAssetReply, {
+      result: "available",
+      mimeType: "image/png",
+      data: "iVBORw0KGgo=",
+      bytes: 8,
+      width: 1,
+      height: 1,
+    }),
+  ).toMatchObject({ result: "available", mimeType: "image/png", width: 1, height: 1 })
+
+  expect(
+    roundTrip(GetCharacterAssetReply, {
+      result: "unavailable",
+      reason: "unknown-expression",
+      fallbackExpression: "neutral",
+    }),
+  ).toEqual({ result: "unavailable", reason: "unknown-expression", fallbackExpression: "neutral" })
+})
+
 test("the live Kurisu Ipc exposes only its working operations", () => {
   expect(Object.keys(Kurisu.spec.methods)).toEqual([
+    "getAgentPreferences",
+    "setAgentPreferences",
+    "listAgentChoices",
+    "chooseWorkspaceFolder",
+    "openAgentSettings",
+    "closeAgentSettings",
     "submit",
     "interrupt",
+    "answerInteraction",
     "getReport",
     "mode",
     "setMode",
+    "getCharacterConfig",
+    "setCharacterConfig",
+    "getCharacterCapabilities",
+    "getCharacterSettings",
+    "setCharacterSettings",
+    "getCharacterUsage",
+    "listCharacterModels",
+    "setCharacterProviderKey",
+    "listCharacterPacks",
+    "selectCharacterPack",
+    "getCharacterAsset",
+    "listCharacterMemory",
+    "upsertCharacterPreference",
+    "rememberCharacterFact",
+    "deleteCharacterMemory",
+    "pinCharacterReport",
+    "unpinCharacterReport",
+    "listCharacterConversations",
+    "getCharacterConversation",
+    "createCharacterConversation",
+    "selectCharacterConversation",
+    "deleteCharacterConversation",
+    "submitCharacterChat",
+    "beginCharacterSend",
+    "confirmCharacterSend",
+    "abandonCharacterSend",
+    "getCharacterPendingSend",
+    "cancelCharacterGeneration",
+    "claimCharacterPresentation",
+    "releaseCharacterPresentation",
+    "getCharacterNarration",
+    "requestCharacterNarration",
     "inspectServer",
     "listRuns",
     "getExecution",
     "reconcile",
     "getActivity",
   ])
-  expect(Object.keys(Kurisu.spec.events)).toEqual(["executionChanged", "observation"])
+  expect(Object.keys(Kurisu.spec.events)).toEqual([
+    "agentPreferencesChanged",
+    "executionChanged",
+    "observation",
+    "characterGenerationChanged",
+    "characterDialogue",
+    "characterConfigChanged",
+    "characterConversationsChanged",
+    "characterPresentationChanged",
+    "characterMemoryChanged",
+    "characterNarrationChanged",
+  ])
 })

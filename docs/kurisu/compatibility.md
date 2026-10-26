@@ -39,7 +39,10 @@ Observed on 18 October 2026; evidence in [`evidence/execution-recovery/`](eviden
 
 - A permission rejection without a message, and (by source) a cancelled question, settle as
   `session.execution.interrupted` with `reason: "shutdown"`. The recovery claim is kept and the service resumes the
-  session at its next start. Upstream defect; follow-up in [`execution-trace.md`](execution-trace.md#blockers-and-follow-up).
+  session at its next start **on the unpatched baseline**. KURISU now integrates the narrow `StepDeclinedError` fix
+  from `decline-interrupt-reason` (`cb35924026`): these user-caused ends settle as `interrupted(user)` and release
+  the claim. Actual shutdown/process death still preserves recovery. See
+  [`execution-trace.md`](execution-trace.md#fix-integrated-in-kurisu).
 - The managed service does not persist durable event payloads, so `session.log` replays nothing before `log.synced`.
 - Pending permissions and forms are process memory. Interrupt and process death remove them without a
   `permission.replied` event.
@@ -120,3 +123,19 @@ Observed and relied on; recheck on upstream merges:
 - A saved permissions-only block can recover read-only only while a fresh, complete reconciliation finds an extra
   browser grant, an otherwise matching verified identity/configuration, and no external activity. An exact match with
   no extra grant cannot explain an old block and does not lift it. Other blocks remain in place.
+
+## Character generation dependencies (Milestone B1)
+
+Observed and relied on; recheck on upstream merges:
+
+- `client.generate.text` calls `POST /api/experimental/generate` and returns the unwrapped `{ text }`
+  (`packages/protocol/src/groups/generate.ts`). The route is stateless: its request is `{ prompt, model }` and it exposes
+  no tools, no usage accounting, no output-token limit and no structured-output field. B3 therefore requests JSON in the
+  prompt and validates it locally. If upstream changes that payload, the capability table in
+  `docs/kurisu/provider-capabilities.md` must be re-derived.
+- `GenerateHandler` reports a bad model as `400 InvalidRequestError` and every other generation failure as
+  `503 ServiceUnavailableError`; a provider without credentials uses the message "Generation credentials are
+  unavailable". The classifier keys the credential case on that message, so a reworded message would become
+  `provider-error` rather than `authentication-failed`.
+- Cancellation is enforced client-side (abort plus the durable chat request's conversation/request-id/revision
+  identity). Whether OpenCode stops the upstream provider's generation is unmeasured; correctness does not depend on it.

@@ -542,6 +542,21 @@ export interface TitlebarItem {
   run?(): void
 }
 
+/**
+ * A full-window surface: the whole content of a surface window that the extension's main entry opened with
+ * `Surfaces.open` (for example a desktop companion). Normal app windows never render it. The window has no app shell:
+ * no titlebar, routes or session, so session and layout APIs keep their defaults there.
+ */
+export interface Surface {
+  /** The surface's id within the extension; a surface window opened for the same id shows it. */
+  readonly id: string
+  /**
+   * Renders the surface once; its own reactivity updates it. A render that throws renders nothing and records the
+   * error. Give the root a background or leave it transparent for a transparent window.
+   */
+  render(): JSX.Element
+}
+
 /** The places a `Slot` renders, with the input each passes to `render`. */
 export interface SlotMap {
   /** Full-width strip under the window content, above toasts. */
@@ -681,6 +696,16 @@ export const TitlebarItem = Registry.define<TitlebarItem>("titlebar-item")
  * ```
  */
 export const Slot = Registry.define<Slot>("slot")
+
+/**
+ * The registry of full-window surfaces, each shown only in the surface window its main entry opens for it.
+ *
+ * @example
+ * ```ts
+ * ctx.add(Surface, { id: "companion", render: () => <Companion /> })
+ * ```
+ */
+export const Surface = Registry.define<Surface>("surface")
 
 /**
  * The registry of CSS the host adds to the document while each item is contributed. Import the file with `?inline`.

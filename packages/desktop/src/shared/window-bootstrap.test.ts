@@ -9,4 +9,11 @@ describe("window bootstrap", () => {
     expect(windowBootstrapFromArguments([windowBootstrapArgument({ id: "x" })])).toEqual({ id: "x" })
     expect(() => windowBootstrapFromArguments(["electron"])).toThrow("Window bootstrap argument not found")
   })
+
+  test("a surface window carries the extension surface it shows; app windows carry none", () => {
+    const surface = { id: "surface:kurisu:companion", surface: { extension: "kurisu", id: "companion" } }
+
+    expect(windowBootstrapFromArguments([windowBootstrapArgument(surface)])).toEqual(surface)
+    expect(windowBootstrapFromArguments([windowBootstrapArgument({ id: "app" })]).surface).toBeUndefined()
+  })
 })

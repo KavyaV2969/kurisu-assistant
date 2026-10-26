@@ -36,8 +36,12 @@ connection from a different client version may replace it.
 | Service | `bun dev` runs the source CLI as a private service (`OPENCODE_DESKTOP_ISOLATED_SERVER`), found through the profile's `service-local.json`, never through the real registration |
 | Remote debugging | `OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT` (default `9333`, `KURISU_CDP_PORT` to change) instead of upstream's `9222` |
 | Provider | `--mock` writes a config with one provider pointing at `script/kurisu/mock-llm.ts` on `127.0.0.1:4010` and a placeholder key; no real credential is read or copied |
+| Character packs | `KURISU_CHARACTERS_DIR` is set to the absolute repository `characters/` directory, so the source app uses the checked-out pack instead of a packaged copy |
 
-Only processes the launcher spawned are stopped, by PID and with their own process tree.
+Only processes the launcher spawned are stopped, by PID and with their own process tree. The desktop starts its
+service detached, so it is in none of those trees; when the app exits or you press Ctrl+C, the launcher also stops the
+one service registered in the profile's private file (`desktop-test-root\desktop\opencode\service-local.json`), the way
+`opencode service stop` would. The real registration is never read.
 
 Preflight fails if port `3084` (the isolated service's fixed port), the debugging port or the mock port is busy.
 
@@ -62,6 +66,38 @@ By default the edit tools are allowed without asking. To exercise the permission
 permission ruleset, for example `POST /api/session` with
 `{"location":{"directory":"..."},"permissions":[{"action":"edit","resource":"*","effect":"ask"}]}` against the private
 service, then send `MOCK:WRITE`.
+
+## Controlled real-model UI task (Developer C)
+
+Do this only after the deterministic interface/recovery checks pass and the user approves the provider/model,
+credential use and a spend cap. The launcher is environment/path isolation, **not** a sandbox or a spending limiter.
+Do not copy the everyday profile's credentials or use its server. Use a fresh marked `KURISU_DEV_ROOT`, configure the
+approved provider in that profile, and launch `bun run kurisu:dev` without `--mock`. Keep the model, workspace and
+Agent mode visible before sending. Configure `edit` and `shell` permission rules as `ask` in the isolated profile;
+do not choose Allow always. Do not overwrite a profile that already contains mock configuration.
+
+1. Use the profile's empty `workspace`, never the repository or the onboarding default Documents project. Submit
+   from the companion, not a harness or HTTP call:
+
+   > Ask me, using the question tool, whether the disposable file should contain `alpha` or `beta`. After my answer,
+   > create only `smoke.txt` in the displayed workspace with that word and a newline. Read it back, then report the
+   > file path and the content you observed. Do not run shell commands, access the network, delegate, install anything,
+   > edit another file or retry a denied action. If anything is unavailable or denied, stop and say so.
+
+2. While the request waits, hide and summon the companion. Check the full question text, exact owning session and
+   Open in OpenCode destination; answer only through the native UI. Allow the one intended file write there.
+3. Check the same task in the full window: bounded tool summary before output, distinct output/error, factual ending
+   and submission-bound report version. A zero exit or the model's claim is not objective verification. Inspect
+   `smoke.txt` separately and compare it with the chosen word.
+4. Reload the view: keep the same run/submission/source references and report content/version; send nothing and
+   replay no narration. If B is unavailable, record Agent-path coverage only, not complete character integration.
+5. Stop if the model selects the wrong target, makes an unexpected request or exceeds the approved time/spend limit.
+   Capture sanitised commit/model/run/submission/native-session identities, terminal/report revisions, screenshots
+   and the manual file check. Never capture credentials or unrelated transcripts.
+
+Exercise denial and question cancellation separately with the mock provider first: reject/cancel through the native
+UI, require `interrupted(user)`, and check after an isolated service restart that neither session resumed. Genuine
+shutdown recovery must still retain claims. Never force a service restart to clear an unrelated active task.
 
 ## Checking that the real service was not touched
 
