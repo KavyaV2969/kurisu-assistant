@@ -169,6 +169,7 @@ function NarrationLine(props: {
           <For each={value().earlier}>{(line) => <span class="text-12-regular text-v2-text-text-base">{line}</span>}</For>
           <Show
             when={segments()}
+            keyed
             fallback={
               <Show when={text()}>
                 {(line) => <span class="text-12-regular text-v2-text-text-base">{line()}</span>}
@@ -177,7 +178,7 @@ function NarrationLine(props: {
           >
             {(fresh) => (
               <Revealing
-                segments={fresh()}
+                segments={fresh}
                 name={props.name}
                 presentation={props.presentation}
                 reveal={props.reveal}

@@ -4,6 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
 import { createLatest, useExtension } from "../sdk"
 import { CHARACTER_REQUEST_LIMIT_MAX, type CharacterModelOption, type CharacterSettings } from "./contract"
+import { CharacterModelSelect } from "./character-model"
 import type definition from "./index"
 import { MemorySection } from "./memory"
 import { volume, type Presentation } from "./presentation"
@@ -48,15 +49,6 @@ export default function SettingsView() {
   const listed = createMemo(() => (models.latest?.result === "listed" ? models.latest : undefined))
 
   const selectedModel = () => ({ providerID: config.latest?.providerID ?? "", modelID: config.latest?.modelID ?? "" })
-
-  // The configured model stays visible even when the service does not offer it, marked so it is replaced.
-  const missing = () => {
-    const current = config.latest
-
-    return current && current.providerID !== "" && !(listed()?.models ?? []).some((item) => same(item, current))
-      ? current
-      : undefined
-  }
 
   const providers = () => listed()?.providers ?? []
 
@@ -298,40 +290,14 @@ export default function SettingsView() {
               </form>
             </Row>
             <Row title={ctx.t("settings.character.model")} description={ctx.t("settings.character.model.description")}>
-              <select
+              <CharacterModelSelect
                 class={field}
-                aria-label={ctx.t("settings.character.model")}
-                disabled={saving() || listed() === undefined}
-                onChange={(event) => {
-                  const [providerID, modelID] = event.currentTarget.value.split(SEPARATOR)
-
-                  if (providerID && modelID) void saveCharacter(providerID, modelID)
-                }}
-              >
-                <Show when={selectedModel().providerID === "" ? true : undefined}>
-                  <option value="" selected>
-                    {ctx.t("settings.character.model.choose")}
-                  </option>
-                </Show>
-                <Show when={missing()}>
-                  {(current) => (
-                    <option value="" selected>
-                      {ctx.t("settings.character.model.missing", {
-                        model: current().modelID,
-                        provider: current().providerID,
-                      })}
-                    </option>
-                  )}
-                </Show>
-                <For each={listed()?.models ?? []}>
-                  {(option) => (
-                    // Selection is per option: a select's value set before its options render would fall back to the first.
-                    <option value={`${option.providerID}${SEPARATOR}${option.modelID}`} selected={same(option, selectedModel())}>
-                      {option.name || option.modelID} · {option.providerID}
-                    </option>
-                  )}
-                </For>
-              </select>
+                label={ctx.t("settings.character.model")}
+                config={config.latest}
+                models={listed()?.models}
+                disabled={saving() || !live()}
+                onChange={(providerID, modelID) => void saveCharacter(providerID, modelID)}
+              />
             </Row>
           </div>
           <p class="text-11-regular text-v2-text-text-muted">{ctx.t("settings.character.credentials")}</p>
@@ -547,11 +513,6 @@ export default function SettingsView() {
     </>
   )
 }
-
-const same = (
-  left: { readonly providerID: string; readonly modelID: string },
-  right: { readonly providerID: string; readonly modelID: string },
-) => left.providerID === right.providerID && left.modelID === right.modelID
 
 const describe = (model: CharacterModelOption | undefined) =>
   model ? `${model.name || model.modelID} · ${model.providerID}` : ""

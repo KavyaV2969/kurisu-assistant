@@ -116,14 +116,14 @@ export interface Companion {
    * Moves the taskbar character's window while the user Alt-drags it.
    *
    * @param window - The calling window's id; anything but the taskbar window is ignored.
-   * @param point - The window's new top-left, DIPs.
+   * @param point - The fixed grab point inside the renderer, CSS pixels.
    */
   move(window: number, point: Point): void
   /**
    * The user dropped the taskbar character: keep it on screen and remember the spot.
    *
    * @param window - The calling window's id; anything but the taskbar window is ignored.
-   * @param point - The window's top-left, DIPs.
+   * @param point - The fixed grab point inside the renderer, CSS pixels.
    */
   moved(window: number, point: Point): void
   /**
@@ -459,13 +459,23 @@ export function createCompanion(input: CompanionInput): Companion {
       ]).popup({ window: over })
     },
     move(window, point) {
-      if (surface?.window.id !== window) return
-      surface.window.setPosition(Math.round(point.x), Math.round(point.y))
+      if (surface?.window.id !== window || !electron) return
+      const cursor = electron.screen.getCursorScreenPoint()
+      const zoom = surface.window.webContents.getZoomFactor()
+
+      surface.window.setPosition(Math.round(cursor.x - point.x * zoom), Math.round(cursor.y - point.y * zoom))
     },
     moved(window, point) {
       if (surface?.window.id !== window || !electron) return
-      const display = electron.screen.getDisplayNearestPoint({ x: Math.round(point.x), y: Math.round(point.y) })
-      const bounds = keepInside(display.workArea, { x: point.x, y: point.y, ...taskbarSize })
+      const cursor = electron.screen.getCursorScreenPoint()
+      const zoom = surface.window.webContents.getZoomFactor()
+      const display = electron.screen.getDisplayNearestPoint(cursor)
+
+      const bounds = keepInside(display.workArea, {
+        x: cursor.x - point.x * zoom,
+        y: cursor.y - point.y * zoom,
+        ...taskbarSize,
+      })
 
       input.prefs.update((draft) => {
         draft.position = { x: bounds.x, y: bounds.y }

@@ -264,6 +264,24 @@ export function createLauncher(input: LauncherInput): Launcher {
     // Another app may own the shortcut; the tray says so and still summons.
     shortcut = globalShortcut.register(summonShortcut, () => toggle())
 
+    // Relaunching the app summons the companion; the technical window opens only on explicit navigation.
+    const secondInstance = (_event: Electron.Event, argv: string[]) => {
+      if (!argv.some((arg) => arg.startsWith("opencode://"))) summon()
+    }
+
+    const activate = () => summon()
+
+    app.on("second-instance", secondInstance)
+    app.on("activate", activate)
+    input.signal.addEventListener(
+      "abort",
+      () => {
+        app.off("second-instance", secondInstance)
+        app.off("activate", activate)
+      },
+      { once: true },
+    )
+
     const menu = () =>
       Menu.buildFromTemplate([
         { label: input.t("companion.tray.summon"), click: () => summon() },

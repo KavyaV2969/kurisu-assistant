@@ -148,9 +148,9 @@ export const KurisuCompanion = Ipc.define({
     menu: {},
     /** Opens OpenCode's full settings in its main window. */
     openSettings: {},
-    /** Moves the taskbar character's window while the user Alt-drags it (top-left, DIPs). Not saved. */
+    /** Moves using the native cursor minus the fixed grab point inside the renderer (CSS pixels). Not saved. */
     move: { input: Point },
-    /** The user dropped the taskbar character here (top-left, DIPs): kept on screen and saved. */
+    /** Drops using the native cursor minus the grab point (CSS pixels), then keeps the window on screen and saves. */
     moved: { input: Point },
     /** Reports a window-side event to the state machine. */
     input: { input: WindowEvent },

@@ -1,9 +1,10 @@
 import { Button } from "@opencode/ui/button"
 import { Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
-import { createLatest, useExtension } from "../sdk"
+import { createKeyed, createLatest, useExtension } from "../sdk"
 import { readAgentPreferences } from "./agent-preference-reader"
 import { AgentPreferences } from "./contract"
+import { CharacterModelSelect } from "./character-model"
 import type definition from "./index"
 
 /** Independent companion settings, backed by main's revisioned future-task preferences. */
@@ -13,6 +14,8 @@ export default function AgentSettings() {
   const [draft, setDraft] = createSignal<typeof AgentPreferences.Encoded>()
   const [notice, setNotice] = createSignal<string>()
   const [saving, setSaving] = createSignal(false)
+  const [characterSaving, setCharacterSaving] = createSignal(false)
+  const [characterRevision, setCharacterRevision] = createSignal(0)
   const selected = () => draft() ?? preferences.latest ?? undefined
 
   const client = () => {
@@ -37,6 +40,42 @@ export default function AgentSettings() {
   )
 
   const listed = () => (choices.latest?.result === "listed" ? choices.latest.choices : undefined)
+
+  const characterSource = createMemo(
+    () => {
+      const current = client()
+
+      return listed() && current ? { client: current, revision: characterRevision() } : undefined
+    },
+    undefined,
+    { equals: (a, b) => a?.client === b?.client && a?.revision === b?.revision },
+  )
+
+  const characterConfig = createLatest(characterSource, (value, signal) => value.client.getCharacterConfig({ signal }))
+
+  const characterModels = createLatest(characterSource, (value, signal) => value.client.listCharacterModels({ signal }))
+
+  // The companion and the full settings page edit the same character selection.
+  createKeyed(client, (current) => {
+    onCleanup(current.on("characterConfigChanged", () => setCharacterRevision((revision) => revision + 1)))
+  })
+
+  const saveCharacter = async (providerID: string, modelID: string) => {
+    const current = client()
+
+    if (!current || characterSaving()) return
+    setCharacterSaving(true)
+    setNotice(undefined)
+
+    const reply = await current
+      .setCharacterConfig({ providerID, modelID }, { signal: ctx.signal })
+      .catch(() => undefined)
+
+    if (ctx.signal.aborted) return
+    setCharacterSaving(false)
+    setNotice(ctx.t(reply ? "settings.character.saved" : "settings.saveFailed"))
+  }
+
   const chosenModel = () => selected()?.model
   const models = () => listed()?.models ?? []
 
@@ -211,6 +250,24 @@ export default function AgentSettings() {
                 )}
               </For>
             </select>
+          </Row>
+          <Row title={ctx.t("agent.settings.characterModel")}>
+            <CharacterModelSelect
+              class={field}
+              label={ctx.t("agent.settings.characterModel")}
+              config={characterConfig.latest}
+              models={characterModels.latest?.result === "listed" ? characterModels.latest.models : undefined}
+              disabled={characterSaving() || !client()}
+              onChange={(providerID, modelID) => void saveCharacter(providerID, modelID)}
+            />
+            <span class="max-w-72 text-11-regular text-v2-text-text-muted">
+              {ctx.t("agent.settings.characterModel.description")}
+            </span>
+            <Show
+              when={characterModels.latest?.result === "unavailable" || characterModels.error || characterConfig.error}
+            >
+              <span role="alert">{ctx.t("settings.character.unavailable")}</span>
+            </Show>
           </Row>
           <Row title={ctx.t("agent.settings.variant")}>
             <select

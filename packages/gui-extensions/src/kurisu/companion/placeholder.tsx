@@ -126,7 +126,7 @@ export function PlaceholderRenderer(props: {
   return (
     <div
       ref={root}
-      class="inline-flex flex-col items-center gap-1"
+      class="inline-flex w-24 flex-col items-center gap-1"
       data-component="companion-placeholder"
       data-state={state()}
     >

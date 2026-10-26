@@ -44,11 +44,10 @@ export default function Taskbar(props: {
   let timer: ReturnType<typeof setTimeout> | undefined
   const [over, setOver] = createSignal(false)
   const [peeking, setPeeking] = createSignal(false)
-  // An Alt-drag in progress: where the pointer grabbed the window, relative to its top-left, and whether it moved.
+  // A fixed grab point inside the window; main samples the native cursor to avoid moving-window screen coordinates.
   let drag: { readonly dx: number; readonly dy: number; readonly pointer: number; moved: boolean } | undefined
   // A move waiting for the next frame, so a fast drag sends at most one position per frame.
   let frame: number | undefined
-  let next: { readonly x: number; readonly y: number } | undefined
   // The click that ends a drag is not a summon.
   let suppressClick = false
 
@@ -74,11 +73,11 @@ export default function Taskbar(props: {
 
   const flush = () => {
     frame = undefined
-    const point = next
+    const current = drag
 
-    if (point)
+    if (current)
       void client()
-        ?.move(point)
+        ?.move({ x: current.dx, y: current.dy })
         .catch(() => undefined)
   }
 
@@ -88,8 +87,8 @@ export default function Taskbar(props: {
     event.preventDefault()
     character.setPointerCapture(event.pointerId)
     drag = {
-      dx: event.screenX - window.screenX,
-      dy: event.screenY - window.screenY,
+      dx: event.clientX,
+      dy: event.clientY,
       pointer: event.pointerId,
       moved: false,
     }
@@ -100,7 +99,6 @@ export default function Taskbar(props: {
   const carry = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointer) return
     drag.moved = true
-    next = { x: event.screenX - drag.dx, y: event.screenY - drag.dy }
     frame ??= requestAnimationFrame(flush)
   }
 
@@ -118,7 +116,7 @@ export default function Taskbar(props: {
     // A drop is a move, not a click: the click that follows must not open the command bar.
     suppressClick = true
     void client()
-      ?.moved({ x: event.screenX - current.dx, y: event.screenY - current.dy })
+      ?.moved({ x: current.dx, y: current.dy })
       .catch(() => undefined)
   }
 
@@ -145,8 +143,13 @@ export default function Taskbar(props: {
 
   // Reduced motion follows the system setting until the settings phase adds an override.
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
+
   const syncMotion = () => renderer?.setReducedMotion(motion.matches)
-  const leave = () => hover(false)
+
+  const leave = () => {
+    if (!drag) hover(false)
+  }
+
   motion.addEventListener("change", syncMotion)
   document.addEventListener("mousemove", track)
   document.addEventListener("mouseleave", leave)

@@ -13,6 +13,9 @@ export default {
   "agent.settings.target": "Next message",
   "agent.settings.agent": "Agent",
   "agent.settings.model": "Model",
+  "agent.settings.characterModel": "Dialogue model",
+  "agent.settings.characterModel.description":
+    "Used for conversation and narration. Saves immediately, independently of the execution model.",
   "agent.settings.variant": "Variant",
   "agent.settings.permissions": "Permission preset",
   "agent.settings.permissions.ask": "Ask before edits and shell",
@@ -393,7 +396,8 @@ export default {
   "command.presentation.set": "Presentation for this mode: {{name}}.",
   "command.pending": "/{{name}} is not available yet: the part of Kurisu it needs is not connected.",
   "command.unknown": "/{{name}} is not a Kurisu command, so nothing was sent. Type /help.",
-  "settings.description": "Who Kurisu is, which model gives her a voice, where your text goes, what she remembers and how she presents.",
+  "settings.description":
+    "Who Kurisu is, which model gives her a voice, where your text goes, what she remembers and how she presents.",
   "settings.presentation": "Presentation",
   "settings.character": "Character",
   "settings.character.description":
@@ -410,7 +414,8 @@ export default {
   "settings.character.credentials":
     "Keys are saved in OpenCode's own credential store, the same one its Providers settings use. KURISU never keeps, logs or shows them.",
   "settings.character.key": "API key",
-  "settings.character.key.description": "Pick the provider and paste its key. Saved in OpenCode; its models then appear under Model.",
+  "settings.character.key.description":
+    "Pick the provider and paste its key. Saved in OpenCode; its models then appear under Model.",
   "settings.character.provider.connected": "{{name}} · connected",
   "settings.character.key.placeholder": "paste key",
   "settings.character.key.save": "Save key",
