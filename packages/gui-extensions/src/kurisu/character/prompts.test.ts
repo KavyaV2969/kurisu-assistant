@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { Observation, Report, ReportId, RunId, SubmissionId } from "../contract"
-import { CharacterPackError } from "./pack"
+import { CharacterPackError, loadPack } from "./pack"
 import type { PromptMemory } from "./memory"
 import { PROMPT_REPAIRS, assembleCharacterPrompt, repairInstruction } from "./prompts"
 import type { CharacterPromptInput } from "./prompts"
@@ -72,6 +73,9 @@ describe("character prompt", () => {
     expect(prompt).toContain('{"segments":[{"text":"...","expression":"neutral"}]}')
     expect(prompt).toContain("Allowed expressions: neutral, smile")
     expect(prompt).toContain("Fallback expression: neutral")
+    expect(prompt.indexOf("## Conversation data")).toBeLessThan(prompt.indexOf("CORE"))
+    expect(prompt.indexOf("CORE")).toBeLessThan(prompt.indexOf("CHAT"))
+    expect(prompt.indexOf("CHAT")).toBeLessThan(prompt.indexOf("## Response format"))
     expect(prompt).not.toContain("LIVE")
     expect(prompt).not.toContain("FINAL")
   })
@@ -79,9 +83,33 @@ describe("character prompt", () => {
   test("prohibits invented action and authority without banning accurate technical discussion", () => {
     const prompt = chat()
 
-    expect(prompt).toContain("Never claim that an action was taken")
+    expect(prompt).toContain("Only claim actions and verification supported by the supplied facts")
     expect(prompt).toContain("You may discuss tools, files, permissions, requests and earlier outcomes accurately")
     expect(prompt).not.toContain("Never mention tools, permissions, files")
+  })
+
+  test.each(["live", "final"] as const)("bundled %s dialogue owns the work without upgrading evidence", (mode) => {
+    const pack = loadPack(fileURLToPath(new URL("../../../../../characters/kurisu", import.meta.url)))
+
+    const input = {
+      prompts: pack.prompts,
+      expressions: Object.keys(pack.manifest.expressions),
+      fallbackExpression: pack.manifest.fallbackExpression,
+    }
+
+    const prompt = assembleCharacterPrompt(
+      mode === "live"
+        ? { ...input, mode, observations: [observation("tool")] }
+        : { ...input, mode, report },
+    )
+
+    expect(prompt).toContain("speak as the person doing the work")
+    expect(prompt).toContain("First-person presentation does not change the evidence")
+    expect(prompt).toContain("Only claim actions and verification supported by the supplied facts")
+    expect(prompt).not.toContain("she never performs it and never claims that she did")
+    expect(prompt).not.toContain('about "it" or "the agent"')
+    expect(prompt).not.toContain("Kurisu watching an experiment run")
+    expect(prompt).toContain(mode === "live" ? "2 tests failed" : "permission denied")
   })
 
   test("uses the declared fallback in the example when the pack has no neutral expression", () => {
@@ -160,9 +188,14 @@ describe("character prompt", () => {
     expect(prompt).toContain('"certainty":"exact"')
     expect(prompt).toContain('"origin":"kurisu"')
     expect(prompt).toContain('"delivery":"live"')
+    expect(prompt.indexOf("## Observation data")).toBeLessThan(prompt.indexOf("CORE"))
     expect(prompt).toContain('"source":{"server":"sidecar"')
     expect(prompt).toContain("2 tests failed")
     expect(prompt).toContain("previousNarration")
+    expect(prompt).toContain("speak as the person doing the work")
+    expect(prompt).toContain("reactions, opinions and conversational rhythm that fit the selected character's personality")
+    expect(prompt).toContain("Each segment is one spoken beat")
+    expect(prompt).not.toContain("Kurisu")
     expect(prompt).not.toContain("## Conversation data")
   })
 
@@ -193,6 +226,11 @@ describe("character prompt", () => {
     expect(prompt).toContain("permission denied")
     expect(prompt).toContain("background process may still run")
     expect(prompt).toContain('"complete":false')
+    expect(prompt.indexOf("## Report data")).toBeLessThan(prompt.indexOf("CORE"))
+    expect(prompt).toContain("speak as the person doing the work")
+    expect(prompt).toContain("First-person presentation does not change the evidence")
+    expect(prompt).toContain("Each segment is one spoken beat")
+    expect(prompt).not.toContain("Kurisu")
     expect(() => assembleCharacterPrompt({ ...base, mode: "final", report, maxChars: 100 })).toThrow(CharacterPackError)
   })
 

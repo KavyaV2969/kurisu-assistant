@@ -21,7 +21,7 @@ import { decodeDialogue, type Dialogue } from "./dialogue"
 import { CharacterPackError, type LoadedPack } from "./pack"
 import {
   assembleCharacterPrompt,
-  PROMPT_OBSERVATIONS,
+  PROMPT_NARRATION,
   PROMPT_REPAIRS,
   repairInstruction,
   type PromptContext,
@@ -29,14 +29,12 @@ import {
 import { CharacterGenerationError, generateCharacterText } from "./provider"
 import type { GenerationSlot, GenerationSlots } from "./scheduler"
 import type { createCharacterUsage } from "./usage"
-
-/** Smallest interval between routine live narration starts, ms. A slow generation retains only the newest candidate. */
-export const NARRATION_INTERVAL_MS = 5_000
+import { completedSections } from "./sections"
 
 /** Most live model calls one submission may spend. Exhaustion is skipped narration, not an execution failure. */
 export const NARRATION_CALLS = 30
 
-/** One live call's deadline. Shorter than chat: the next progress may supersede it. */
+/** One section's translation deadline, so an unavailable provider cannot hold the queue indefinitely. */
 export const NARRATION_TIMEOUT_MS = 20_000
 
 /** One final attempt's deadline, covering its one permitted structural repair. */
@@ -73,10 +71,8 @@ export type NarrationTarget = {
 
 type LiveCandidate = {
   readonly kind: "live"
-  /** The newest commentary; the narration's source identity. */
+  /** One complete commentary section and its source identity. */
   readonly observation: Commentary
-  /** Commentary that arrived while this candidate waited, oldest first, narrated together with it. */
-  readonly earlier: readonly Commentary[]
   readonly constraints: readonly PromptContext[]
   readonly validity: number
 }
@@ -85,7 +81,6 @@ type FinalCandidate = {
   readonly kind: "final"
   readonly report: Report
   readonly requestKey: string
-  readonly previous: readonly string[]
   readonly validity: number
   /** An announced report spends the bounded automatic budget; a deliberate request does not. */
   readonly automatic: boolean
@@ -121,6 +116,7 @@ type Scope = {
   revision: number
   pack: CharacterPackRef
   execution: "running" | "suspended" | "ended" | "unknown"
+  completed: boolean
   connected: boolean
   ready: boolean
   origin: ObservationStatus["origin"]
@@ -132,7 +128,6 @@ type Scope = {
   validity: number
   finalValidity: number
   calls: number
-  lastStart: number
   automaticVersions: number
   /** The newest report version announced for this submission; an out-of-order older announcement is ignored. */
   finalVersion?: number
@@ -140,17 +135,18 @@ type Scope = {
   report?: { readonly report: ReportId; readonly version: number; readonly state: "ready" | "incomplete" }
   /** The newest report version a final attempt actually started for; a background task never retries it. */
   finalAttempted?: number
-  seen: Set<string>
+  offsets: Map<string, number>
+  live: LiveCandidate[]
+  history: string[]
   finalSeen: Set<string>
   requests: Set<string>
   waiting?: Waiting
-  pending?: Candidate
+  pending?: FinalCandidate
   inflight?: Inflight
   preserving: boolean
   shown?: "live" | "final"
   shownReport?: { readonly report: ReportId; readonly version: number }
   narration: CharacterNarration
-  timer?: ReturnType<typeof setTimeout>
   at: number
 }
 
@@ -211,8 +207,8 @@ type Next = Omit<CharacterNarration, "revision" | "at" | "generation" | "configR
  * The character narrator. It keeps bounded state per run/submission, so a routine snapshot from another task cannot
  * select the foreground task, reset another task's budget or contaminate its prompt. Only a live, managed, exactly
  * associated report announcement can start automatic final narration; only a live, managed, exactly associated
- * completed commentary can start live narration. Completed user-facing commentary and one final report explanation are
- * its only model-call categories. Chat, final and live share one physical slot authority (see `scheduler.ts`).
+ * completed commentary section can start live narration. Sections are translated in order, followed by the final
+ * report explanation. Chat, final and live share one physical slot authority (see `scheduler.ts`).
  */
 export function createNarration(input: NarrationInput): NarrationOwner {
   const now = () => Date.now()
@@ -309,11 +305,6 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     input.publish({ ...idle(run, submission), revision, at: now() })
   }
 
-  const clearTimer = (scope: Scope) => {
-    if (scope.timer !== undefined) clearTimeout(scope.timer)
-    scope.timer = undefined
-  }
-
   const stopInflight = (scope: Scope, kind?: "live" | "final") => {
     if (!scope.inflight) return
 
@@ -322,10 +313,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 
   const supersede = (scope: Scope, reason: NarrationReason, announce = true) => {
-    clearTimer(scope)
     const wasActive = scope.shown !== undefined || scope.narration.state === "pending" || scope.inflight !== undefined
     stopInflight(scope)
     scope.pending = undefined
+    scope.live = []
     scope.validity += 1
     scope.finalValidity += 1
 
@@ -334,11 +325,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 
   const invalidateLive = (scope: Scope, reason: NarrationReason) => {
-    clearTimer(scope)
     const wasActive = scope.shown === "live" || scope.narration.state === "pending"
     stopInflight(scope, "live")
 
-    if (scope.pending?.kind === "live") scope.pending = undefined
+    scope.live = []
     scope.validity += 1
 
     // A ready final explanation is report content, not live progress: a later live invalidation does not replace it.
@@ -347,7 +337,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 
   const supersedeFinal = (scope: Scope, reason: NarrationReason) => {
-    const wasActive = scope.shown === "final" || scope.narration.state === "pending"
+    const wasActive = scope.shown === "final" || scope.inflight?.captured.kind === "final"
     stopInflight(scope, "final")
 
     if (scope.pending?.kind === "final") scope.pending = undefined
@@ -407,12 +397,9 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       observation.source.session,
       observation.message,
       observation.ordinal,
-      observation.range.start,
-      observation.range.end,
     ])
 
   const liveEligible = (scope: Scope, observation: Commentary) =>
-    observation.phase === "final" &&
     observation.delivery === "live" &&
     observation.origin === "kurisu" &&
     observation.content.complete &&
@@ -421,16 +408,13 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     observation.association.run === scope.run &&
     observation.association.submission === scope.submission &&
     observation.source.session === scope.nativeSession &&
-    scope.execution === "running" &&
+    (scope.execution === "running" || scope.completed) &&
     scope.connected &&
     scope.ready &&
     scope.origin === "managed" &&
     !scope.pendingInteraction
 
-  const previous = (scope: Scope) =>
-    scope.narration.state === "ready" && scope.narration.dialogue
-      ? scope.narration.dialogue.segments.map((segment) => segment.text)
-      : []
+  const previous = (scope: Scope) => scope.history
 
   const candidate = (scope: Scope, observation: Commentary) => {
     if (!isTarget(scope) || !liveEligible(scope, observation)) return
@@ -442,57 +426,53 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       return
     }
 
-    // Final explanation supersedes routine Live work for the same submission: a live candidate never replaces it.
-    if (scope.pending?.kind === "final" || scope.inflight?.captured.kind === "final") return
+    // Once the closing explanation has started, late commentary cannot replace it.
+    if (scope.inflight?.captured.kind === "final") return
 
     if (scope.shown === "final" || (scope.narration.state === "ready" && scope.narration.source?.kind === "final"))
       return
 
     const key = observationKey(observation)
 
-    if (scope.seen.has(key)) return
-    scope.seen.add(key)
+    const completed = completedSections(observation, scope.offsets.get(key) ?? observation.range.start)
+    scope.offsets.set(key, completed.offset)
 
-    if (scope.seen.size > NARRATION_SEEN) {
-      const oldest = scope.seen.values().next().value
+    if (scope.offsets.size > NARRATION_SEEN) {
+      const oldest = scope.offsets.keys().next().value
 
-      if (oldest !== undefined) scope.seen.delete(oldest)
+      if (oldest !== undefined) scope.offsets.delete(oldest)
     }
 
-    // One live candidate at a time, but nothing the agent said is dropped: newer progress joins the waiting candidate,
-    // so her next line covers everything since the last one (bounded by the prompt's observation limit).
-    const earlier =
-      scope.pending?.kind === "live"
-        ? [...scope.pending.earlier, scope.pending.observation].slice(-(PROMPT_OBSERVATIONS - 1))
-        : []
+    if (completed.sections.length === 0) return
+    const available = NARRATION_CALLS - scope.calls - scope.live.length
 
-    scope.pending = { kind: "live", observation, earlier, constraints: constraints(scope), validity: scope.validity }
+    if (available <= 0) {
+      show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
+
+      return
+    }
+
+    scope.live.push(
+      ...completed.sections.slice(0, available).map((section): LiveCandidate => ({
+        kind: "live",
+        observation: section,
+        constraints: constraints(scope),
+        validity: scope.validity,
+      })),
+    )
     schedule(scope)
   }
 
   const schedule = (scope: Scope) => {
     if (disposed || input.signal.aborted || !isTarget(scope) || scope.inflight || scope.preserving) return
-    clearTimer(scope)
-
-    const next = scope.pending
+    const next = scope.live.at(0) ?? scope.pending
 
     if (!next) return
 
     if (next.kind === "live") {
       if (scope.calls >= NARRATION_CALLS) {
-        scope.pending = undefined
+        scope.live = []
         show(scope, { state: "skipped", reason: "budget", ...identity(scope) })
-
-        return
-      }
-
-      const wait = scope.lastStart + NARRATION_INTERVAL_MS - now()
-
-      if (wait > 0) {
-        scope.timer = setTimeout(() => {
-          scope.timer = undefined
-          schedule(scope)
-        }, wait)
 
         return
       }
@@ -500,7 +480,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       const slot = input.slots.tryReserve("live")
 
       if (!slot) {
-        scope.pending = undefined
+        scope.live.shift()
         show(scope, { state: "skipped", reason: "contended", ...identity(scope) })
 
         return
@@ -568,7 +548,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
     input.config().revision === captured.revision &&
     (captured.kind === "final" ? scope.finalValidity === captured.validity : scope.validity === captured.validity) &&
     (captured.kind === "final" ||
-      (scope.execution === "running" &&
+      ((scope.execution === "running" || scope.completed) &&
         scope.connected &&
         scope.ready &&
         scope.origin === "managed" &&
@@ -576,7 +556,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
   const start = async (scope: Scope, next: Candidate, slot: GenerationSlot) => {
     if (scope.inflight || !isTarget(scope)) return slot.release()
-    scope.pending = undefined
+
+    if (next.kind === "live") scope.live.shift()
+
+    if (next.kind === "final") scope.pending = undefined
 
     const config = input.config()
 
@@ -601,7 +584,6 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       next.kind === "final" ? { report: next.report.id, version: next.report.version } : undefined
 
     if (next.kind === "live") {
-      scope.lastStart = now()
       scope.calls += 1
     } else {
       scope.finalAttempted = Math.max(scope.finalAttempted ?? 0, next.report.version)
@@ -626,7 +608,9 @@ export function createNarration(input: NarrationInput): NarrationOwner {
             revision: next.report.revision,
           }
 
-    show(scope, { state: "pending", ...identity(scope), source, request: captured.requestKey })
+    // Keep the last spoken section visible while its successor is translated.
+    if (scope.narration.state !== "ready")
+      show(scope, { state: "pending", ...identity(scope), source, request: captured.requestKey })
 
     const finish = () => {
       if (scope.inflight?.controller === controller) scope.inflight = undefined
@@ -635,7 +619,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
       slot.release()
 
-      if (!disposed && isTarget(scope) && scope.pending) schedule(scope)
+      if (!disposed && isTarget(scope)) schedule(scope)
     }
 
     if (next.kind === "live") {
@@ -663,8 +647,15 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         const prompt = assembleCharacterPrompt({
           prompts: pack.prompts,
           mode: "live",
-          observations: [...next.earlier, next.observation],
-          constraints: next.constraints,
+          observations: [next.observation],
+          constraints: scope.completed
+            ? [...next.constraints, {
+                source: "execution",
+                text: "Execution has ended. Explain this earlier recorded section in the past tense; do not imply work is still running.",
+                complete: true,
+              }]
+            : next.constraints,
+          previousNarration: previous(scope),
           expressions: Object.keys(pack.manifest.expressions),
           fallbackExpression: pack.manifest.fallbackExpression,
         })
@@ -736,7 +727,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
           prompts: pack.prompts,
           mode: "final" as const,
           report: next.report,
-          previousNarration: next.previous,
+          previousNarration: previous(scope),
           expressions,
           fallbackExpression,
         }
@@ -803,6 +794,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 
   const accepted = (scope: Scope, dialogue: Dialogue, source: NarrationSource, request: string) => {
+    scope.history = [...scope.history, ...dialogue.segments.map((segment) => segment.text)].slice(-PROMPT_NARRATION)
+
     // Outcome categories only: never the prompt, the source body or the generated text.
     if (source.kind === "final")
       input.log.write("info", "kurisu final narration ready", {
@@ -839,16 +832,15 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       }
 
       scope.waiting = undefined
-      const previousNarration = previous(scope)
 
-      // Final supersedes Live for the same submission; facts remain visible throughout.
-      invalidateLive(scope, "superseded")
+      // A clean ending follows the queued sections instead of cancelling the translation already in progress.
+      if (!scope.completed) invalidateLive(scope, "superseded")
+
       supersedeFinal(scope, "superseded")
       scope.pending = {
         kind: "final",
         report,
         requestKey,
-        previous: previousNarration,
         validity: scope.finalValidity,
         automatic: true,
       }
@@ -949,6 +941,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       revision: input.config().revision,
       pack: input.config().pack,
       execution: phaseOf(snapshot.execution.state),
+      completed: snapshot.execution.state === "ended" && snapshot.execution.end.kind === "completed",
       connected: snapshot.connection.state === "connected",
       ready: snapshot.observation.readiness === "ready",
       origin: snapshot.observation.origin,
@@ -959,9 +952,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       validity: 0,
       finalValidity: 0,
       calls: 0,
-      lastStart: 0,
       automaticVersions: 0,
-      seen: new Set(),
+      offsets: new Map(),
+      live: [],
+      history: [],
       finalSeen: new Set(),
       requests: new Set(),
       preserving: false,
@@ -1010,6 +1004,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
       scope.nativeSession = snapshot.native.session ?? scope.nativeSession
       scope.execution = phaseOf(snapshot.execution.state)
+      scope.completed = snapshot.execution.state === "ended" && snapshot.execution.end.kind === "completed"
       scope.connected = snapshot.connection.state === "connected"
       scope.ready = snapshot.observation.readiness === "ready"
       scope.origin = snapshot.observation.origin
@@ -1030,7 +1025,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       if (scope.pendingInteraction && !wasPendingInteraction) invalidateLive(scope, "interaction-pending")
       else if (disconnected) invalidateLive(scope, "disconnected")
       else if (suspended) invalidateLive(scope, "disconnected")
-      else if (scope.execution === "ended") invalidateLive(scope, "terminal")
+      else if (scope.execution === "ended" && !scope.completed) invalidateLive(scope, "terminal")
       else if (scope.interruption) invalidateLive(scope, "terminal")
       else if (lostReady || failedReconciliation) invalidateLive(scope, "not-ready")
       else if (lostManaged) invalidateLive(scope, "superseded")
@@ -1063,7 +1058,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       if (isTarget(scope)) {
         resumeFinal(scope)
 
-        if (scope.pending) schedule(scope)
+        schedule(scope)
       }
     },
 
@@ -1117,7 +1112,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       }
 
       if (observation.kind === "execution") {
-        if (observation.change === "ended") invalidateLive(scope, "terminal")
+        if (observation.change === "ended" && observation.end?.kind !== "completed") invalidateLive(scope, "terminal")
         else if (observation.change === "suspended" || observation.change === "unknown")
           invalidateLive(scope, "disconnected")
 
@@ -1164,8 +1159,8 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         const cut = scope.inflight?.captured.kind === "final" ? scope.shownReport : undefined
         const refund = cut !== undefined && scope.inflight?.automatic === true
         stopInflight(scope)
-        clearTimer(scope)
         scope.pending = undefined
+        scope.live = []
         scope.preserving = false
 
         // An attempt cut short by leaving produced no text: returning may try that version once more, and hiding the
@@ -1204,7 +1199,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         // A task that finished while another target was presented still owes its exact report one final attempt.
         resumeFinal(scope)
 
-        if (scope.pending) schedule(scope)
+        schedule(scope)
 
         return
       }
@@ -1262,7 +1257,6 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         kind: "final",
         report: reply.report,
         requestKey: request.requestKey,
-        previous: previous(scope),
         validity: scope.finalValidity,
         automatic: false,
       }
@@ -1290,10 +1284,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       disposed = true
 
       for (const scope of scopes.values()) {
-        clearTimer(scope)
         scope.inflight?.controller.abort()
         scope.inflight = undefined
         scope.pending = undefined
+        scope.live = []
         scope.validity += 1
         scope.finalValidity += 1
       }
@@ -1303,7 +1297,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 }
 
-/** The narrator's phase for a native execution state. Only `running` is narratable live. */
+/** The narrator's phase for a native execution state. A clean ending lets already queued sections finish. */
 function phaseOf(state: ExecutionSnapshot["execution"]["state"]): Scope["execution"] {
   switch (state) {
     case "running":

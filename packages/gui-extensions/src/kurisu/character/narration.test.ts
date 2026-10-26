@@ -453,7 +453,7 @@ describe("live narration", () => {
     expect(host.snapshots.at(-1)).toMatchObject({ source: { message: "msg_m2" } })
   })
 
-  test("a flood during a held request stays at one in-flight plus one pending candidate that keeps every message", async () => {
+  test("queued sections translate separately in order and include earlier dialogue as context", async () => {
     jest.useFakeTimers({ now: 1_000_000 })
     const held = Promise.withResolvers<void>()
     const host = harness({ answer: gated(held.promise) })
@@ -471,14 +471,16 @@ describe("live narration", () => {
     await flush()
     await flush()
 
-    expect(host.calls()).toBe(2)
+    expect(host.calls()).toBe(3)
     expect(host.prompts[1]).toContain("second")
-    expect(host.prompts[1]).toContain("third")
-    expect(host.prompts[1]).not.toContain("first")
+    expect(host.prompts[1]).not.toContain("third")
+    expect(host.prompts[1]).not.toContain(`"text":"first"`)
+    expect(host.prompts[2]).toContain("third")
+    expect(host.prompts[2]).toContain('"previousNarration":["still working","still working"]')
   })
 
-  test("terminal execution, a pending interaction and a failed tool beat a delayed answer", async () => {
-    for (const change of ["terminal", "interaction", "failure"] as const) {
+  test("interruption, a pending interaction and a failed tool beat a delayed answer", async () => {
+    for (const change of ["interruption", "interaction", "failure"] as const) {
       const held = Promise.withResolvers<void>()
       const host = harness({ answer: gated(held.promise) })
       host.target()
@@ -486,7 +488,10 @@ describe("live narration", () => {
       host.owner.observe(commentary("m1"))
       await flush()
 
-      if (change === "terminal") host.owner.track(terminal())
+      if (change === "interruption") host.owner.track(Schema.decodeUnknownSync(ExecutionSnapshot)({
+        ...base,
+        execution: { state: "ended", at: 2, lastObservedAt: 2, end: { kind: "interrupted", by: "user" } },
+      }))
 
       if (change === "interaction") host.owner.track(interaction())
 
@@ -609,9 +614,18 @@ describe("live narration", () => {
     expect(host.snapshots.some((item) => item.state === "ready")).toBe(false)
   })
 
-  test("the live interval delays the next eligible start until five seconds have passed", async () => {
+  test("the next section starts immediately and the previous line remains visible while it translates", async () => {
     jest.useFakeTimers({ now: 1_000_000 })
-    const host = harness()
+    const held = Promise.withResolvers<void>()
+
+    const host = harness({
+      answer: async (_, call) => {
+        if (call === 2) await held.promise
+
+        return reply()
+      },
+    })
+
     host.target()
     host.owner.track(running())
     host.owner.observe(commentary("m1", "first"))
@@ -620,18 +634,53 @@ describe("live narration", () => {
 
     expect(host.calls()).toBe(1)
 
-    // A newer eligible candidate is queued but cannot start inside the interval.
     host.owner.observe(commentary("m2", "second"))
     await flush()
-    expect(host.calls()).toBe(1)
-
-    await advance(4_999)
-    expect(host.calls()).toBe(1)
-
-    await advance(1)
-    await flush()
     expect(host.calls()).toBe(2)
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { message: "msg_m1" } })
     expect(host.prompts[1]).toContain("second")
+
+    held.resolve()
+    await flush()
+    await flush()
+
+    expect(host.snapshots.at(-1)).toMatchObject({ state: "ready", source: { message: "msg_m2" } })
+  })
+
+  test("streamed paragraphs translate before the block ends, then drain before the closing report", async () => {
+    const held = Promise.withResolvers<void>()
+    const host = harness({ answer: gated(held.promise) })
+    host.reports.set(1, report(1))
+    host.target()
+    host.owner.track(running())
+    host.owner.observe(commentary("stream", "First result.\n\nStill checking", { phase: "partial" }))
+    await flush()
+
+    expect(host.calls()).toBe(1)
+    expect(host.prompts[0]).toContain("First result.")
+    expect(host.prompts[0]).not.toContain("Still checking")
+
+    host.owner.observe(commentary("stream", "First result.\n\nSecond result."))
+    host.owner.track(terminal())
+    host.owner.observe(announcement(1))
+    await flush()
+
+    expect(host.calls()).toBe(1)
+
+    held.resolve()
+    await flush()
+    await flush()
+    await flush()
+    await flush()
+
+    expect(host.calls()).toBe(3)
+    expect(host.snapshots.filter((value) => value.state === "ready").map((value) => value.source?.kind))
+      .toEqual(["live", "live", "final"])
+    expect(host.prompts[1]).toContain("Second result.")
+    expect(host.prompts[1]).not.toContain("First result.")
+    expect(host.prompts[1]).toContain("Execution has ended.")
+    expect(host.prompts[2]).toContain("FINAL")
+    expect(host.prompts[2]).toContain('"previousNarration":["still working","still working"]')
   })
 
   test("invalid live output is skipped without a repair request", async () => {

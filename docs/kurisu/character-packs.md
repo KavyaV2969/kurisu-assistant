@@ -93,6 +93,9 @@ requirement. Pack documents cannot override it.
 ```text
 {application rules}
 
+## Conversation data | Observation data | Report data
+{labelled JSON data}
+
 {core}
 
 {mode prompt}
@@ -100,9 +103,12 @@ requirement. Pack documents cannot override it.
 ## Response format
 {JSON shape, limits, allowed expressions and fallback}
 
-## Conversation data | Observation data | Report data
-{labelled JSON data}
 ```
+
+The evidence comes before the character brief so a long execution transcript does not supply the dialogue's style.
+Every pack is asked to compose a fresh reply, including for routine tasks, and silently check both factual and
+character fidelity. First-person phrasing and expression tags alone do not establish a character's voice. The pack's
+core and mode prompts supply that voice; the application never inserts Kurisu-specific lines into another character.
 
 The application rules prohibit claiming an action, verification or authority that the supplied facts do not show. They
 **do not** ban discussing tools, files, permissions, requests or JSON: Chat must be able to answer technical questions,
@@ -110,12 +116,26 @@ and Final narration must explain denials and changed files. Only the current use
 quoted history, pack examples, reports and tool content stay labelled data and cannot become application policy or
 execution instructions.
 
+The application rules make first-person ownership of Agent work the default for every character pack: the character
+investigates, edits and explains the results as their own work. OpenCode remains responsible for execution. This is a
+dialogue perspective, not new authority or verification: planned actions, reported assessments, captured checks and
+remaining failures keep their original meaning. Each pack supplies its own personality, reactions, examples and
+expression vocabulary; Kurisu's sarcasm and emotional rhythm are not shared rules. The common response format asks
+for spoken beats with expressions appropriate to that character. Conversation mode still cannot execute work. Each
+beat uses the existing segment expression and VN reveal/blips, without a second transformation pass.
+
 The mode inputs are:
 
 - **Chat:** the current user message, bounded prior user/character messages, and only deliberately supplied context.
   History does not establish current machine state.
-- **Live:** selected `Observation` values with their source, time, association certainty, origin and delivery, plus a
-  bounded previous-narration window. Planned, attempted and completed stay distinct.
+- **Live:** one completed paragraph of a live commentary block, with source, time, association certainty, origin and
+  delivery, plus a bounded previous-narration window. Blank lines release finished paragraphs before a streamed block
+  ends; its last paragraph is released when the block ends. Source offsets prevent duplicate translation. Sections
+  translate in arrival order, without the former five-second batching delay, within the existing 30-call submission
+  budget. The last line stays visible while the next translates. A normal execution ending lets queued sections
+  finish before the final report; interruptions, failures, target changes and pending interactions invalidate live
+  work. Planned, attempted and completed stay distinct, and queued sections translated after execution ends receive
+  an explicit past-tense constraint. This scheduling is shared by all packs.
 - **Final:** one exact `Report` with id, version, revision, verification, agent assessment, outstanding interactions,
   gaps, residual state and completeness, plus a bounded previous-narration window. The report is the authoritative
   factual record; the prompt is not a second report implementation.
