@@ -32,6 +32,20 @@ export function configureApplication() {
   const testRoot = createTestRoot()
   app.setPath("userData", testRoot ? path.join(testRoot, "desktop") : path.join(app.getPath("appData"), APP_ID))
 
+  // The installed companion owns its service, database and provider configuration.
+  if (app.isPackaged && process.platform === "win32") {
+    const profile = app.getPath("userData")
+
+    Object.assign(process.env, {
+      XDG_DATA_HOME: path.join(profile, "data"),
+      XDG_CONFIG_HOME: path.join(profile, "config"),
+      XDG_STATE_HOME: path.join(profile, "state"),
+      XDG_CACHE_HOME: path.join(profile, "cache"),
+      OPENCODE_CONFIG_DIR: path.join(profile, "config", "opencode"),
+      OPENCODE_DB: path.join(profile, "data", "opencode", "opencode.db"),
+    })
+  }
+
   if (testRoot) {
     app.setPath("sessionData", path.join(testRoot, "session"))
 

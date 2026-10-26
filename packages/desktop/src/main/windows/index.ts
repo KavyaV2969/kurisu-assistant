@@ -25,6 +25,7 @@ import {
 import { registerRendererProtocol, setProtocolReporter } from "./protocol"
 import { loadWindow } from "./scheme"
 import { createWindowRegistry } from "./registry"
+// oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- SAFETY: This per-window callback factory uses the caller's Effect context; it does not provide a service or start a separate runtime.
 import { makeWindowRecovery } from "./recovery"
 import { takeEarlyWindow, type EarlyWindow } from "./early"
 import { manageWindowState, readWindowState, resolveWindowState, windowStateFile } from "./window-state"
@@ -123,8 +124,7 @@ export const makeMainWindows = Effect.fn("Window.make")(function* () {
   const wireWindowRecovery = yield* makeWindowRecovery
 
   const restore = () => {
-    // The entry module created and showed the first restored window on ready; it is adopted here,
-    // before any renderer loads, so the user never waited for the layers to see a window.
+    // Adopt the renderer already booting in the background; all restored app windows stay hidden.
     const early = takeEarlyWindow()
     const usable = early && !early.win.isDestroyed() ? early : undefined
     const ids = registry.persisted()
@@ -132,10 +132,10 @@ export const makeMainWindows = Effect.fn("Window.make")(function* () {
 
     if (usable && !list.includes(usable.id)) usable.win.destroy()
 
-    return list.map((id) => create(id, usable?.id === id ? usable : undefined))
+    return list.map((id) => create(id, usable?.id === id ? usable : undefined, false))
   }
 
-  const create = (id: string = randomUUID(), early?: EarlyWindow) => {
+  const create = (id: string = randomUUID(), early?: EarlyWindow, visible = true) => {
     const stateFile = path.join(app.getPath("userData"), windowStateFile(id))
     const state = early?.state ?? resolveWindowState(readWindowState(stateFile), { width: 1280, height: 800 }, displays)
     const appearance = windowAppearance(path, paths)
@@ -175,18 +175,13 @@ export const makeMainWindows = Effect.fn("Window.make")(function* () {
     wireZoom(win)
     let contentReady = false
     let appliedTheme = false
-    let revealed = !!early
+    let revealed = !visible
 
     const focusForTests = () => {
       if (app.isPackaged || process.env.OPENCODE_TEST_ONBOARDING !== "1") return
 
       if (process.platform === "darwin") app.focus({ steal: true })
       win.focus()
-    }
-
-    if (early) {
-      focusForTests()
-      runFork(Effect.logInfo("main window visible", { window: id, shownAt: early.shownAt }))
     }
 
     const reveal = () => {
@@ -235,5 +230,3 @@ export const makeMainWindows = Effect.fn("Window.make")(function* () {
 
   return { create, restore }
 })
-
-

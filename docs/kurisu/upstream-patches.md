@@ -43,6 +43,20 @@ This is a Core fix, not an extension-side reinterpretation of shutdown. No publi
 
 Drop this patch when an equivalent upstream fix is integrated. Historical baseline recovery evidence is unchanged.
 
+## Kurisu Windows application (October 2026)
+
+A standalone Windows x64 build of the fork (`bun run kurisu:build`, `script/kurisu/build.ts`,
+`packages/desktop/electron-builder.kurisu.ts`, `packages/desktop/icons/kurisu/`). No public Protocol/Server API changed.
+
+| Files | Purpose | Regression test |
+|---|---|---|
+| `packages/desktop/src/main/constants.ts` | A packaged build is named "Kurisu" with app id `ai.kurisu.desktop`, instead of the upstream channel names and ids | manual build check |
+| `packages/desktop/src/main/lifecycle/configure.ts`, `environment.ts`, `index.ts`, `src/main/index.ts` | A packaged Windows build keeps its service, database and provider configuration under its own profile (`%APPDATA%/ai.kurisu.desktop`); the local build does not use upstream's update channel | manual build check |
+| `packages/desktop/src/main/windows/early.ts`, `index.ts`, `window-state.ts` | The app starts with the companion: the first renderer boots hidden for background integrations and the OpenCode window opens only when asked; stored window state is decoded with a schema | `window-state.test.ts` |
+| `packages/desktop/README.md`, root `package.json` | Build instructions and the `kurisu:build` script | none |
+
+Drop or rebase these when packaging moves to the fork's release workflow.
+
 ## Branches
 
 `main` is this fork's integration branch. `upstream/dev` is upstream's branch and is fetched only to merge from; the

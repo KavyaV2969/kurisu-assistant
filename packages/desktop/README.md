@@ -1,5 +1,15 @@
 # OpenCode Desktop
 
+## Kurisu Windows application
+
+Run `bun run kurisu:build` from the repository root to build the current fork's CLI and a self-contained Windows x64
+application. Double-click `packages/desktop/dist/kurisu/win-unpacked/Kurisu.exe`; keep its runtime files beside it.
+Bun and a terminal are not required at runtime.
+The app uses the neutral Kurisu artwork for its Windows icon and bundles the character prompts and expression PNGs.
+It starts with the companion icon, keeps OpenCode's window hidden until explicitly opened, and stores its own profile
+under `%APPDATA%/ai.kurisu.desktop`. Configure the dialogue and execution models in the companion settings after launch.
+The local build does not use the upstream automatic update channel.
+
 The OpenCode Desktop app, built with Electron.
 
 ## Development

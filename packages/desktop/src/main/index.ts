@@ -9,14 +9,14 @@ import { rendererAssetsServed } from "./windows/protocol"
 import { registerRendererScheme } from "./windows/scheme"
 
 // This module stays small on purpose. Electron holds the ready event until the entry module has
-// finished, and the first window should be on screen before the rest of the main process — a few
-// hundred milliseconds of module evaluation and layers — loads. Configuration and the scheme must
-// precede ready; the window is created the moment ready fires; everything else is imported after.
+// finished. The first renderer starts hidden before the rest of the main process loads, so background
+// integrations are ready for the companion without showing the app shell. Configuration and the
+// scheme must precede ready; everything else is imported after the hidden window starts loading.
 configureApplication()
 
 if (acquireApplicationLock()) {
   registerRendererScheme()
-  // Window first, then the bundle: starting the import before ready delays ready itself, because the
+  // Hidden window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
   void app.whenReady().then(async () => {
     marks.ready = Date.now()
