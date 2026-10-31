@@ -1,4 +1,4 @@
-﻿import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
+import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import { createKeyed, type SetupContext } from "../sdk"
 import {
   SubmissionKey,
@@ -15,7 +15,7 @@ import {
 } from "./contract"
 import type definition from "./index"
 import type { Connection, DialogueEntry, DialogueSegment } from "./model"
-import { pageWindow } from "./character/paging"
+import { pageWindow, resolveSettledMessages } from "./character/paging"
 import { packOf, type Pack } from "./pack"
 
 /** How many messages the window keeps in memory; earlier pages are re-fetched from main. */
@@ -439,20 +439,7 @@ export function createChat(ctx: SetupContext<typeof definition>): Chat {
     else if (activeRequest?.conversation === conversation) activeRequest = undefined
   }
 
-  const resolve = (page: readonly CharacterMessage[]) =>
-    page.map((message) => {
-      if (message.role !== "character" || !message.requestId) return message
-
-      if (message.status === "pending") {
-        if (!settled.has(message.requestId)) return message
-
-        return { ...message, status: settled.get(message.requestId) ?? "interrupted" }
-      }
-
-      const done = completed.get(message.requestId)
-
-      return done ? { ...message, status: "complete" as const, segments: done } : message
-    })
+  const resolve = (page: readonly CharacterMessage[]) => resolveSettledMessages(page, settled, completed)
 
   /**
    * Applies one page in its own direction. Older pages prepend; the newest page merges in canonical order and updates
