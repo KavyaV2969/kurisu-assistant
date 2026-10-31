@@ -51,7 +51,22 @@ import {
 import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
 import { cancelled, delivered, ended, finished, pending } from "./submission"
-import { messageOwners, readHistory, type Owner } from "./history"
+import {
+  bounded,
+  contentText,
+  continuation,
+  excerpt,
+  idleEnd,
+  isActivity,
+  lastOf,
+  messageOwners,
+  nativeError,
+  phaseOf,
+  readHistory,
+  shorten,
+  toolSummary,
+  type Owner,
+} from "./history"
 
 // Observes the native sessions of verified runs: one stream per server (stream.ts), events projected into per-run
 // state, and snapshot reconciliation after every (re)connection. Read-only toward OpenCode, except the one guarded
@@ -87,12 +102,7 @@ const encoder = new TextEncoder()
 
 const fits = <T>(value: T) => encoder.encode(JSON.stringify(value)).byteLength <= ExecutionLimits.payloadBytes
 
-const bounded = (text: string, max: number, fallback: string) => text.slice(0, max) || fallback
 
-const excerpt = (text: string, total = text.length, max: number = ExecutionLimits.excerpt): Excerpt =>
-  total <= max && text.length === total
-    ? { text, complete: true }
-    : { text: text.slice(0, max), complete: false, total }
 
 const millis = (time: DateTime.Utc) => DateTime.toEpochMillis(time)
 
@@ -279,7 +289,7 @@ export function createObserver(input: {
   const states = new Map<RunId, RunState>()
   // server + native session -> the run that tracks it.
   const index = new Map<string, RunId>()
-  const seen = new Map<ServerId, { order: string[]; set: Set<string> }>()
+  const seen = new Map<ServerId, Set<string>>()
   const inflight = new Map<RunId, Promise<ReconcileReply>>()
   // Runs whose refresh was overtaken by live events and must read again once the current one finishes.
   const again = new Set<RunId>()
@@ -776,14 +786,17 @@ export function createObserver(input: {
   }
 
   const duplicate = (server: ServerId, id: string) => {
-    const memory = seen.get(server) ?? { order: [], set: new Set<string>() }
+    const memory = seen.get(server) ?? new Set<string>()
     seen.set(server, memory)
 
-    if (memory.set.has(id)) return true
-    memory.set.add(id)
-    memory.order.push(id)
+    if (memory.has(id)) return true
+    memory.add(id)
 
-    if (memory.order.length > SEEN) memory.set.delete(memory.order.shift() ?? "")
+    if (memory.size > SEEN) {
+      const oldest = memory.values().next().value
+
+      if (oldest !== undefined) memory.delete(oldest)
+    }
 
     return false
   }
@@ -2247,26 +2260,6 @@ function lifecycleOf(facts: Facts, state: RunState, current: SubmissionRecord | 
   return { state: "starting", since: now, lastObservedAt: now }
 }
 
-function continuation(execution: Execution) {
-  if (execution.state === "running" || execution.state === "starting") return "continuing" as const
-
-  if (execution.state === "suspended") return "suspended" as const
-
-  if (execution.state === "ended") return "ended" as const
-
-  return "unknown" as const
-}
-
-function lastOf(execution: Execution) {
-  if (execution.state === "unknown")
-    return {
-      lastObserved: execution.lastObserved,
-      lastObservedAt: execution.lastObservedAt,
-    }
-
-  return { lastObserved: execution.state, lastObservedAt: execution.lastObservedAt }
-}
-
 function terminal(event: { readonly type: string; readonly data: object } & Handled): EndReason | undefined {
   if (event.type === "session.execution.succeeded") return { kind: "completed" }
 
@@ -2276,49 +2269,6 @@ function terminal(event: { readonly type: string; readonly data: object } & Hand
     return { kind: "interrupted", by: event.data.reason }
 
   return undefined
-}
-
-function nativeError(error: { readonly type: string; readonly message: string }) {
-  return {
-    type: bounded(error.type, ExecutionLimits.label, "error"),
-    message: error.message.slice(0, ExecutionLimits.excerpt),
-  }
-}
-
-function toolSummary(name: string, input: Extract<Handled, { type: "session.tool.called" }>["data"]["input"]) {
-  // shortcut: only shipped command/path inputs are summarised; add fields when another tool needs a useful label.
-  if (name !== "shell" && !["read", "write", "edit", "glob", "grep"].includes(name)) return undefined
-
-  const text = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Schema.NonEmptyString)(name === "shell" ? input.command : input.path),
-  )
-
-  return text ? excerpt(text, text.length, ExecutionLimits.label) : undefined
-}
-
-function contentText(content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) {
-  return content.flatMap((item) => (item.type === "text" && item.text ? [item.text] : [])).join("\n")
-}
-
-function phaseOf(status: "streaming" | "running" | "completed" | "error") {
-  if (status === "completed") return "succeeded" as const
-
-  if (status === "error") return "failed" as const
-
-  if (status === "running") return "progress" as const
-
-  return "called" as const
-}
-
-function shorten(observation: Observation, limit: number): Observation {
-  if (!("content" in observation) || !observation.content || observation.content.text.length <= limit)
-    return observation
-  const content = observation.content
-
-  return {
-    ...observation,
-    content: { text: content.text.slice(0, limit), complete: false, total: content.total ?? content.text.length },
-  }
 }
 
 /** The run-level origin each kind of observed activity sets. */
@@ -2344,10 +2294,6 @@ const strength: readonly Block[] = [
 
 function rank(reason: Block) {
   return strength.indexOf(reason)
-}
-
-function isActivity(message: NativeMessage) {
-  return ["user", "assistant", "synthetic", "shell", "compaction", "skill", "system", "idle"].includes(message.type)
 }
 
 // The newest activity message decides: an older idle marker never ends newer work, and absence from the active set
@@ -2379,13 +2325,4 @@ function derive(facts: Facts, state: RunState, now: number): Execution {
   if (previous.state === "suspended") return { ...previous, lastObservedAt: now }
 
   return { state: "unknown", since: now, reason: "not-inspectable", ...lastOf(previous) }
-}
-
-function idleEnd(message: Extract<NativeMessage, { type: "idle" }>): EndReason {
-  if (message.outcome === "succeeded") return { kind: "completed" }
-
-  if (message.outcome === "failed")
-    return { kind: "error", error: message.error ? nativeError(message.error) : { type: "error", message: "" } }
-
-  return { kind: "interrupted", by: "unknown" }
 }
