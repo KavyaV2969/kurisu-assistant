@@ -36,6 +36,7 @@ import {
   promptAvailable,
   readPackAsset,
 } from "./character/pack"
+import { fetchCharacterModels, saveCharacterProviderKey } from "./character/models"
 import type { LoadedPack } from "./character/pack"
 import { decodeDialogue } from "./character/dialogue"
 import { assembleCharacterPrompt, repairInstruction } from "./character/prompts"
@@ -65,44 +66,7 @@ const CHAT_QUEUE_MS = 8_000
 /** Desktop-wide concurrent generations. A single conversation is always limited to one. */
 const CHAT_CONCURRENCY = 2
 
-/** Most model options one listing returns; the reply reports `truncated` beyond this. */
-const CHARACTER_MODEL_LIST = 512
 
-const CHARACTER_PROVIDER_LIST = 256
-
-/** The model fields main reads from the service's model routes. Settings, headers and bodies are dropped at decode. */
-const ServiceModel = Schema.Struct({
-  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  providerID: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-  name: Schema.String.check(Schema.isMaxLength(256)),
-  enabled: Schema.Boolean,
-})
-
-type ServiceModel = typeof ServiceModel.Type
-
-const ServiceModels = Schema.Struct({ data: Schema.Array(ServiceModel) })
-
-const ServiceDefaultModel = Schema.Struct({ data: Schema.NullOr(ServiceModel) })
-
-/** The integrations a key can be entered for, as OpenCode's Providers settings list them. */
-const ServiceIntegrations = Schema.Struct({
-  data: Schema.Array(
-    Schema.Struct({
-      id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-      name: Schema.String.check(Schema.isMaxLength(256)),
-      methods: Schema.Array(Schema.Struct({ type: Schema.String })),
-      connections: Schema.Array(Schema.Struct({})),
-    }),
-  ),
-})
-
-/** The provider fields main needs to find where its key is stored. */
-const ServiceProvider = Schema.Struct({
-  data: Schema.Struct({
-    id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-    integrationID: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
-  }),
-})
 
 /**
  * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive development override. A packaged app reads only its
@@ -828,99 +792,21 @@ const setup: MainSetup<typeof definition> = (ctx) => {
 
     getCharacterUsage: () => usage.snapshot(),
 
-    listCharacterModels: async (_request, caller) => {
-      const connection = connect(ctx.serverEndpoints, LocalServer)
-
-      if (!connection) return { result: "unavailable" as const }
-
-      const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
-
-      const [listed, fallback, integrations] = await Promise.all([
-        call((inner) => connection.client.model.list(undefined, { signal: inner }), signal).then((answer) =>
-          decodedCall(answer, ServiceModels),
-        ),
-        call((inner) => connection.client.model.default(undefined, { signal: inner }), signal).then((answer) =>
-          decodedCall(answer, ServiceDefaultModel),
-        ),
-        call((inner) => connection.client.integration.list(undefined, { signal: inner }), signal).then((answer) =>
-          decodedCall(answer, ServiceIntegrations),
-        ),
-      ])
-
-      if (!listed.ok) return { result: "unavailable" as const }
-
-      // Only identity and display name leave main: provider settings, headers and request bodies stay behind.
-      const option = (model: ServiceModel) => ({ providerID: model.providerID, modelID: model.id, name: model.name })
-      const enabled = listed.value.data.filter((model) => model.enabled)
-      const execution = fallback.ok && fallback.value.data ? option(fallback.value.data) : undefined
-
-      // Providers that take an API key; a provider's models are listed only once it is connected.
-      const providers = integrations.ok
-        ? integrations.value.data
-            .filter((item) => item.methods.some((method) => method.type === "key"))
-            .slice(0, CHARACTER_PROVIDER_LIST)
-            .map((item) => ({ id: item.id, name: item.name, connected: item.connections.length > 0 }))
-        : []
-
-      const reply = {
-        result: "listed" as const,
-        models: enabled.slice(0, CHARACTER_MODEL_LIST).map(option),
-        truncated: enabled.length > CHARACTER_MODEL_LIST,
-        providers,
-      }
-
-      return execution ? { ...reply, execution } : reply
-    },
+    listCharacterModels: async (_request, caller) =>
+      fetchCharacterModels(ctx.serverEndpoints, LocalServer, AbortSignal.any([ctx.scope.signal, caller.signal])),
 
     setCharacterProviderKey: async (request, caller) => {
-      const connection = connect(ctx.serverEndpoints, LocalServer)
-
-      if (!connection) return { result: "rejected" as const, reason: "unavailable" as const }
-
-      const signal = AbortSignal.any([ctx.scope.signal, caller.signal])
-
-      const provider = decodedCall(
-        await call(
-          (inner) => connection.client.provider.get({ providerID: request.providerID }, { signal: inner }),
-          signal,
-        ),
-        ServiceProvider,
+      const result = await saveCharacterProviderKey(
+        ctx.serverEndpoints,
+        LocalServer,
+        request,
+        AbortSignal.any([ctx.scope.signal, caller.signal]),
       )
 
-      // A provider that was never connected is not known yet; its integration of the same id still takes the key.
-      const unconnected =
-        !provider.ok && provider.rejected
-          ? decodedCall(
-              await call(
-                (inner) => connection.client.integration.get({ integrationID: request.providerID }, { signal: inner }),
-                signal,
-              ),
-              Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }),
-            ).ok
-          : false
+      if (result.result === "saved")
+        ctx.log.write("info", "kurisu character provider key saved", { providerID: request.providerID })
 
-      if (!provider.ok && !unconnected)
-        return {
-          result: "rejected" as const,
-          reason: provider.rejected || provider.missing ? ("provider-unknown" as const) : ("unavailable" as const),
-        }
-
-      // A provider may share its credential with another integration, as OpenCode's own Providers settings resolve it.
-      const integrationID = provider.ok
-        ? (provider.value.data.integrationID ?? provider.value.data.id)
-        : request.providerID
-
-      const saved = await call(
-        (inner) => connection.client.integration.connect.key({ integrationID, key: request.key }, { signal: inner }),
-        signal,
-      )
-
-      if (!saved.ok) return { result: "rejected" as const, reason: saved.rejected ? ("refused" as const) : ("unavailable" as const) }
-
-      // The provider id only: never the key.
-      ctx.log.write("info", "kurisu character provider key saved", { providerID: request.providerID })
-
-      return { result: "saved" as const }
+      return result
     },
 
     listCharacterPacks: () => {
