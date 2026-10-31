@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { CharacterMessage } from "../contract"
-import { pageWindow } from "./paging"
+import { pageWindow, resolveSettledMessages } from "./paging"
 
 const message = (id: string, status: CharacterMessage["status"] = "complete"): CharacterMessage => ({
   id,
@@ -8,6 +8,21 @@ const message = (id: string, status: CharacterMessage["status"] = "complete"): C
   createdAt: Number(id),
   status,
   text: `message ${id}`,
+})
+
+const characterMessage = (
+  id: string,
+  requestId?: string,
+  status: CharacterMessage["status"] = "pending",
+  segments?: CharacterMessage["segments"],
+): CharacterMessage => ({
+  id,
+  role: "character",
+  createdAt: Number(id),
+  status,
+  text: `character ${id}`,
+  requestId,
+  segments,
 })
 
 const ids = (messages: readonly CharacterMessage[]) => messages.map((item) => item.id)
@@ -88,7 +103,6 @@ test("paging back past the cache bound evicts the newest edge and keeps a usable
   expect(window.detached).toBe(true)
   expect(window.next).toBe("1")
 
-  // While detached, a periodic newest refresh cannot jump the reader or corrupt the order.
   const refreshed = pageWindow({
     current: window.messages,
     page: [message("7"), message("8")],
@@ -102,7 +116,6 @@ test("paging back past the cache bound evicts the newest edge and keeps a usable
   expect(ids(refreshed.messages)).toEqual(["1", "2", "3", "4"])
   expect(refreshed.detached).toBe(true)
 
-  // Returning to latest replaces the window and releases the detached state.
   const latest = pageWindow({
     current: refreshed.messages,
     page: [message("7"), message("8")],
@@ -145,4 +158,70 @@ test("cache eviction at the newest edge advances the cursor with the retained wi
 
   expect(ids(window.messages)).toEqual(["2", "3", "4"])
   expect(window.next).toBe("2")
+})
+
+test("resolveSettledMessages leaves non-character messages and character messages without requestId unchanged", () => {
+  const userMsg = message("1", "pending")
+  const anonCharMsg = characterMessage("2", undefined, "pending")
+  const settled = new Map([["req-1", "complete" as const]])
+
+  const resolved = resolveSettledMessages([userMsg, anonCharMsg], settled)
+
+  expect(resolved[0]).toEqual(userMsg)
+  expect(resolved[1]).toEqual(anonCharMsg)
+})
+
+test("resolveSettledMessages leaves pending messages without settled records untouched", () => {
+  const pendingMsg = characterMessage("1", "req-pending", "pending")
+  const settled = new Map([["other-req", "complete" as const]])
+
+  const resolved = resolveSettledMessages([pendingMsg], settled)
+
+  expect(resolved[0]?.status).toBe("pending")
+})
+
+test("resolveSettledMessages updates pending messages with terminal outcome from settled map", () => {
+  const msg1 = characterMessage("1", "req-1", "pending")
+  const msg2 = characterMessage("2", "req-2", "pending")
+  const settled = new Map([
+    ["req-1", "failed" as const],
+    ["req-2", "interrupted" as const],
+  ])
+
+  const resolved = resolveSettledMessages([msg1, msg2], settled)
+
+  expect(resolved[0]?.status).toBe("failed")
+  expect(resolved[1]?.status).toBe("interrupted")
+})
+
+test("resolveSettledMessages attaches completed dialogue segments when present", () => {
+  const pendingMsg = characterMessage("1", "req-complete", "pending")
+  const doneMsg = characterMessage("2", "req-done", "complete")
+  const segments = [{ expression: "neutral", text: "Hello there" }]
+  const settled = new Map([["req-complete", "complete" as const]])
+  const completed = new Map([
+    ["req-complete", segments],
+    ["req-done", segments],
+  ])
+
+  const resolved = resolveSettledMessages([pendingMsg, doneMsg], settled, completed)
+
+  expect(resolved[0]?.status).toBe("complete")
+  expect(resolved[0]?.segments).toEqual(segments)
+  expect(resolved[1]?.status).toBe("complete")
+  expect(resolved[1]?.segments).toEqual(segments)
+})
+
+test("resolveSettledMessages works when completed map is omitted", () => {
+  const pendingMsg = characterMessage("1", "req-1", "pending")
+  const settled = new Map([["req-1", "complete" as const]])
+
+  const resolved = resolveSettledMessages([pendingMsg], settled)
+
+  expect(resolved[0]?.status).toBe("complete")
+  expect(resolved[0]?.segments).toBeUndefined()
+})
+
+test("resolveSettledMessages handles empty inputs", () => {
+  expect(resolveSettledMessages([], new Map())).toEqual([])
 })

@@ -1,4 +1,4 @@
-import type { CharacterMessage } from "../contract"
+import type { CharacterMessage, CharacterRequestStatus, CharacterSegment } from "../contract"
 
 /** How a fetched page joins the retained window. */
 export type WindowMode = "replace" | "prepend" | "newest"
@@ -77,12 +77,35 @@ export function pageWindow(input: {
     known.add(message.id)
   }
 
-  let oldest = input.next
+  if (merged.length > input.cache) {
+    const trimmed = input.cache > 0 ? merged.slice(-input.cache) : []
+    const oldest = trimmed[0]?.id ?? merged[merged.length - 1]?.id ?? input.next
 
-  while (merged.length > input.cache) {
-    merged.shift()
-    oldest = merged[0]?.id ?? oldest
+    return { messages: trimmed, next: oldest, detached: false }
   }
 
-  return { messages: merged, next: oldest, detached: false }
+  return { messages: merged, next: input.next, detached: false }
+}
+
+export function resolveSettledMessages(
+  page: readonly CharacterMessage[],
+  settled: ReadonlyMap<string, CharacterRequestStatus>,
+  completed?: ReadonlyMap<string, readonly CharacterSegment[]>,
+): readonly CharacterMessage[] {
+  return page.map((message) => {
+    if (message.role !== "character" || !message.requestId) return message
+
+    if (message.status === "pending") {
+      if (!settled.has(message.requestId)) return message
+
+      const status = settled.get(message.requestId) ?? "interrupted"
+      const done = status === "complete" ? completed?.get(message.requestId) : undefined
+
+      return done ? { ...message, status, segments: done } : { ...message, status }
+    }
+
+    const done = completed?.get(message.requestId)
+
+    return done ? { ...message, status: "complete" as const, segments: done } : message
+  })
 }
