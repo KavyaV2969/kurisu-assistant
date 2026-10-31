@@ -283,24 +283,21 @@ describe("character memory", () => {
   })
 })
 
-describe("FIT2107 equivalence partitioning and boundary value analysis", () => {
-  test("Equivalence partitioning on preference and fact input validation", () => {
+describe("memory validation and staleness boundaries", () => {
+  test("preference and fact input validation rejects blank strings", () => {
     const owner = createCharacterMemory(memoryStore(seeded([])).store, log)
 
-    // Valid partition: normal string
     expect(owner.upsertPreference({ text: "likes concise comments", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "saved" })
     expect(owner.rememberFact({ text: "prefers Bun test runner", scope: { kind: "global" } })).toMatchObject({ result: "saved" })
 
-    // Invalid partition: empty string -> input-too-large
     expect(owner.upsertPreference({ text: "", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
     expect(owner.rememberFact({ text: "", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
 
-    // Invalid partition: whitespace only -> input-too-large
     expect(owner.upsertPreference({ text: "   \t\n  ", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
     expect(owner.rememberFact({ text: "   \n  ", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
   })
 
-  test("Boundary value analysis on report reference staleness threshold", () => {
+  test("report reference staleness evaluates age threshold and newer versions", () => {
     const capturedAt = 10_000
     const rep = report(1)
     const run = RunId.make("krn_test")
@@ -323,15 +320,12 @@ describe("FIT2107 equivalence partitioning and boundary value analysis", () => {
     const memory = memoryStore(seeded([seededRef]))
     const owner = createCharacterMemory(memory.store, log)
 
-    // Boundary (now - capturedAt === CHARACTER_MEMORY_STALE_MS): strictly greater than is false -> fresh
     const onBoundary = owner.prompt({ pack, now: capturedAt + CHARACTER_MEMORY_STALE_MS })
     expect(onBoundary?.reports[0]?.stale).toBe(false)
 
-    // Boundary + 1 ms: strictly greater than is true -> stale
     const pastBoundary = owner.prompt({ pack, now: capturedAt + CHARACTER_MEMORY_STALE_MS + 1 })
     expect(pastBoundary?.reports[0]?.stale).toBe(true)
 
-    // Boundary on newer version: version > record.version
     const sameVersion = owner.prompt({ pack, now: capturedAt, latest: () => rep.version })
     expect(sameVersion?.reports[0]?.stale).toBe(false)
 
@@ -339,7 +333,7 @@ describe("FIT2107 equivalence partitioning and boundary value analysis", () => {
     expect(newerVersion?.reports[0]?.stale).toBe(true)
   })
 
-  test("Equivalence partitioning on unpin and forgetConversation operations", () => {
+  test("unpin and conversation scoping isolates records by id and scope", () => {
     const run = RunId.make("krn_test")
     const submission = SubmissionId.make("ksb_test")
     const memory = memoryStore(seeded([]))
@@ -350,16 +344,11 @@ describe("FIT2107 equivalence partitioning and boundary value analysis", () => {
     owner.upsertPreference({ text: "scoped to conv 2", source: "user-entered", scope: { kind: "conversation", conversation: "conv_2" } })
     owner.pin({ run, submission, report: report(1), scope: { kind: "global" } })
 
-    // Unpinning a preference ID rejects with unknown-record (unpin only targets report-reference)
     expect(owner.unpin(prefId)).toMatchObject({ result: "rejected", reason: "unknown-record" })
-
-    // Unpinning nonexistent ID rejects with unknown-record
     expect(owner.unpin("nonexistent_id")).toMatchObject({ result: "rejected", reason: "unknown-record" })
 
-    // forgetConversation on non-existent conversation returns deleted with empty list
     expect(owner.forgetConversation("conv_none")).toEqual({ result: "deleted", removed: [] })
 
-    // forgetConversation on conv_1 removes conv_1 but leaves conv_2 intact
     const forgot = owner.forgetConversation("conv_1")
     expect(forgot.result).toBe("deleted")
     expect(forgot.removed).toContain(prefId)

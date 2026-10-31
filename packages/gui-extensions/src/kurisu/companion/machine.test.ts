@@ -273,73 +273,53 @@ describe("summoned surfaces", () => {
   })
 })
 
-
-describe("FIT2107 structural coverage and boundary value analysis", () => {
-  test("MC/DC for idle family state decision: facts.idleSeconds >= sleepAfter || (late && idleSeconds >= boredAfter)", () => {
+describe("state transitions and boundary conditions", () => {
+  test("idle family state decision respects thresholds and late hours", () => {
     const config = { ...defaults, boredAfter: 60, sleepAfter: 300 }
 
-    // Condition A: idleSeconds >= sleepAfter with late = false
     expect(derive({ ...initial, late: false, idleSeconds: 300 }, 0, config)).toBe("sleeping")
     expect(derive({ ...initial, late: false, idleSeconds: 299 }, 0, config)).toBe("bored")
-
-    // Condition B: late toggle with idleSeconds = boredAfter (A is false, C is true)
     expect(derive({ ...initial, late: true, idleSeconds: 60 }, 0, config)).toBe("sleeping")
     expect(derive({ ...initial, late: false, idleSeconds: 60 }, 0, config)).toBe("bored")
-
-    // Condition C: idleSeconds >= boredAfter toggle with late = true (A is false, B is true)
     expect(derive({ ...initial, late: true, idleSeconds: 60 }, 0, config)).toBe("sleeping")
     expect(derive({ ...initial, late: true, idleSeconds: 59 }, 0, config)).toBe("idle")
   })
 
-  test("Boundary value analysis for long_task vs working transition", () => {
+  test("tool duration transitions from working to long_task at exact boundary", () => {
     const config = { ...defaults, longTaskAfter: 30 }
     const tStart = 100_000
 
-    // Undefined workingSince stays working
     expect(derive({ ...initial, tools: ["tool-1"], workingSince: undefined }, tStart + 35_000, config)).toBe("working")
-
-    // Boundary - 1 ms: (longTaskAfter * 1000 - 1) -> working
     expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 29_999, config)).toBe("working")
-
-    // Exact boundary: (longTaskAfter * 1000) -> long_task
     expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 30_000, config)).toBe("long_task")
-
-    // Boundary + 1 ms: (longTaskAfter * 1000 + 1) -> long_task
     expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 30_001, config)).toBe("long_task")
   })
 
-  test("MC/DC and BVA for thinking state decision: generations.length > 0 || (thinkingUntil ?? 0) > now", () => {
+  test("thinking state decision respects active generations and held deadlines", () => {
     const now = 50_000
 
-    // Condition 1: generations.length > 0 with thinkingUntil undefined
     expect(derive({ ...initial, generations: [{ id: "g1", started: false }] }, now, defaults)).toBe("thinking")
     expect(derive({ ...initial, generations: [] }, now, defaults)).toBe("idle")
-
-    // Condition 2: (thinkingUntil ?? 0) > now with empty generations
     expect(derive({ ...initial, thinkingUntil: now }, now, defaults)).toBe("idle")
     expect(derive({ ...initial, thinkingUntil: now + 1 }, now, defaults)).toBe("thinking")
   })
 
-  test("MC/DC and BVA for overlays: strained, low_battery, tired, and suppression", () => {
+  test("overlays reflect hardware limits and clear during suppression", () => {
     const config = { ...defaults, cpuStrained: 80, memoryStrained: 85, lowBattery: 15 }
 
-    // Strained: cpu >= cpuStrained || memory >= memoryStrained
     expect(deriveOverlays({ ...initial, cpu: 79, memory: 84 }, config)).not.toContain("strained")
     expect(deriveOverlays({ ...initial, cpu: 80, memory: 0 }, config)).toContain("strained")
     expect(deriveOverlays({ ...initial, cpu: 0, memory: 85 }, config)).toContain("strained")
 
-    // Tired: facts.late
     expect(deriveOverlays({ ...initial, late: false }, config)).not.toContain("tired")
     expect(deriveOverlays({ ...initial, late: true }, config)).toContain("tired")
 
-    // Low battery: !!battery && !battery.charging && battery.level <= lowBattery
     expect(deriveOverlays({ ...initial, battery: undefined }, config)).not.toContain("low_battery")
     expect(deriveOverlays({ ...initial, battery: { level: 10, charging: true } }, config)).not.toContain("low_battery")
     expect(deriveOverlays({ ...initial, battery: { level: 16, charging: false } }, config)).not.toContain("low_battery")
     expect(deriveOverlays({ ...initial, battery: { level: 15, charging: false } }, config)).toContain("low_battery")
     expect(deriveOverlays({ ...initial, battery: { level: 0, charging: false } }, config)).toContain("low_battery")
 
-    // Fullscreen or DND suppresses all overlays
     expect(deriveOverlays({ ...initial, fullscreen: true, late: true, cpu: 99 }, config)).toEqual([])
     expect(deriveOverlays({ ...initial, dnd: true, late: true, cpu: 99 }, config)).toEqual([])
   })
