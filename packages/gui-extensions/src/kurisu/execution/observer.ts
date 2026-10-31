@@ -52,6 +52,16 @@ import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
 import { cancelled, delivered, ended, finished, pending } from "./submission"
 import { messageOwners, readHistory, type Owner } from "./history"
+import {
+  bounded,
+  contentText,
+  excerpt,
+  fitActivityPage,
+  fits,
+  phaseOf,
+  shorten,
+  toolSummary,
+} from "./observations"
 
 // Observes the native sessions of verified runs: one stream per server (stream.ts), events projected into per-run
 // state, and snapshot reconciliation after every (re)connection. Read-only toward OpenCode, except the one guarded
@@ -82,17 +92,6 @@ const SESSIONS = 64
 
 /** Bounds for one interaction's details; beyond them `complete` is false and the native UI must be used. */
 const DETAIL = { resources: 16, text: 1_024, questions: 16, options: 16 }
-
-const encoder = new TextEncoder()
-
-const fits = <T>(value: T) => encoder.encode(JSON.stringify(value)).byteLength <= ExecutionLimits.payloadBytes
-
-const bounded = (text: string, max: number, fallback: string) => text.slice(0, max) || fallback
-
-const excerpt = (text: string, total = text.length, max: number = ExecutionLimits.excerpt): Excerpt =>
-  total <= max && text.length === total
-    ? { text, complete: true }
-    : { text: text.slice(0, max), complete: false, total }
 
 const millis = (time: DateTime.Utc) => DateTime.toEpochMillis(time)
 
@@ -1896,29 +1895,9 @@ export function createObserver(input: {
         history(state, target, message, target === state.record.session ? owners.get(message.id) : undefined),
       )
 
-    const omitted = Math.max(0, items.length - ExecutionLimits.activityPage)
-    const kept = items.slice(omitted)
     const next = answer.value.cursor.next ?? undefined
 
-    // Shorten only excerpts, never identities, until the page fits the Ipc budget.
-    for (const limit of [ExecutionLimits.excerpt, 1_024, 256, 0]) {
-      const items = kept.map((item) => shorten(item, limit))
-
-      const page: ActivityPage = {
-        run,
-        session: target,
-        items,
-        omitted,
-        complete:
-          omitted === 0 && items.every((item) => !("content" in item) || !item.content || item.content.complete),
-        next: next && next.length <= ExecutionLimits.label ? next : undefined,
-      }
-
-      if (Exit.isSuccess(Schema.encodeUnknownExit(ActivityPage)(page)) && fits({ result: "available", page }))
-        return { result: "available", page }
-    }
-
-    return { result: "failed", error: "unsupported-response" }
+    return fitActivityPage({ run, session: target, items, next })
   }
 
   const history = (state: RunState, session: SessionID, message: NativeMessage, owner: Owner): Observation[] => {
@@ -2282,42 +2261,6 @@ function nativeError(error: { readonly type: string; readonly message: string })
   return {
     type: bounded(error.type, ExecutionLimits.label, "error"),
     message: error.message.slice(0, ExecutionLimits.excerpt),
-  }
-}
-
-function toolSummary(name: string, input: Extract<Handled, { type: "session.tool.called" }>["data"]["input"]) {
-  // shortcut: only shipped command/path inputs are summarised; add fields when another tool needs a useful label.
-  if (name !== "shell" && !["read", "write", "edit", "glob", "grep"].includes(name)) return undefined
-
-  const text = Option.getOrUndefined(
-    Schema.decodeUnknownOption(Schema.NonEmptyString)(name === "shell" ? input.command : input.path),
-  )
-
-  return text ? excerpt(text, text.length, ExecutionLimits.label) : undefined
-}
-
-function contentText(content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) {
-  return content.flatMap((item) => (item.type === "text" && item.text ? [item.text] : [])).join("\n")
-}
-
-function phaseOf(status: "streaming" | "running" | "completed" | "error") {
-  if (status === "completed") return "succeeded" as const
-
-  if (status === "error") return "failed" as const
-
-  if (status === "running") return "progress" as const
-
-  return "called" as const
-}
-
-function shorten(observation: Observation, limit: number): Observation {
-  if (!("content" in observation) || !observation.content || observation.content.text.length <= limit)
-    return observation
-  const content = observation.content
-
-  return {
-    ...observation,
-    content: { text: content.text.slice(0, limit), complete: false, total: content.total ?? content.text.length },
   }
 }
 
