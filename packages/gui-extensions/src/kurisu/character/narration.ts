@@ -29,7 +29,14 @@ import {
 import { CharacterGenerationError, generateCharacterText } from "./provider"
 import type { GenerationSlot, GenerationSlots } from "./scheduler"
 import type { createCharacterUsage } from "./usage"
-import { completedSections } from "./sections"
+import {
+  classifyNarrationFailure,
+  completedSections,
+  isLiveCommentaryEligible,
+  narrationConstraints,
+  narrationPhaseOf,
+  sameNarrationSource,
+} from "./sections"
 
 /** Most live model calls one submission may spend. Exhaustion is skipped narration, not an execution failure. */
 export const NARRATION_CALLS = 30
@@ -247,34 +254,13 @@ export function createNarration(input: NarrationInput): NarrationOwner {
 
   const identity = (scope: Scope) => ({ run: scope.run, submission: scope.submission, pack: scope.pack })
 
-  const sameSource = (left: NarrationSource | undefined, right: NarrationSource | undefined) => {
-    if (left === undefined || right === undefined) return left === right
-
-    if (left.kind !== right.kind) return false
-
-    if (left.kind === "final" && right.kind === "final")
-      return left.report === right.report && left.version === right.version && left.revision === right.revision
-
-    if (left.kind === "live" && right.kind === "live")
-      return (
-        left.message === right.message &&
-        left.ordinal === right.ordinal &&
-        left.server === right.server &&
-        left.session === right.session &&
-        left.range.start === right.range.start &&
-        left.range.end === right.range.end
-      )
-
-    return false
-  }
-
   const same = (current: CharacterNarration, next: Next) =>
     current.state === next.state &&
     current.reason === next.reason &&
     current.run === next.run &&
     current.submission === next.submission &&
     current.request === next.request &&
-    sameSource(current.source, next.source) &&
+    sameNarrationSource(current.source, next.source) &&
     current.dialogue === next.dialogue
 
   const publish = (scope: Scope, next: Next) => {
@@ -354,41 +340,16 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 
   const trim = () => {
-    while (scopes.size > NARRATION_SCOPES) {
-      const victim = [...scopes.values()]
-        .filter((scope) => !isTarget(scope) && !scope.inflight)
-        .sort((left, right) => left.at - right.at)[0]
+    const overflow = scopes.size - NARRATION_SCOPES
 
-      if (!victim) return
-      scopes.delete(keyOf(victim.run, victim.submission))
-    }
-  }
+    if (overflow <= 0) return
 
-  const constraints = (scope: Scope): PromptContext[] => {
-    const values: PromptContext[] = []
+    const victims = [...scopes.values()]
+      .filter((scope) => !isTarget(scope) && !scope.inflight)
+      .sort((left, right) => left.at - right.at)
+      .slice(0, overflow)
 
-    if (scope.pendingInteraction)
-      values.push({
-        source: "interaction",
-        text: "A permission or question is waiting for the user; do not imply that work continues or that it was approved.",
-        complete: true,
-      })
-
-    if (scope.failure)
-      values.push({
-        source: "failure",
-        text: `A tool or operation failed: ${scope.failure}. Do not claim that it succeeded.`,
-        complete: true,
-      })
-
-    if (scope.incomplete)
-      values.push({
-        source: "incomplete",
-        text: "The observed source was truncated or incomplete; do not claim more than is shown.",
-        complete: false,
-      })
-
-    return values
+    for (const victim of victims) scopes.delete(keyOf(victim.run, victim.submission))
   }
 
   const observationKey = (observation: Commentary) =>
@@ -399,25 +360,10 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       observation.ordinal,
     ])
 
-  const liveEligible = (scope: Scope, observation: Commentary) =>
-    observation.delivery === "live" &&
-    observation.origin === "kurisu" &&
-    observation.content.complete &&
-    observation.content.text.trim().length > 0 &&
-    observation.association.certainty === "exact" &&
-    observation.association.run === scope.run &&
-    observation.association.submission === scope.submission &&
-    observation.source.session === scope.nativeSession &&
-    (scope.execution === "running" || scope.completed) &&
-    scope.connected &&
-    scope.ready &&
-    scope.origin === "managed" &&
-    !scope.pendingInteraction
-
   const previous = (scope: Scope) => scope.history
 
   const candidate = (scope: Scope, observation: Commentary) => {
-    if (!isTarget(scope) || !liveEligible(scope, observation)) return
+    if (!isTarget(scope) || !isLiveCommentaryEligible(scope, observation)) return
 
     // Live narration switched off: nothing is queued or shown, and the factual activity stays as it is.
     if (!input.settings().liveNarration) {
@@ -456,7 +402,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       ...completed.sections.slice(0, available).map((section): LiveCandidate => ({
         kind: "live",
         observation: section,
-        constraints: constraints(scope),
+        constraints: narrationConstraints(scope),
         validity: scope.validity,
       })),
     )
@@ -697,7 +643,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       })
       .catch((error: Error) => {
         if (!valid(scope, captured)) return
-        show(scope, { state: "skipped", reason: classify(error, "live"), ...identity(scope) })
+        show(scope, { state: "skipped", reason: classifyNarrationFailure(error, "live"), ...identity(scope) })
 
         if (!(error instanceof CharacterGenerationError) && !(error instanceof CharacterPackError) && !disposed)
           input.log.write("warn", "kurisu live narration failed", {})
@@ -786,7 +732,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
         if (!valid(scope, captured)) return
         scope.shown = undefined
         scope.shownReport = undefined
-        show(scope, { state: "skipped", reason: classify(error, "final"), ...identity(scope) })
+        show(scope, { state: "skipped", reason: classifyNarrationFailure(error, "final"), ...identity(scope) })
 
         if (!(error instanceof CharacterGenerationError) && !(error instanceof CharacterPackError) && !disposed)
           input.log.write("warn", "kurisu final narration failed", {})
@@ -940,7 +886,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       nativeSession: snapshot.native.session ?? "",
       revision: input.config().revision,
       pack: input.config().pack,
-      execution: phaseOf(snapshot.execution.state),
+      execution: narrationPhaseOf(snapshot.execution.state),
       completed: snapshot.execution.state === "ended" && snapshot.execution.end.kind === "completed",
       connected: snapshot.connection.state === "connected",
       ready: snapshot.observation.readiness === "ready",
@@ -1003,7 +949,7 @@ export function createNarration(input: NarrationInput): NarrationOwner {
       const wasOrigin = scope.origin
 
       scope.nativeSession = snapshot.native.session ?? scope.nativeSession
-      scope.execution = phaseOf(snapshot.execution.state)
+      scope.execution = narrationPhaseOf(snapshot.execution.state)
       scope.completed = snapshot.execution.state === "ended" && snapshot.execution.end.kind === "completed"
       scope.connected = snapshot.connection.state === "connected"
       scope.ready = snapshot.observation.readiness === "ready"
@@ -1297,47 +1243,4 @@ export function createNarration(input: NarrationInput): NarrationOwner {
   }
 }
 
-/** The narrator's phase for a native execution state. A clean ending lets already queued sections finish. */
-function phaseOf(state: ExecutionSnapshot["execution"]["state"]): Scope["execution"] {
-  switch (state) {
-    case "running":
-      return "running"
-    case "suspended":
-      return "suspended"
-    case "ended":
-      return "ended"
-    default:
-      return "unknown"
-  }
-}
 
-/** Maps a transport, pack or validator failure to a bounded reason with the mode's own vocabulary. */
-function classify(error: Error, mode: "live" | "final"): NarrationReason {
-  if (error instanceof CharacterPackError) {
-    if (error.kind === "too-large") return "budget"
-
-    return error.kind === "invalid" ? "prompt-unavailable" : "provider-unavailable"
-  }
-
-  if (error instanceof CharacterGenerationError) {
-    switch (error.kind) {
-      case "cancelled":
-        return "cancelled"
-      case "timeout":
-        return "timeout"
-      case "endpoint-unavailable":
-      case "authentication-failed":
-      case "unsupported-model":
-      case "provider-error":
-        return "provider-unavailable"
-      case "empty-input":
-      case "oversized-input":
-      case "oversized-output":
-        return mode === "final" ? "invalid-output" : "not-ready"
-      case "limit-reached":
-        return "limit-reached"
-    }
-  }
-
-  return "provider-unavailable"
-}
