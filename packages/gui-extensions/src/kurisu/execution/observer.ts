@@ -52,6 +52,17 @@ import type { RunRecord, SubmissionRecord } from "./references"
 import { createStreams, type StreamEnd } from "./stream"
 import { cancelled, delivered, ended, finished, pending } from "./submission"
 import { messageOwners, readHistory, type Owner } from "./history"
+import {
+  activityOrigins,
+  continuation,
+  isActivity,
+  lastOf,
+  lifecycleOf,
+  nativeError,
+  permissionReplies,
+  rankBlock,
+  terminal,
+} from "./lifecycle"
 
 // Observes the native sessions of verified runs: one stream per server (stream.ts), events projected into per-run
 // state, and snapshot reconciliation after every (re)connection. Read-only toward OpenCode, except the one guarded
@@ -393,7 +404,7 @@ export function createObserver(input: {
   // owner of that exact message, so late output of a settled submission is not taken for external work.
   const mark = (state: RunState, origin: "kurisu" | "unknown" | "external" = ownership(state).origin) => {
     if (state.origin === "external") return
-    state.origin = origins[origin]
+    state.origin = activityOrigins[origin]
   }
 
   /** Applies one merge to a stored submission. A merge that changes nothing writes nothing. */
@@ -1062,7 +1073,7 @@ export function createObserver(input: {
       case "permission.replied": {
         const reply = event.data.reply
         // A rejection's feedback is not on the event, so a denial with feedback cannot be told apart here.
-        const disposition = replies[reply]
+        const disposition = permissionReplies[reply]
         resolve(
           state,
           `permission/${event.data.requestID}`,
@@ -1357,7 +1368,7 @@ export function createObserver(input: {
 
     if (
       current.state === "blocked" &&
-      rank(current.reason) >= rank(reason) &&
+      rankBlock(current.reason) >= rankBlock(reason) &&
       !(reason === current.reason && (fields?.length ?? 0) > (current.divergent?.length ?? 0))
     )
       return
@@ -2230,60 +2241,7 @@ export function createObserver(input: {
   }
 }
 
-// The run session's lifecycle from a snapshot, under the dispatched submission: an idle marker before its delivery is
-// older work, so a dispatched prompt not yet delivered is `starting`, or `unknown` when its admission is uncertain and no
-// evidence of it was found. An end after delivery is recorded on the submission.
-function lifecycleOf(facts: Facts, state: RunState, current: SubmissionRecord | undefined, now: number): Execution {
-  const derived = derive(facts, state, now)
 
-  if (!current || current.delivery.state === "cancelled") return derived
-  const idle = derived.state === "ended" || derived.state === "not-started"
-
-  if (current.delivery.state === "delivered" || !idle) return derived
-
-  if (current.admission.state === "uncertain" && !facts.inbox.includes(current.prompt))
-    return { state: "unknown", since: now, reason: "uncertain-submission", ...lastOf(state.execution) }
-
-  return { state: "starting", since: now, lastObservedAt: now }
-}
-
-function continuation(execution: Execution) {
-  if (execution.state === "running" || execution.state === "starting") return "continuing" as const
-
-  if (execution.state === "suspended") return "suspended" as const
-
-  if (execution.state === "ended") return "ended" as const
-
-  return "unknown" as const
-}
-
-function lastOf(execution: Execution) {
-  if (execution.state === "unknown")
-    return {
-      lastObserved: execution.lastObserved,
-      lastObservedAt: execution.lastObservedAt,
-    }
-
-  return { lastObserved: execution.state, lastObservedAt: execution.lastObservedAt }
-}
-
-function terminal(event: { readonly type: string; readonly data: object } & Handled): EndReason | undefined {
-  if (event.type === "session.execution.succeeded") return { kind: "completed" }
-
-  if (event.type === "session.execution.failed") return { kind: "error", error: nativeError(event.data.error) }
-
-  if (event.type === "session.execution.interrupted" && event.data.reason !== "shutdown")
-    return { kind: "interrupted", by: event.data.reason }
-
-  return undefined
-}
-
-function nativeError(error: { readonly type: string; readonly message: string }) {
-  return {
-    type: bounded(error.type, ExecutionLimits.label, "error"),
-    message: error.message.slice(0, ExecutionLimits.excerpt),
-  }
-}
 
 function toolSummary(name: string, input: Extract<Handled, { type: "session.tool.called" }>["data"]["input"]) {
   // shortcut: only shipped command/path inputs are summarised; add fields when another tool needs a useful label.
@@ -2321,71 +2279,9 @@ function shorten(observation: Observation, limit: number): Observation {
   }
 }
 
-/** The run-level origin each kind of observed activity sets. */
-const origins = { kurisu: "managed", unknown: "uncertain", external: "external" } as const
-
 /** What each inbox event of the bridge's own prompt establishes. */
 const inboxFacts = {
   "session.inbox.enqueued": pending,
   "session.inbox.delivered": delivered,
   "session.inbox.cancelled": cancelled,
 } as const
-
-/** Native permission replies and the disposition each records. A rejection's feedback is not on the event. */
-const replies = { once: "allowed-once", always: "allowed-always", reject: "denied" } as const
-
-const strength: readonly Block[] = [
-  "external-activity",
-  "creation-rejected",
-  "divergent-configuration",
-  "identity-changed",
-  "missing-session",
-]
-
-function rank(reason: Block) {
-  return strength.indexOf(reason)
-}
-
-function isActivity(message: NativeMessage) {
-  return ["user", "assistant", "synthetic", "shell", "compaction", "skill", "system", "idle"].includes(message.type)
-}
-
-// The newest activity message decides: an older idle marker never ends newer work, and absence from the active set
-// alone proves nothing. A period the snapshot cannot establish stays unknown.
-function derive(facts: Facts, state: RunState, now: number): Execution {
-  const previous = state.execution
-
-  if (facts.active)
-    return { state: "running", since: previous.state === "running" ? previous.since : now, lastObservedAt: now }
-  const newest = facts.messages.find(isActivity)
-
-  if (!newest) return { state: "not-started", lastObservedAt: now }
-
-  if (newest.type === "idle") {
-    // The idle message omits the interruption reason; retain it only for this exact observed terminal.
-    const observed = state.record.submissions.find(
-      (item) => item.end?.ref && SessionMessage.ID.fromEvent(item.end.ref.event) === newest.id,
-    )?.end
-
-    return {
-      state: "ended",
-      at: millis(newest.time.created),
-      lastObservedAt: now,
-      end: observed?.end ?? idleEnd(newest),
-      ref: observed?.ref,
-    }
-  }
-
-  if (previous.state === "suspended") return { ...previous, lastObservedAt: now }
-
-  return { state: "unknown", since: now, reason: "not-inspectable", ...lastOf(previous) }
-}
-
-function idleEnd(message: Extract<NativeMessage, { type: "idle" }>): EndReason {
-  if (message.outcome === "succeeded") return { kind: "completed" }
-
-  if (message.outcome === "failed")
-    return { kind: "error", error: message.error ? nativeError(message.error) : { type: "error", message: "" } }
-
-  return { kind: "interrupted", by: "unknown" }
-}
