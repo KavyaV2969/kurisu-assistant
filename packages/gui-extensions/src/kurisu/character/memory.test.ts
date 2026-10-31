@@ -282,3 +282,82 @@ describe("character memory", () => {
     )
   })
 })
+
+describe("memory validation and staleness boundaries", () => {
+  test("preference and fact input validation rejects blank strings", () => {
+    const owner = createCharacterMemory(memoryStore(seeded([])).store, log)
+
+    expect(owner.upsertPreference({ text: "likes concise comments", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "saved" })
+    expect(owner.rememberFact({ text: "prefers Bun test runner", scope: { kind: "global" } })).toMatchObject({ result: "saved" })
+
+    expect(owner.upsertPreference({ text: "", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
+    expect(owner.rememberFact({ text: "", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
+
+    expect(owner.upsertPreference({ text: "   \t\n  ", source: "user-entered", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
+    expect(owner.rememberFact({ text: "   \n  ", scope: { kind: "global" } })).toMatchObject({ result: "rejected", reason: "input-too-large" })
+  })
+
+  test("report reference staleness evaluates age threshold and newer versions", () => {
+    const capturedAt = 10_000
+    const rep = report(1)
+    const run = RunId.make("krn_test")
+    const submission = SubmissionId.make("ksb_test")
+
+    const seededRef: CharacterMemoryRecord = {
+      id: "ref_bva",
+      kind: "report-reference",
+      scope: { kind: "global" },
+      run,
+      submission,
+      report: rep.id,
+      version: rep.version,
+      capturedAt,
+      limits: rep,
+      createdAt: capturedAt,
+      updatedAt: capturedAt,
+    }
+
+    const memory = memoryStore(seeded([seededRef]))
+    const owner = createCharacterMemory(memory.store, log)
+
+    const onBoundary = owner.prompt({ pack, now: capturedAt + CHARACTER_MEMORY_STALE_MS })
+    expect(onBoundary?.reports[0]?.stale).toBe(false)
+
+    const pastBoundary = owner.prompt({ pack, now: capturedAt + CHARACTER_MEMORY_STALE_MS + 1 })
+    expect(pastBoundary?.reports[0]?.stale).toBe(true)
+
+    const sameVersion = owner.prompt({ pack, now: capturedAt, latest: () => rep.version })
+    expect(sameVersion?.reports[0]?.stale).toBe(false)
+
+    const newerVersion = owner.prompt({ pack, now: capturedAt, latest: () => rep.version + 1 })
+    expect(newerVersion?.reports[0]?.stale).toBe(true)
+  })
+
+  test("unpin and conversation scoping isolates records by id and scope", () => {
+    const run = RunId.make("krn_test")
+    const submission = SubmissionId.make("ksb_test")
+    const memory = memoryStore(seeded([]))
+    const owner = createCharacterMemory(memory.store, log)
+
+    const pref = owner.upsertPreference({ text: "scoped to conv 1", source: "user-entered", scope: { kind: "conversation", conversation: "conv_1" } })
+    const prefId = pref.result === "saved" ? pref.record.id : ""
+    owner.upsertPreference({ text: "scoped to conv 2", source: "user-entered", scope: { kind: "conversation", conversation: "conv_2" } })
+    owner.pin({ run, submission, report: report(1), scope: { kind: "global" } })
+
+    expect(owner.unpin(prefId)).toMatchObject({ result: "rejected", reason: "unknown-record" })
+    expect(owner.unpin("nonexistent_id")).toMatchObject({ result: "rejected", reason: "unknown-record" })
+
+    expect(owner.forgetConversation("conv_none")).toEqual({ result: "deleted", removed: [] })
+
+    const forgot = owner.forgetConversation("conv_1")
+    expect(forgot.result).toBe("deleted")
+    expect(forgot.removed).toContain(prefId)
+
+    const remaining = owner.list()
+    expect(remaining.result).toBe("available")
+    if (remaining.result === "available") {
+      expect(remaining.records.some((record) => record.scope.kind === "conversation" && record.scope.conversation === "conv_1")).toBe(false)
+      expect(remaining.records.some((record) => record.scope.kind === "conversation" && record.scope.conversation === "conv_2")).toBe(true)
+    }
+  })
+})

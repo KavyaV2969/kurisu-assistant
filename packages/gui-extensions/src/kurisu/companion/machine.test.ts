@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { defaults, isLate, type Thresholds } from "./config"
 import { createEventBus, type CompanionEvent } from "./events"
-import { createStateMachine, derive, initial, reduce } from "./machine"
+import { createStateMachine, derive, deriveOverlays, initial, reduce } from "./machine"
 import type { CharacterState } from "./states"
 
 const t0 = 1_000_000
@@ -270,5 +270,57 @@ describe("summoned surfaces", () => {
     machine.dispatch({ type: "RUN_PROBLEM", id: "r", problem: "disconnected" }, 1)
     machine.dispatch({ type: "DND_ON" }, 2)
     expect(machine.view()).toMatchObject({ overlays: [], revealed: { state: "idle", overlays: ["disconnected"] } })
+  })
+})
+
+describe("state transitions and boundary conditions", () => {
+  test("idle family state decision respects thresholds and late hours", () => {
+    const config = { ...defaults, boredAfter: 60, sleepAfter: 300 }
+
+    expect(derive({ ...initial, late: false, idleSeconds: 300 }, 0, config)).toBe("sleeping")
+    expect(derive({ ...initial, late: false, idleSeconds: 299 }, 0, config)).toBe("bored")
+    expect(derive({ ...initial, late: true, idleSeconds: 60 }, 0, config)).toBe("sleeping")
+    expect(derive({ ...initial, late: false, idleSeconds: 60 }, 0, config)).toBe("bored")
+    expect(derive({ ...initial, late: true, idleSeconds: 60 }, 0, config)).toBe("sleeping")
+    expect(derive({ ...initial, late: true, idleSeconds: 59 }, 0, config)).toBe("idle")
+  })
+
+  test("tool duration transitions from working to long_task at exact boundary", () => {
+    const config = { ...defaults, longTaskAfter: 30 }
+    const tStart = 100_000
+
+    expect(derive({ ...initial, tools: ["tool-1"], workingSince: undefined }, tStart + 35_000, config)).toBe("working")
+    expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 29_999, config)).toBe("working")
+    expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 30_000, config)).toBe("long_task")
+    expect(derive({ ...initial, tools: ["tool-1"], workingSince: tStart }, tStart + 30_001, config)).toBe("long_task")
+  })
+
+  test("thinking state decision respects active generations and held deadlines", () => {
+    const now = 50_000
+
+    expect(derive({ ...initial, generations: [{ id: "g1", started: false }] }, now, defaults)).toBe("thinking")
+    expect(derive({ ...initial, generations: [] }, now, defaults)).toBe("idle")
+    expect(derive({ ...initial, thinkingUntil: now }, now, defaults)).toBe("idle")
+    expect(derive({ ...initial, thinkingUntil: now + 1 }, now, defaults)).toBe("thinking")
+  })
+
+  test("overlays reflect hardware limits and clear during suppression", () => {
+    const config = { ...defaults, cpuStrained: 80, memoryStrained: 85, lowBattery: 15 }
+
+    expect(deriveOverlays({ ...initial, cpu: 79, memory: 84 }, config)).not.toContain("strained")
+    expect(deriveOverlays({ ...initial, cpu: 80, memory: 0 }, config)).toContain("strained")
+    expect(deriveOverlays({ ...initial, cpu: 0, memory: 85 }, config)).toContain("strained")
+
+    expect(deriveOverlays({ ...initial, late: false }, config)).not.toContain("tired")
+    expect(deriveOverlays({ ...initial, late: true }, config)).toContain("tired")
+
+    expect(deriveOverlays({ ...initial, battery: undefined }, config)).not.toContain("low_battery")
+    expect(deriveOverlays({ ...initial, battery: { level: 10, charging: true } }, config)).not.toContain("low_battery")
+    expect(deriveOverlays({ ...initial, battery: { level: 16, charging: false } }, config)).not.toContain("low_battery")
+    expect(deriveOverlays({ ...initial, battery: { level: 15, charging: false } }, config)).toContain("low_battery")
+    expect(deriveOverlays({ ...initial, battery: { level: 0, charging: false } }, config)).toContain("low_battery")
+
+    expect(deriveOverlays({ ...initial, fullscreen: true, late: true, cpu: 99 }, config)).toEqual([])
+    expect(deriveOverlays({ ...initial, dnd: true, late: true, cpu: 99 }, config)).toEqual([])
   })
 })
