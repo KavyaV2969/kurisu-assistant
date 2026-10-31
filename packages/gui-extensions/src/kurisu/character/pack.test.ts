@@ -14,9 +14,12 @@ import {
   hasPackAsset,
   loadPack,
   promptAvailable,
+  matchingPacks,
+  packRoots,
   readPackAsset,
   readPackManifest,
   resolveAsset,
+  resolvePack,
 } from "./pack"
 import type { PackManifest, PromptName } from "./pack"
 
@@ -368,5 +371,30 @@ describe("character pack", () => {
 
     expect(inventory.packs).toHaveLength(64)
     expect(inventory.truncated).toBe(true)
+  })
+})
+
+describe("pack resolution and environment roots", () => {
+  test("packRoots returns cwd/characters for source runs and empty or resourcesPath for packaged", () => {
+    expect(packRoots(false)).toEqual([join(process.cwd(), "characters")])
+    expect(packRoots(true)).toEqual([])
+  })
+
+  test("matchingPacks and resolvePack resolve a unique pack and throw on missing or ambiguous", () => {
+    const base = temp()
+    writePack(join(base, "p1"), { manifest: manifest({ id: "my-pack", version: "1.0.0" }) })
+
+    const matched = matchingPacks([base], "my-pack", "1.0.0")
+    expect(matched.found).toHaveLength(1)
+    expect(matched.truncated).toBe(false)
+
+    const resolved = resolvePack([base], { id: "my-pack", version: "1.0.0" })
+    expect(resolved.manifest.id).toBe("my-pack")
+
+    expect(() => resolvePack([base], { id: "nonexistent", version: "1.0.0" })).toThrow(CharacterPackError)
+
+    const secondBase = temp()
+    writePack(join(secondBase, "p1_dup"), { manifest: manifest({ id: "my-pack", version: "1.0.0" }) })
+    expect(() => resolvePack([base, secondBase], { id: "my-pack", version: "1.0.0" })).toThrow(CharacterPackError)
   })
 })

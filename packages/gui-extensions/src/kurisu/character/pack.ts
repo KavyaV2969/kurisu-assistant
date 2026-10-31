@@ -474,3 +474,46 @@ const sorted = (packs: PackHeader[]) =>
       a.manifest.version.localeCompare(b.manifest.version) ||
       a.root.localeCompare(b.root),
   )
+
+
+export function matchingPacks(roots: readonly string[], id: string, version?: string) {
+  const inventory = discoverCharacterPacks(roots)
+
+  return {
+    found: inventory.packs.filter(
+      (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
+    ),
+    truncated: inventory.truncated,
+  }
+}
+
+/**
+ * Resolves one configured pack, requiring a unique match and a fully valid pack. A truncated discovery cannot prove
+ * uniqueness: a duplicate may be hidden beyond the inventory bound, so resolution fails instead of guessing.
+ */
+export function resolvePack(roots: readonly string[], reference: { readonly id: string; readonly version?: string }): LoadedPack {
+  const { found, truncated } = matchingPacks(roots, reference.id, reference.version)
+
+  if (truncated) throw new CharacterPackError("ambiguous", "character pack uniqueness is unknown: discovery truncated")
+
+  if (found.length === 0) throw new CharacterPackError("missing", "character pack not found")
+
+  if (found.length > 1) throw new CharacterPackError("ambiguous", "character pack id is ambiguous")
+
+  return loadPack(found[0].root)
+}
+
+/**
+ * Where packs live. KURISU_CHARACTERS_DIR is an exclusive development override. A packaged app reads only its
+ * bundled resource directory; a source run reads only cwd/characters. The launch directory never contributes persona
+ * content to an installed build.
+ */
+export function packRoots(packaged: boolean): readonly string[] {
+  const override = process.env.KURISU_CHARACTERS_DIR
+
+  if (override) return [resolve(override)]
+
+  if (packaged) return (process as unknown as { resourcesPath?: string }).resourcesPath ? [resolve((process as unknown as { resourcesPath: string }).resourcesPath, "characters")] : []
+
+  return [resolve(process.cwd(), "characters")]
+}

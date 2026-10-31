@@ -33,8 +33,11 @@ import {
   discoverCharacterPacks,
   hasPackAsset,
   loadPack,
+  matchingPacks,
+  packRoots,
   promptAvailable,
   readPackAsset,
+  resolvePack,
 } from "./character/pack"
 import type { LoadedPack } from "./character/pack"
 import { decodeDialogue } from "./character/dialogue"
@@ -103,48 +106,6 @@ const ServiceProvider = Schema.Struct({
     integrationID: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
   }),
 })
-
-/**
- * Where packs live. `KURISU_CHARACTERS_DIR` is an exclusive development override. A packaged app reads only its
- * bundled resource directory; a source run reads only `cwd/characters`. The launch directory never contributes persona
- * content to an installed build.
- */
-const packRoots = (packaged: boolean) => {
-  const override = process.env.KURISU_CHARACTERS_DIR
-
-  if (override) return [path.resolve(override)]
-
-  if (packaged) return process.resourcesPath ? [path.resolve(process.resourcesPath, "characters")] : []
-
-  return [path.resolve(process.cwd(), "characters")]
-}
-
-const matchingPacks = (roots: readonly string[], id: string, version?: string) => {
-  const inventory = discoverCharacterPacks(roots)
-
-  return {
-    found: inventory.packs.filter(
-      (entry) => entry.manifest.id === id && (version === undefined || entry.manifest.version === version),
-    ),
-    truncated: inventory.truncated,
-  }
-}
-
-/**
- * Resolves one configured pack, requiring a unique match and a fully valid pack. A truncated discovery cannot prove
- * uniqueness: a duplicate may be hidden beyond the inventory bound, so resolution fails instead of guessing.
- */
-const resolvePack = (roots: readonly string[], reference: CharacterPackRef): LoadedPack => {
-  const { found, truncated } = matchingPacks(roots, reference.id, reference.version)
-
-  if (truncated) throw new CharacterPackError("ambiguous", "character pack uniqueness is unknown: discovery truncated")
-
-  if (found.length === 0) throw new CharacterPackError("missing", "character pack not found")
-
-  if (found.length > 1) throw new CharacterPackError("ambiguous", "character pack id is ambiguous")
-
-  return loadPack(found[0].root)
-}
 
 const sameConfiguration = (left: CharacterProviderConfig, right: CharacterProviderConfig) =>
   left.providerID === right.providerID &&
