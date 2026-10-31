@@ -1,6 +1,14 @@
+import { Option, Schema } from "effect"
 import type { SessionID } from "@opencode/schema/session-id"
 import type { SessionMessage } from "@opencode/schema/session-message"
-import type { SubmissionId } from "../contract"
+import {
+  ExecutionLimits,
+  type EndReason,
+  type Excerpt,
+  type Execution,
+  type Observation,
+  type SubmissionId,
+} from "../contract"
 import { NativeMessages, call, decoded, type Call, type NativeConnection, type NativeMessage } from "../native"
 import type { RunRecord } from "./references"
 
@@ -83,6 +91,91 @@ export function messageOwners(record: RunRecord, messages: readonly NativeMessag
   return owners
 }
 
-function isTurn(message: NativeMessage) {
+export function isTurn(message: NativeMessage) {
   return message.type === "user" || message.type === "shell"
+}
+
+export function isActivity(message: NativeMessage) {
+  return ["user", "assistant", "synthetic", "shell", "compaction", "skill", "system", "idle"].includes(message.type)
+}
+
+export function bounded(text: string, max: number, fallback: string) {
+  return text.slice(0, max) || fallback
+}
+
+export function excerpt(text: string, total = text.length, max: number = ExecutionLimits.excerpt): Excerpt {
+  return total <= max && text.length === total
+    ? { text, complete: true }
+    : { text: text.slice(0, max), complete: false, total }
+}
+
+export function continuation(execution: Execution) {
+  if (execution.state === "running" || execution.state === "starting") return "continuing" as const
+
+  if (execution.state === "suspended") return "suspended" as const
+
+  if (execution.state === "ended") return "ended" as const
+
+  return "unknown" as const
+}
+
+export function lastOf(execution: Execution) {
+  if (execution.state === "unknown")
+    return {
+      lastObserved: execution.lastObserved,
+      lastObservedAt: execution.lastObservedAt,
+    }
+
+  return { lastObserved: execution.state, lastObservedAt: execution.lastObservedAt }
+}
+
+export function nativeError(error: { readonly type: string; readonly message: string }) {
+  return {
+    type: bounded(error.type, ExecutionLimits.label, "error"),
+    message: error.message.slice(0, ExecutionLimits.excerpt),
+  }
+}
+
+export function toolSummary(name: string, input: { readonly command?: unknown; readonly path?: unknown }) {
+  if (name !== "shell" && !["read", "write", "edit", "glob", "grep"].includes(name)) return undefined
+
+  const text = Option.getOrUndefined(
+    Schema.decodeUnknownOption(Schema.NonEmptyString)(name === "shell" ? input.command : input.path),
+  )
+
+  return text ? excerpt(text, text.length, ExecutionLimits.label) : undefined
+}
+
+export function contentText(content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) {
+  return content.flatMap((item) => (item.type === "text" && item.text ? [item.text] : [])).join("\n")
+}
+
+export function phaseOf(status: "streaming" | "running" | "completed" | "error") {
+  if (status === "completed") return "succeeded" as const
+
+  if (status === "error") return "failed" as const
+
+  if (status === "running") return "progress" as const
+
+  return "called" as const
+}
+
+export function shorten(observation: Observation, limit: number): Observation {
+  if (!("content" in observation) || !observation.content || observation.content.text.length <= limit)
+    return observation
+  const content = observation.content
+
+  return {
+    ...observation,
+    content: { text: content.text.slice(0, limit), complete: false, total: content.total ?? content.text.length },
+  }
+}
+
+export function idleEnd(message: Extract<NativeMessage, { type: "idle" }>): EndReason {
+  if (message.outcome === "succeeded") return { kind: "completed" }
+
+  if (message.outcome === "failed")
+    return { kind: "error", error: message.error ? nativeError(message.error) : { type: "error", message: "" } }
+
+  return { kind: "interrupted", by: "unknown" }
 }
