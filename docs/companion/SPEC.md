@@ -319,16 +319,16 @@ possible).
 
 ## 9. Milestones
 
-Each milestone has an exit condition with recorded evidence in `PROGRESS.md`. Status as of 2026-10-20.
+Each milestone has an exit condition with recorded evidence in `PROGRESS.md`. Status as of 2026-11-03.
 
 | # | Milestone | Deliverable and exit condition | Status |
 |---|---|---|---|
 | M0 | Reconcile contracts and scope | Record actual A/B/C branches and commits, verified APIs, ownership (§5), window model (§2), deferred features | Partly: plan and progress recorded; B/C branch state to re-check at each milestone |
 | M1 | Summonable shell | Shortcut and tray open the collapsed/expanded companion; large portrait placeholder; Esc hides; focus and monitor recovery | Built and verified live (companion Phase 4b-1/4b-2) |
 | M2 | Usable Agent interface | Real C submission from the companion, factual activity and report, explicit configuration, interruption, exact native session for each waiting request; works with B unavailable | Built; live check of every request type pending |
-| M3 | Character integration | B's validated Chat and narration through B's conversation operation, status/expression policy (§3.4), independent model settings, shared selection, one playback owner | Waits for B's branch (`dev2`) to merge |
-| M4 | Daily-use controls and lifecycle | Task/history selection, settings (§8), pack switching, accessibility pass, reload/reconnect, sleep/lock, stale-result handling | Not started |
-| M5 | Packaged Windows prototype | Distinct identity, profile and protocol; deliberate updater policy; pinned backend; launch without a development terminal; resource measurements; persona/distribution decision (principle 7) | Not started |
+| M3 | Character integration | B's validated Chat and narration through B's conversation operation, status/expression policy (§3.4), independent model settings, shared selection, one playback owner | Partly: `dev2` is merged; expression policy is a stand-in and exit evidence is not recorded |
+| M4 | Daily-use controls and lifecycle | Task/history selection, settings (§8), pack switching, accessibility pass, reload/reconnect, sleep/lock, stale-result handling | Built and verified live; on `developer-a1-m4`, not yet on main |
+| M5 | Packaged Windows prototype | Distinct identity, profile and protocol; deliberate updater policy; pinned backend; launch without a development terminal; resource measurements; persona/distribution decision (principle 7) | Partly: `kurisu:build` gives a standalone `Kurisu.exe` with its own identity and profile and no update channel; the rest is not confirmed |
 | M6 | Voice | B's engines with A's capture and playback controls; editable Agent transcript with explicit send; cancellation and device-loss tests | Not started |
 | Optional | Ambient extras | Taskbar character and peek (built), system awareness (built), quick bubble, selected text, wake word, desktop-pet behaviours, Rive/Live2D | As listed |
 

@@ -7,13 +7,17 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 
 - [~] M0. Reconcile contracts and scope (plan and progress recorded; re-check B/C branches each milestone)
 - [x] M1. Summonable shell (built and verified live: earlier phases 4b-1, 4b-2)
-- [x] M2. Usable Agent interface (verified live 2026-10-20; uncommitted)
-- [ ] M3. Character integration (waits for B's `dev2`)
-- [x] M4. Daily-use controls and lifecycle (verified live 2026-10-20; chat history waits for M3)
-- [ ] M5. Packaged Windows prototype
+- [x] M2. Usable Agent interface (verified live 2026-10-20)
+- [~] M3. Character integration (`dev2` is in main, with Chat, narration and character model settings; the expression
+  policy is still a stand-in, `expressionOf`, and the milestone's exit evidence is not recorded)
+- [x] M4. Daily-use controls and lifecycle (verified live 2026-10-20; on main's code in `developer-a1-m4`, PR not opened)
+- [~] M5. Packaged Windows prototype (`bun run kurisu:build` gives `Kurisu.exe` with its own identity, profile and no
+  update channel, 1feed76f5f; pinned backend, protocol, resource measurements and the persona decision not confirmed)
 - [ ] M6. Voice
 - Optional extras: [x] taskbar character and peek (phase 2), [x] system awareness (phase 3), [ ] quick bubble,
-  [ ] selected text / attachments, [ ] desktop-pet behaviours, [ ] real art (sprite renderer)
+  [ ] selected text / attachments, [ ] desktop-pet behaviours, [ ] real art (sprite renderer),
+  [ ] options on clicking the taskbar character (requested 2026-11-03; not designed): ask about what's on the screen,
+  open a full-screen UI mode, more to be named
 - Foundation (done): [x] state machine and placeholder renderer (phase 1), [x] surface-window host patch (2a),
   [x] `Sessions.open` (4b-2)
 
@@ -90,7 +94,18 @@ Evidence: before/after screenshots of each surface recorded here.
 - **Request to C:** a short instruction excerpt in `RunSummary`, so tasks can be named by what they were about.
 - Checks: gui-extensions 481 tests, typecheck 35/35, lint:changed and full lint clean.
 
-## M4 port onto main (2026-11-03, branch `developer-a1-m4`, not pushed)
+## Rechecks (2026-11-03, on `developer-a1-m4` at 60d0ab5561)
+
+- **Component tests:** all 122 passed across two runs. The full run failed 20 browser-pane and composer tests, each
+  waiting 30 s for a story to render; all 50 tests in those two specs passed re-run with two workers. The branch changes
+  nothing in `packages/app`, `ui`, `storybook` or `desktop`, so these are load timeouts.
+- **Verified live with the mock:** a real Alt+press shows Embarrassed and "Being moved", then returns, without moving the
+  window. Quiet hours covering the current hour hide the taskbar character while the main panel keeps its dot; turning
+  them off brings it back.
+- **Still not checked live:** resume or unlock wake and display removal, which need the real events, and a physical
+  Alt+drag. A left-side taskbar needs a taskbar tool on Windows 11.
+
+## M4 port onto main (2026-11-03, branch `developer-a1-m4`)
 
 `origin/developer-a1-v1` was moved back to `39470e4`, so M4 existed only locally (`cab0ca4`). It was brought onto main
 at `9ba60045b1` on its own branch; the original branch is untouched. Both sides kept in every conflict: main's narration
@@ -113,7 +128,7 @@ handling, with M4's settings, shortcut, motion, wake and display recovery.
 - **Dev note:** Windows may reserve the default debug port 9333 (`netsh interface ipv4 show excludedportrange
   protocol=tcp`); set `KURISU_CDP_PORT`, for example 9555.
 
-## Taskbar expression fix (2026-11-03, not committed)
+## Taskbar expression fix (2026-11-03)
 
 - **Stuck portrait:** the taskbar chose its expression inside a `Show` function child, which Solid runs untracked, so it
   kept its first image. `portrait` now takes an accessor, so passing a frozen value is a type error, and the launcher
@@ -127,7 +142,7 @@ handling, with M4's settings, shortcut, motion, wake and display recovery.
   drift). No component test covers the reactive update: `bun test` has no Solid JSX setup, so the accessor type guards
   it instead.
 
-## Emoji badges replaced by a status dot in every window (2026-11-03, on request, not committed)
+## Emoji badges replaced by a status dot in every window (2026-11-03, on request)
 
 The emoji badges on the character (🔌 ❓ 🥵 🥱 🪫) are gone. A dot now says what she is doing, on the taskbar, peek card,
 command bar, panel and expanded window (`presenceOf`, `PresenceDot`): green available, red busy, orange after a long idle.
