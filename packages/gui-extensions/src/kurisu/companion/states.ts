@@ -36,6 +36,25 @@ export function expressionOf(state: CharacterState | undefined): Expression {
   return "neutral"
 }
 
+/** What the status dot says: free to talk, in the middle of something, or left alone for a long time. */
+export type Presence = "available" | "busy" | "away"
+
+/**
+ * The status dot for a state.
+ *
+ * @param state - The character's state, if known.
+ * @returns The presence, or undefined when nothing is on screen to mark.
+ */
+export function presenceOf(state: CharacterState | undefined): Presence | undefined {
+  if (state === undefined || state === "hidden") return undefined
+
+  if (state === "bored" || state === "sleeping") return "away"
+
+  if (state === "idle" || state === "finished" || state === "attention" || state === "waking") return "available"
+
+  return "busy"
+}
+
 /**
  * Overlays layered on the base state; any number can apply. System-aware ones (strained, tired, low_battery), and
  * operational ones that must stay visible while they last (SPEC.md: unknown, reconnecting and suspended work never looks

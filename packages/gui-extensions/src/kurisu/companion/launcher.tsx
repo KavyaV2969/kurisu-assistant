@@ -16,7 +16,7 @@ import { Portrait } from "../portrait"
 import View from "../view"
 import type { WindowState } from "../window"
 import type { KurisuCompanion } from "./contract"
-import { expressionOf } from "./states"
+import { expressionOf, presenceOf } from "./states"
 import { createRemoteSubmitter } from "./remote"
 import { minibarLine } from "./minibar"
 import { readAgentPreferences } from "../agent-preference-reader"
@@ -370,6 +370,7 @@ export default function Launcher(props: {
                   failed={(value) => props.chat.failed(value)}
                   ensure={(value) => props.chat.ensureAsset(value)}
                   onFailed={(value) => props.chat.failAsset(value)}
+                  presence={presenceOf(view()?.revealed.state)}
                 />
                 <SegmentedControl
                   value={mode() ?? null}

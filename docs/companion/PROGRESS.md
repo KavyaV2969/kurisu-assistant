@@ -127,6 +127,13 @@ handling, with M4's settings, shortcut, motion, wake and display recovery.
   drift). No component test covers the reactive update: `bun test` has no Solid JSX setup, so the accessor type guards
   it instead.
 
+## Emoji badges replaced by a status dot in every window (2026-11-03, on request, not committed)
+
+The emoji badges on the character (🔌 ❓ 🥵 🥱 🪫) are gone. A dot now says what she is doing, on the taskbar, peek card,
+command bar, panel and expanded window (`presenceOf`, `PresenceDot`): green available, red busy, orange after a long idle.
+Overlays have no glance signal any more: they stay in the taskbar hover text and screen-reader label, and the task card
+still reports connection lost and task state unknown.
+
 ## M4 plan (approved 2026-10-20)
 
 M3 needs B's `dev2` (now has `submitCharacterChat`, conversation list/create/select, character config and pack

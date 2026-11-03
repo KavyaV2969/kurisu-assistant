@@ -8,6 +8,7 @@ import { mood, openedFor, type OpenedReport, type ResolvedConfiguration, type Ru
 import type { ActivityLine } from "./activity"
 import type { Blips } from "./audio/blips"
 import { available, parse, type Available } from "./commands"
+import { presenceOf, type Presence } from "./companion/states"
 import { Dialogue } from "./dialogue"
 import type definition from "./index"
 import type { Connection, DialogueEntry, Expression, Mode } from "./model"
@@ -37,6 +38,8 @@ export interface StageProps {
   readonly onOpenSession?: (server: string, session: string) => Promise<string | undefined>
   /** Chooses which task is shown (see `TaskPicker`); shown above the task card when given. */
   readonly taskPicker?: JSX.Element
+  /** The status dot on the portrait; undefined where no companion reports the character's state. */
+  readonly presence?: Presence
   /** The character's display name. */
   readonly name: string
   /** The unsent input. */
@@ -316,6 +319,7 @@ export function Stage(props: StageProps) {
           ensure={(value) => props.character.ensure(value)}
           onFailed={(value) => props.character.onAssetFailed(value)}
           beats={shown().presentation === "vn" ? (listener) => props.blips.onBeat(listener) : undefined}
+          presence={props.presence}
         />
       )}
     </Show>
@@ -775,6 +779,13 @@ export default function View(props: {
 
   const mode = () => props.shared.chosen() ?? remote.latest
 
+  // Main's character state, without ambient suppression: this view was opened deliberately.
+  const presence = () => {
+    const live = ctx.uses.companion()
+
+    return live.status === "active" ? presenceOf(live.value.state()?.revealed.state) : undefined
+  }
+
   const modeConnection = (): Connection => {
     const live = kurisu()
 
@@ -1115,6 +1126,7 @@ export default function View(props: {
 
   return (
     <Stage
+      presence={presence()}
       layout={props.layout}
       title={props.title}
       actions={props.actions}

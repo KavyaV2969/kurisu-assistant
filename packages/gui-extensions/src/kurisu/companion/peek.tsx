@@ -4,6 +4,8 @@ import { card, waiting } from "../agent"
 import type { ExecutionSnapshot } from "../contract"
 import type definition from "../index"
 import type { CompanionView } from "./contract"
+import { PresenceDot } from "./presence"
+import { presenceOf } from "./states"
 
 /**
  * The peek card (SPEC.md §3.1): what the character is doing and, when a task exists, its one-line status and the
@@ -33,8 +35,13 @@ export function Peek(props: { name: string; view: CompanionView; run: ExecutionS
       data-component="companion-peek"
       class="w-64 rounded-xl border border-v2-border-border-base bg-v2-background-bg-layer-01 px-3 py-2 shadow-lg"
     >
-      <div class="text-12-medium text-v2-text-text-base">
-        {props.name} · {ctx.t(`companion.state.${props.view.state}`)}
+      <div class="flex items-center gap-1.5 text-12-medium text-v2-text-text-base">
+        <Show when={presenceOf(props.view.state)}>
+          {(presence) => <PresenceDot presence={presence()} class="size-2 shrink-0" />}
+        </Show>
+        <span>
+          {props.name} · {ctx.t(`companion.state.${props.view.state}`)}
+        </span>
       </div>
       <Show when={narration()}>
         {(line) => <div class="line-clamp-3 text-12-regular text-v2-text-text-base">{line()}</div>}

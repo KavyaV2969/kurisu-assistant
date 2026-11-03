@@ -272,7 +272,7 @@ CharacterRenderer
 
 Renderers are SolidJS components implementing this interface in `kurisu/companion/`.
 
-1. `PlaceholderRenderer`: tinted circle, emoji per state, overlay badges, mouth bar and a visible text label (built).
+1. `PlaceholderRenderer`: tinted circle, emoji per state, mouth bar and a visible text label (built). Overlays are named in the hover text and for screen readers. A status dot on the portrait replaces the emoji badges (on request, 2026-11-03), in every window that shows the character: green available (idle, finished, attention, waking), red busy (working, thinking, listening, speaking, waiting on the user, error), orange away (bored, sleeping).
 2. `SpriteRenderer`: sprite sheets or animated WebP/APNG per state plus mouth frames, loaded through the pack loader
    (`kurisu/pack.ts`, files inside the pack only). This is a complete final renderer and the default target for real art.
 3. Optional: `RiveRenderer` or `Live2DRenderer`. Live2D's Cubism Core runtime is proprietary, free only under a revenue

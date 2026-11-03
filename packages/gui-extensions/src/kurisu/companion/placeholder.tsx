@@ -1,7 +1,8 @@
-import { createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
 import { useExtension } from "../../sdk/solid"
 import type definition from "../index"
-import { expressionOf, type CharacterState, type Overlay } from "./states"
+import { PresenceDot } from "./presence"
+import { expressionOf, presenceOf, type CharacterState, type Overlay } from "./states"
 import { openness, type CharacterRenderer, type HitArea, type Mouth } from "./renderer"
 
 // A face per state: placeholder art only, replaced by sprites or Rive/Live2D behind the same interface.
@@ -50,21 +51,13 @@ const motion: Readonly<Partial<Record<CharacterState, string>>> = {
   needs_answer: "animate-pulse",
 }
 
-const badges: Readonly<Record<Overlay, string>> = {
-  disconnected: "🔌",
-  unsure: "❓",
-  strained: "🥵",
-  tired: "🥱",
-  low_battery: "🪫",
-}
-
 // Startled at being picked up: the face while the user Alt-drags the character.
 const grabbedFace = "😳"
 
 const empty: HitArea = { x: 0, y: 0, width: 0, height: 0 }
 
 /**
- * The placeholder character (SPEC.md §6, implementation 1): a tinted circle with a face per state, overlay badges, a
+ * The placeholder character (SPEC.md §6, implementation 1): a tinted circle with a face per state, a status dot, a
  * mouth bar and a text label, so the state is never conveyed by animation alone. It implements `CharacterRenderer`
  * and hands it to `controller`; whoever owns the state machine drives it.
  */
@@ -165,9 +158,9 @@ export function PlaceholderRenderer(props: {
             class="absolute bottom-3 left-1/2 w-6 -translate-x-1/2 rounded-full bg-v2-text-text-base"
             style={{ height: `${Math.round(2 + mouth() * 10)}px`, opacity: mouth() > 0 ? 0.8 : 0 }}
           />
-          <div class="absolute end-0 top-0 flex gap-0.5" aria-hidden="true">
-            <For each={overlays()}>{(overlay) => <span class="text-[18px]">{badges[overlay]}</span>}</For>
-          </div>
+          <Show when={presenceOf(state())}>
+            {(presence) => <PresenceDot presence={presence()} class="absolute end-2 top-2 size-3" />}
+          </Show>
         </div>
         <div class="flex w-full [justify-content:safe_center]" dir={props.grow === "left" ? "rtl" : "ltr"}>
           <span dir="auto" class="shrink-0 whitespace-nowrap rounded-full bg-v2-background-bg-layer-01/90 px-2 text-12-medium text-v2-text-text-base shadow-sm">

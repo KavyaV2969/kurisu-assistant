@@ -1,5 +1,7 @@
 import { createKeyed } from "../sdk"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { PresenceDot } from "./companion/presence"
+import type { Presence } from "./companion/states"
 import type { Expression } from "./model"
 import type { Pack } from "./pack"
 
@@ -35,6 +37,8 @@ export function Portrait(props: {
    * @returns Removes the listener.
    */
   beats?: (listener: () => void) => () => void
+  /** The status dot on the portrait's corner; omitted where the caller places its own, or where none is known. */
+  presence?: Presence
 }) {
   const [lost, setLost] = createSignal<ReadonlySet<string>>(new Set())
   let art: HTMLDivElement | undefined
@@ -102,28 +106,38 @@ export function Portrait(props: {
   )
 
   return (
-    <div
-      class="flex shrink-0 items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
-      classList={{
-        "size-12 rounded-full text-16-medium": props.size === undefined || props.size === "small",
-        "size-24 rounded-full text-16-medium": props.size === "taskbar",
-        "size-52 rounded-3xl text-[72px]": props.size === "large",
-      }}
-      role="img"
-      aria-label={props.label}
-      data-expression={props.expression}
-    >
-      <div ref={art} class="flex size-full items-center justify-center">
-        <div class="kurisu-glitch relative flex size-full items-center justify-center">
-          {content(false)}
-          <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-a absolute inset-0 flex items-center justify-center">
-            {content(true)}
-          </div>
-          <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-b absolute inset-0 flex items-center justify-center">
-            {content(true)}
+    <div class="relative shrink-0">
+      <div
+        class="flex items-center justify-center overflow-hidden bg-v2-background-bg-layer-02"
+        classList={{
+          "size-12 rounded-full text-16-medium": props.size === undefined || props.size === "small",
+          "size-24 rounded-full text-16-medium": props.size === "taskbar",
+          "size-52 rounded-3xl text-[72px]": props.size === "large",
+        }}
+        role="img"
+        aria-label={props.label}
+        data-expression={props.expression}
+      >
+        <div ref={art} class="flex size-full items-center justify-center">
+          <div class="kurisu-glitch relative flex size-full items-center justify-center">
+            {content(false)}
+            <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-a absolute inset-0 flex items-center justify-center">
+              {content(true)}
+            </div>
+            <div aria-hidden="true" class="kurisu-ghost kurisu-ghost-b absolute inset-0 flex items-center justify-center">
+              {content(true)}
+            </div>
           </div>
         </div>
       </div>
+      <Show when={props.presence}>
+        {(presence) => (
+          <PresenceDot
+            presence={presence()}
+            class={props.size === "large" ? "absolute end-1.5 top-1.5 size-3.5" : "absolute end-0.5 top-0.5 size-2.5"}
+          />
+        )}
+      </Show>
     </div>
   )
 }
