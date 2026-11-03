@@ -18,6 +18,8 @@ import { OperationKey, type CharacterConversationSummary, type CharacterNarratio
 import { AgentBar, TaskCard, type NarrationPane, type ReportPane, type Target } from "./task"
 import { effective, Presentation, requested, type Reveal } from "./presentation"
 import type { Submitter } from "./submit"
+import { TaskPicker } from "./task-picker"
+import { trackTasks } from "./tasks"
 import type { WindowState } from "./window"
 
 /** What `Stage` renders. Every field is plain data or a callback, so stories render it without a coordinator. */
@@ -33,6 +35,8 @@ export interface StageProps {
   readonly actions?: JSX.Element
   /** Opens a request's own session in OpenCode (see `TaskCard`). */
   readonly onOpenSession?: (server: string, session: string) => Promise<string | undefined>
+  /** Chooses which task is shown (see `TaskPicker`); shown above the task card when given. */
+  readonly taskPicker?: JSX.Element
   /** The character's display name. */
   readonly name: string
   /** The unsent input. */
@@ -392,6 +396,7 @@ export function Stage(props: StageProps) {
             </Match>
           </Switch>
 
+          {props.taskPicker}
           <Show when={props.run}>
             {(run) => (
               <TaskCard
@@ -742,6 +747,8 @@ export default function View(props: {
   actions?: JSX.Element
   /** See `StageProps.onOpenSession`; defaults to opening it in this window. */
   onOpenSession?: (server: string, session: string) => Promise<string | undefined>
+  /** Overrides the system's reduced-motion setting (the companion's own setting); undefined follows the system. */
+  reducedMotion?: boolean
 }) {
   const ctx = useExtension<typeof definition>()
   const kurisu = ctx.uses.kurisu
@@ -856,6 +863,8 @@ export default function View(props: {
   // Agent mode -------------------------------------------------------------------------------------------------
 
   const session = () => ctx.sessions.current()
+  // The recent tasks for the picker, kept current by C's snapshots.
+  const tasks = trackTasks(kurisu)
   // Submission state lives in the window's submitter (submit.ts), shared with every other KURISU view of the window.
   const submitter = props.submitter
   const shown = submitter.shown
@@ -1110,6 +1119,15 @@ export default function View(props: {
       title={props.title}
       actions={props.actions}
       onOpenSession={props.onOpenSession ?? openHere}
+      taskPicker={
+        <TaskPicker
+          tasks={tasks}
+          selected={shown()?.run}
+          following={props.shared.following()}
+          onPick={(run) => props.shared.pick(run)}
+          onFollow={() => props.shared.followNewest()}
+        />
+      }
       name={chat.pack().name ?? ctx.t("character.name")}
       draft={props.shared.draft()}
       onDraft={props.shared.setDraft}
@@ -1183,7 +1201,7 @@ export default function View(props: {
       voice={false}
       reveal={prefs.value.reveal}
       muted={prefs.value.muted}
-      reducedMotion={reducedMotion()}
+      reducedMotion={props.reducedMotion ?? reducedMotion()}
       blips={props.shared.blips}
       onSubmit={
         connection() === "ready"

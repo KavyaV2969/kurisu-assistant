@@ -23,6 +23,24 @@ export const SharedConfiguration = Schema.Union([
 
 export type SharedConfiguration = typeof SharedConfiguration.Type
 
+/** Quiet hours as settings edit them. */
+export const QuietHours = Schema.Struct({
+  from: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+  until: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+})
+
+/** What the settings page shows: the effective values, and whether the shortcut is registered. */
+export const CompanionSettings = Schema.Struct({
+  quiet: Schema.NullOr(QuietHours),
+  thresholds: Thresholds,
+  shortcut: Schema.String,
+  /** False when another app owns the shortcut. */
+  registered: Schema.Boolean,
+  motion: Schema.Literals(["system", "reduce", "full"]),
+})
+
+export type CompanionSettings = typeof CompanionSettings.Type
+
 /** The view every companion window renders: the machine's `CharacterView` plus a revision that orders updates. */
 export const CompanionView = Schema.Struct({
   state: Schema.Literals(states),
@@ -56,6 +74,8 @@ export const CompanionView = Schema.Struct({
       submission: Schema.optional(SubmissionId),
     }),
   ),
+  /** The companion's settings, as the settings page edits them. */
+  settings: CompanionSettings,
 })
 
 export type CompanionView = typeof CompanionView.Type
@@ -75,6 +95,10 @@ export const CompanionPrefs = Schema.Struct({
   thresholds: Schema.optional(Thresholds),
   /** Where the user dragged the taskbar character (its window's top-left, DIPs); the taskbar corner when absent. */
   position: Schema.optional(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
+  /** The summon shortcut as an Electron accelerator; the default when absent. */
+  shortcut: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  /** Reduced motion for companion windows: follow the system, always reduce, or never. */
+  motion: Schema.optional(Schema.Literals(["system", "reduce", "full"])),
 })
 
 export type CompanionPrefs = typeof CompanionPrefs.Type
@@ -175,6 +199,17 @@ export const KurisuCompanion = Ipc.define({
     answer: { input: Schema.Struct({ id: Schema.String, ...LauncherReply.fields }) },
     /** An app window reports the configuration a new task would use there (see `SharedConfiguration`). */
     configuration: { input: SharedConfiguration },
+    /** Sets or clears quiet hours; saved, applied at once. */
+    setQuiet: { input: Schema.NullOr(QuietHours) },
+    /** Sets the thresholds, or resets them to the defaults with null; saved, applied at once. */
+    setThresholds: { input: Schema.NullOr(Thresholds) },
+    /**
+     * Changes the summon shortcut (an Electron accelerator). Saved only when it registers; otherwise the previous one
+     * stays. Returns whether the new one registered.
+     */
+    setShortcut: { input: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)), output: Schema.Boolean },
+    /** Sets reduced motion for companion windows; saved. */
+    setMotion: { input: Schema.Literals(["system", "reduce", "full"]) },
     /** Opens OpenCode's full interface on a session in the last focused app window ("technical details"). */
     openSession: { input: Schema.Struct({ server: Schema.String, session: Schema.String }), output: Schema.Boolean },
   },

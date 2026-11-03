@@ -34,6 +34,7 @@ const setup = (windows: readonly ReturnType<typeof appWindow>[], overrides: Part
     signal: controller.signal,
     t: (key) => key,
     changed: () => void changes++,
+    shortcut: () => undefined,
     forward: (request, window) => void forwarded.push({ request, window }),
     session: (target, window) => void sessions.push({ ...target, window }),
     tray: { enabled: () => true, dnd: () => false, setEnabled: unused, setDnd: unused },

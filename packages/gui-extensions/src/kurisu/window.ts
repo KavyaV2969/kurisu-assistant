@@ -24,6 +24,16 @@ export interface WindowState {
   select(run: RunId): void
   /** Shows the most recently created run (the summonable companion does this each time it is summoned). */
   follow(): void
+  /** Whether this window shows the newest task (the default) rather than one the user picked. */
+  readonly following: Accessor<boolean>
+  /**
+   * Shows a task the user picked and stops following the newest.
+   *
+   * @param run - The picked run.
+   */
+  pick(run: RunId): void
+  /** Follows the newest task again and shows it. */
+  followNewest(): void
   /** The last stop action and the submission it targeted, kept across views so a retry reuses its key. */
   readonly stop: { current: { readonly submission: string; readonly key: string } | undefined }
   /** The unsent input, kept while views open and close (Home dialog, panel) and never sent on its own. */
@@ -59,6 +69,7 @@ export function createWindowState(
 ): WindowState {
   const [chosen, setChosen] = createSignal<Mode>()
   const [draft, setDraft] = createSignal("")
+  const [following, setFollowing] = createSignal(true)
 
   return {
     blips,
@@ -66,6 +77,15 @@ export function createWindowState(
     activity,
     select: (run) => runs.select(run),
     follow: () => runs.follow(),
+    following,
+    pick(run) {
+      setFollowing(false)
+      runs.select(run)
+    },
+    followNewest() {
+      setFollowing(true)
+      runs.follow()
+    },
     stop: { current: undefined },
     draft,
     setDraft: (text) => setDraft(text),

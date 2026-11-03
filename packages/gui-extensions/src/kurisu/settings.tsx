@@ -5,6 +5,7 @@ import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
 import { createLatest, useExtension } from "../sdk"
 import { CHARACTER_REQUEST_LIMIT_MAX, type CharacterModelOption, type CharacterSettings } from "./contract"
 import { CharacterModelSelect } from "./character-model"
+import CompanionSettings from "./companion/settings-section"
 import type definition from "./index"
 import { MemorySection } from "./memory"
 import { volume, type Presentation } from "./presentation"
@@ -15,7 +16,7 @@ const SEPARATOR = "\u0000"
 /**
  * Settings → KURISU. The character and the execution agent are configured separately: the character's model only
  * speaks, the working model does the work. This page also shows where text is sent, the narration switches, request
- * usage and limits, and the character's memory.
+ * usage and limits, the character's memory, and the desktop companion.
  */
 export default function SettingsView() {
   const ctx = useExtension<typeof definition>()
@@ -509,6 +510,13 @@ export default function SettingsView() {
             </Row>
           </div>
         </section>
+        <CompanionSettings
+          row={(title, description, control) => (
+            <Row title={title} description={description}>
+              {control}
+            </Row>
+          )}
+        />
       </div>
     </>
   )

@@ -374,6 +374,11 @@ const setup: Setup<typeof definition> = (ctx) => {
         { id: "settings-kurisu-reveal", title: ctx.t("settings.reveal.title"), keywords: "typewriter instant" },
         { id: "settings-kurisu-mute", title: ctx.t("settings.mute.title"), keywords: "sound audio" },
         { id: "settings-kurisu-volume", title: ctx.t("settings.volume.title"), keywords: "sound audio" },
+        {
+          id: "settings-kurisu-companion",
+          title: ctx.t("settings.companion"),
+          keywords: "companion taskbar shortcut hotkey quiet hours do not disturb thresholds motion",
+        },
       ]
     },
     render: () => (

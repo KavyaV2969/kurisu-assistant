@@ -141,10 +141,21 @@ export default function Taskbar(props: {
     equals: (previous, next) => previous.revision === next.revision,
   })
 
-  // Reduced motion follows the system setting until the settings phase adds an override.
+  // Reduced motion: the companion setting, or the system's when it says "system".
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
 
-  const syncMotion = () => renderer?.setReducedMotion(motion.matches)
+  const reduced = () => {
+    const setting = view()?.settings.motion ?? "system"
+
+    return setting === "system" ? motion.matches : setting === "reduce"
+  }
+
+  const syncMotion = () => renderer?.setReducedMotion(reduced())
+
+  createKeyed(
+    () => view()?.settings.motion,
+    () => syncMotion(),
+  )
 
   const leave = () => {
     if (!drag) hover(false)

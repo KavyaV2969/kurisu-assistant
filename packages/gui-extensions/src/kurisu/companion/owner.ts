@@ -3,7 +3,7 @@ import os from "node:os"
 import type { CharacterNarration, ExecutionSnapshot, Observation, RunId, SubmissionId } from "../contract"
 import type { Persisted } from "../../sdk/core"
 import type { Surfaces, SurfaceWindow, Windows } from "../../sdk/main"
-import { defaults } from "./config"
+import { defaults, type Thresholds } from "./config"
 import type { CompanionPrefs, CompanionView, Forwarded, OpenRequest, Point, WindowEvent } from "./contract"
 import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
@@ -144,6 +144,31 @@ export interface Companion {
    * @param dnd - On.
    */
   setDnd(dnd: boolean): void
+  /**
+   * Sets or clears quiet hours.
+   *
+   * @param quiet - The hours, or null for none.
+   */
+  setQuiet(quiet: { readonly from: number; readonly until: number } | null): void
+  /**
+   * Sets the thresholds, or resets them with null.
+   *
+   * @param thresholds - The thresholds, or null for the defaults.
+   */
+  setThresholds(thresholds: Thresholds | null): void
+  /**
+   * Changes the summon shortcut; saved only when it registers.
+   *
+   * @param accelerator - An Electron accelerator.
+   * @returns Whether it registered.
+   */
+  setShortcut(accelerator: string): boolean
+  /**
+   * Sets reduced motion for companion windows.
+   *
+   * @param motion - System, always reduce, or never.
+   */
+  setMotion(motion: "system" | "reduce" | "full"): void
   /** The summonable companion (window, shortcut, tray). */
   readonly launcher: Launcher
 }
@@ -181,6 +206,13 @@ export function createCompanion(input: CompanionInput): Companion {
       edge,
       launcher: launcher.state(),
       configuration: launcher.configuration(),
+      settings: {
+        quiet: input.prefs.value.quiet ?? null,
+        thresholds: input.prefs.value.thresholds ?? defaults,
+        shortcut: launcher.shortcut().accelerator,
+        registered: launcher.shortcut().registered,
+        motion: input.prefs.value.motion ?? "system",
+      },
     }
 
     if (input.narration) value.narration = narrationView(input.narration())
@@ -200,6 +232,7 @@ export function createCompanion(input: CompanionInput): Companion {
     signal: input.signal,
     t: (key) => input.t(key),
     changed: publish,
+    shortcut: () => input.prefs.value.shortcut,
     forward: (request, window) => input.forward(request, window),
     session: (target, window) => input.session(target, window),
     tray: {
@@ -323,11 +356,26 @@ export function createCompanion(input: CompanionInput): Companion {
     syncDnd()
   }
 
+  // After sleep or unlock the world may have changed (displays, fullscreen apps, a long gap since the last CPU sample):
+  // place the window again and sample afresh instead of trusting the state from before.
+  const wake = () => {
+    reposition()
+    cpuSample = undefined
+    fullscreen = undefined
+    void native?.then((loaded) => {
+      if (!surface) return
+      checkFullscreen(loaded)
+      sampleSystem(loaded)
+    })
+  }
+
   // Display changes and polling run only while the window is open, so a switched-off companion costs nothing.
   const watch = (screen: Electron.Screen) => {
     screen.on("display-added", reposition)
     screen.on("display-removed", reposition)
     screen.on("display-metrics-changed", reposition)
+    electron?.powerMonitor.on("resume", wake)
+    electron?.powerMonitor.on("unlock-screen", wake)
     native ??= input.native()
 
     void native.then((loaded) => {
@@ -343,6 +391,8 @@ export function createCompanion(input: CompanionInput): Companion {
     electron?.screen.off("display-added", reposition)
     electron?.screen.off("display-removed", reposition)
     electron?.screen.off("display-metrics-changed", reposition)
+    electron?.powerMonitor.off("resume", wake)
+    electron?.powerMonitor.off("unlock-screen", wake)
     clearInterval(poll)
     poll = undefined
     clearInterval(systemTimer)
@@ -500,6 +550,38 @@ export function createCompanion(input: CompanionInput): Companion {
         draft.dnd = dnd
       })
       syncDnd()
+      publish()
+    },
+    setQuiet(quiet) {
+      input.prefs.update((draft) => {
+        draft.quiet = quiet ?? undefined
+      })
+      syncDnd()
+      publish()
+    },
+    setThresholds(next) {
+      input.prefs.update((draft) => {
+        draft.thresholds = next ?? undefined
+      })
+      machine.configure(next ?? defaults, now())
+      schedule()
+      publish()
+    },
+    setShortcut(accelerator) {
+      const registered = launcher.setShortcut(accelerator)
+
+      if (registered)
+        input.prefs.update((draft) => {
+          draft.shortcut = accelerator
+        })
+      publish()
+
+      return registered
+    },
+    setMotion(motion) {
+      input.prefs.update((draft) => {
+        draft.motion = motion
+      })
       publish()
     },
   }

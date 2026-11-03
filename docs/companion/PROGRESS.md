@@ -9,7 +9,7 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 - [x] M1. Summonable shell (built and verified live: earlier phases 4b-1, 4b-2)
 - [x] M2. Usable Agent interface (verified live 2026-10-20; uncommitted)
 - [ ] M3. Character integration (waits for B's `dev2`)
-- [ ] M4. Daily-use controls and lifecycle
+- [x] M4. Daily-use controls and lifecycle (verified live 2026-10-20; chat history waits for M3)
 - [ ] M5. Packaged Windows prototype
 - [ ] M6. Voice
 - Optional extras: [x] taskbar character and peek (phase 2), [x] system awareness (phase 3), [ ] quick bubble,
@@ -38,6 +38,112 @@ an intentional M3 merge that retains the companion and execution owner. C's opti
 configuration revision does not supply execution/run/submission/report identity. No B files were merged here.
 
 Earlier sections below keep their original phase names (Phase 1 ... Phase 4b) for history.
+
+## UI polish plan (approved 2026-10-20)
+
+From screenshots of every surface after M4. Presentation only: no behaviour or contract changes; every change keeps
+labels, keyboard access and reduced motion.
+
+1. **Companion windows can be moved.** Frameless windows have no title bar: give the collapsed bar and the expanded
+   header a drag region (controls stay clickable), and remember the position per size until the display changes.
+2. **Expanded companion.**
+   - Portrait: replace the flat grey "K" square with a proper placeholder card (soft gradient from the state tint, the
+     state face from the placeholder renderer, name and a state chip such as "Needs your permission"), driven by the
+     revealed state; real art drops into the same slot later.
+   - Header: compact icon buttons with tooltips (technical details, collapse, close) instead of text buttons; the
+     context line as a quiet breadcrumb ("OpenCode · project").
+   - Body: hide the empty "No messages yet." log in Agent mode so the task card and activity use the space; tighter
+     spacing in the task card; status as a coloured chip; activity lines with aligned icons.
+   - Input: mode and task target on one row, the configuration line small and muted under the field, a send button
+     inside the field.
+3. **Collapsed bar.** Icon buttons (expand, close) with tooltips; a state chip beside the portrait when something
+   needs the user (waiting requests count, working, connection lost); larger input text and an Enter hint; a subtle
+   entrance animation (none with reduced motion).
+4. **Taskbar character and peek.** Soft drop shadow and a small hover lift for the character; the peek card with the
+   same chip styles and an arrow toward the character; badges as small rounded pills.
+5. **Task picker.** Relative times ("5 min ago") with the date on hover, and the status as a chip; the active task
+   marked.
+6. **Consistency.** One set of status chip colours shared by the task card, picker, peek and bar; check light and dark
+   themes in every companion window; check 100/125/150 % scaling.
+
+Evidence: before/after screenshots of each surface recorded here.
+
+## M4 result
+
+- **Task picker** (`task-picker.tsx`, `tasks.ts`, +3 tests): above the task card in the panel and the companion.
+  "Newest task (follows new tasks)" is the default; the 12 most recent tasks are named by time, project folder and
+  status (C's run summaries carry no instruction text), kept current by snapshots. Picking a task stops following;
+  the companion's summon rule respects it (`WindowState.following/pick/followNewest`).
+- **Companion settings** (Settings → KURISU → Companion, `companion/settings-section.tsx`): desktop companion on/off,
+  do not disturb, quiet hours (from/until), summon shortcut recorder (`companion/shortcut.ts`, +6 tests; needs Ctrl,
+  Alt or Win plus a key; Esc cancels), character timing (bored, asleep, long task, CPU %, low battery %, validated, reset
+  to defaults), reduce motion (system/reduce/full). Main applies each change at once (`setQuiet`, `setThresholds` →
+  `machine.configure`, `setShortcut` re-registers and keeps the old one if the new one is taken, `setMotion`).
+- **Lifecycle:** after `powerMonitor` resume or unlock the taskbar window re-places itself, re-checks fullscreen and
+  samples CPU afresh; a visible companion window re-centres when a display is removed or changes.
+- **Verified live:** the picker listed 12 tasks plus "Newest" and showed the picked one; settings changed the shortcut
+  to Ctrl+Alt+J (registered) and back, saved "bored after 1 min" then reset, quiet hours 22–07 hid the taskbar
+  character at 3 am and turning them off restored it; keyboard: summoning focuses the input, Tab reaches every
+  control in order (collapsed: mode, input, Expand, Hide; expanded: header actions, task picker, report, mode, target,
+  message), no unlabelled controls. Sleep/unlock and display removal are not reproducible here (manual checks).
+- **Deferred:** character chat history and B's memory controls (M3); voice settings (M6).
+- **Request to C:** a short instruction excerpt in `RunSummary`, so tasks can be named by what they were about.
+- Checks: gui-extensions 481 tests, typecheck 35/35, lint:changed and full lint clean.
+
+## M4 port onto main (2026-11-03, branch `developer-a1-m4`, not pushed)
+
+`origin/developer-a1-v1` was moved back to `39470e4`, so M4 existed only locally (`cab0ca4`). It was brought onto main
+at `9ba60045b1` on its own branch; the original branch is untouched. Both sides kept in every conflict: main's narration
+view, saved `position`, launcher Menu and Agent settings buttons, drag-aware hover and `second-instance`/`activate`
+handling, with M4's settings, shortcut, motion, wake and display recovery.
+
+- **Changed in the port:** `recover` now keeps the window inside its display instead of re-placing it, so it no longer
+  loses where the user moved it.
+- **Picker bug found and fixed:** main reports every saved run again when it starts. A run outside the recent twelve
+  looked new, got the current time and pushed the real tasks out, so every label showed the same time. The window now
+  keeps all saved tasks and shows the recent twelve (`withSaved`, 4 new tests). `listRuns` pages oldest first, so the
+  page cap, which would have dropped the newest runs, is gone.
+- **Verified live with the mock:** real times newest first, pinning a task, a send moving to that task, following the
+  newest; the Companion section on main's KURISU settings tab, shortcut change and restore, motion setting; taskbar
+  surface and launcher open. Not rechecked live after the port: quiet hours taking effect, resume or unlock wake, and
+  display removal (unit tests only).
+- **Not caused by the port:** `character/pack.test.ts` fails when the temp path is a Windows short name (`THRIAM~1`);
+  `inside` compares a real path with an unresolved root. `worker-rpc.test.ts` failed once in a full run and passed 3 of
+  3 alone. Sending logs a Solid "computations created outside a root" warning from main's `onSubmit` prop in `view.tsx`.
+- **Dev note:** Windows may reserve the default debug port 9333 (`netsh interface ipv4 show excludedportrange
+  protocol=tcp`); set `KURISU_CDP_PORT`, for example 9555.
+
+## M4 plan (approved 2026-10-20)
+
+M3 needs B's `dev2` (now has `submitCharacterChat`, conversation list/create/select, character config and pack
+selection; it rewrites `kurisu/main.ts`), which is not merged; merging it is a team decision. M4 has no dependency.
+Split into two sessions:
+
+### M4-1. Task selection and companion settings
+- **Task selection** in the expanded companion: a "Tasks" menu in the header listing recent runs (`listRuns`, newest
+  first, with status), picking one shows it; the summon rule becomes "follow the newest task unless you picked one
+  since the last summon". The panel gets the same picker in its task card header.
+- **Companion settings** (new "Companion" section on the KURISU settings page, values in the companion store, applied
+  live by main through new Ipc methods):
+  - Summon shortcut: record a key combination, re-register it, show "in use by another app" when registration fails.
+  - Desktop companion on/off; do not disturb; quiet hours (from/until hour, off by default).
+  - Thresholds: bored after (min), asleep after (min), long task after (s), strained at CPU %, low battery at %;
+    validated, with "reset to defaults". The machine reconfigures live (`configure`).
+  - Reduce motion: system / always / never, used by every companion renderer.
+- Separate actions: Stop audio (exists), Interrupt task (task card); Stop response belongs to Chat (M3).
+
+### M4-2. Accessibility and lifecycle
+- **Keyboard:** every companion control reachable and labelled; the collapsed bar's tab order; focus returns to the
+  previous app on Esc; the taskbar character stays non-focusable by design, with the tray and shortcut as the keyboard
+  route (documented).
+- **Lifecycle:** on `powerMonitor` resume and unlock, re-place the taskbar window, re-check fullscreen, restart CPU
+  sampling (no stale delta) and re-read idle time; a companion window left on a removed display is re-centred when
+  shown; a renderer reload re-syncs the launcher state without resubmitting; reconnects never resubmit (C) and never
+  replay speech (nothing to replay until M6).
+- **Tests:** settings validation and live reconfigure, shortcut re-registration and conflict, task picker selection,
+  lifecycle helpers; live checks recorded here.
+
+Not in M4: character chat history and B's memory controls (with M3), voice settings (M6), packaging (M5).
 
 ## M2 result (uncommitted)
 
@@ -463,8 +569,8 @@ companion not stealing focus; Quit while a task runs; koffi missing (no fullscre
 
 ## Notes for next session
 
-- **M2 is done (above).** Next: M3 once B's `dev2` lands (check with `git fetch`), otherwise M4 (task/history selection,
-  settings, accessibility, lifecycle). The old Phase 4 (quick bubble)
+- **M4 is done (committed).** Next: a UI polish pass across every companion surface (the user's request),
+  then M3 once B's `dev2` is merged, or M5 (packaging). The old Phase 4 (quick bubble)
   and Phase 5 (full window) are replaced: the bubble is an optional extra, the full window is the expanded companion.
 - Phase 3 is done (committed); the review fixes and doc rewrite above are the latest work.
 - **Phase 4b is done (committed, verified live).**

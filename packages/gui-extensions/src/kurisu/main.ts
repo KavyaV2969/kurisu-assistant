@@ -1548,6 +1548,10 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     answer: ({ id, ...reply }) => companion.launcher.answer(id, reply),
     configuration: (configuration, caller) => companion.launcher.report(caller.window, configuration),
     openSession: (target) => companion.launcher.openSession(target),
+    setQuiet: (quiet) => companion.setQuiet(quiet),
+    setThresholds: (thresholds) => companion.setThresholds(thresholds),
+    setShortcut: (accelerator) => companion.setShortcut(accelerator),
+    setMotion: (motion) => companion.setMotion(motion),
   })
 
   // Read-only validation of saved associations, then observation of the verified ones.

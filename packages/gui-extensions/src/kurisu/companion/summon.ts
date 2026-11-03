@@ -37,6 +37,8 @@ export interface LauncherInput {
   forward(request: Forwarded, window: number): void
   /** Asks one app window to show a session (the Ipc `session` event). */
   session(target: { readonly server: string; readonly session: string }, window: number): void
+  /** The saved summon shortcut, if the user changed it. */
+  shortcut(): string | undefined
   /** How long a forwarded submission may wait for its answer, ms; defaults to 20 s (tests shorten it). */
   readonly answerTimeout?: number
   /** The tray menu's toggles, owned by the companion. */
@@ -68,6 +70,15 @@ export interface Launcher {
    * @param waiting - The number of waiting requests.
    */
   waiting(waiting: number): void
+  /** The summon shortcut in use (or wanted), and whether it registered. */
+  shortcut(): { readonly accelerator: string; readonly registered: boolean }
+  /**
+   * Replaces the summon shortcut. The previous one is kept when the new one cannot be registered.
+   *
+   * @param accelerator - An Electron accelerator, e.g. "Control+Alt+K".
+   * @returns Whether the new shortcut registered.
+   */
+  setShortcut(accelerator: string): boolean
   /** Hides the window; work continues. */
   dismiss(): void
   /** Grows to the expanded companion. */
@@ -122,6 +133,7 @@ export function createLauncher(input: LauncherInput): Launcher {
   let pending = 0
   // False when another app owns the summon shortcut: the tray says so and stays the way in.
   let shortcut = true
+  let accelerator = input.shortcut() ?? summonShortcut
   const waiting = new Map<string, (reply: LauncherReply) => void>()
   // Each app window's new-task configuration; launcher submissions go to the last focused one.
   const configurations = new Map<number, SharedConfiguration>()
@@ -181,6 +193,15 @@ export function createLauncher(input: LauncherInput): Launcher {
     placed.set(state, bounds)
   }
 
+  // A display removed or rearranged while the companion shows could leave it off screen: bring it back inside the
+  // display it is on, keeping where the user put it as far as that display allows.
+  const recover = () => {
+    if (!surface || !electron || state === "hidden") return
+    const bounds = surface.window.getBounds()
+
+    surface.window.setBounds(keepInside(electron.screen.getDisplayMatching(bounds).workArea, bounds))
+  }
+
   const ensure = () => {
     if (surface || !electron || input.signal.aborted) return surface
     const current = area()
@@ -199,11 +220,16 @@ export function createLauncher(input: LauncherInput): Launcher {
     surface = opened
     opened.window.on("will-move", (_event, bounds) => remember(bounds))
     opened.window.on("will-resize", (_event, bounds) => remember(bounds))
+    electron.screen.on("display-removed", recover)
+    electron.screen.on("display-metrics-changed", recover)
     // The command bar is a launcher: it goes away when the user clicks elsewhere. The expanded companion stays.
     opened.window.on("blur", () => {
       if (state === "collapsed") dismiss()
     })
     opened.on("closed", () => {
+      electron?.screen.off("display-removed", recover)
+      electron?.screen.off("display-metrics-changed", recover)
+
       if (surface !== opened) return
       surface = undefined
       set("hidden")
@@ -248,13 +274,24 @@ export function createLauncher(input: LauncherInput): Launcher {
     tray.setToolTip(parts.filter((part) => part !== "").join(" · "))
   }
 
+  // Registers a shortcut; an invalid accelerator counts as not registered.
+  const register = (next: string) => {
+    if (!electron) return false
+
+    try {
+      return electron.globalShortcut.register(next, () => toggle())
+    } catch {
+      return false
+    }
+  }
+
   const startSystem = async () => {
     // Shortcut and tray belong to a running desktop app only.
     if (!process.versions.electron) return
     electron = await import("electron")
 
     if (input.signal.aborted) return
-    const { globalShortcut, Menu, Tray, app, nativeImage } = electron
+    const { Menu, Tray, app, nativeImage } = electron
 
     // A closed app window's configuration no longer applies.
     input.windows.on("close", (window) => {
@@ -262,7 +299,7 @@ export function createLauncher(input: LauncherInput): Launcher {
     })
 
     // Another app may own the shortcut; the tray says so and still summons.
-    shortcut = globalShortcut.register(summonShortcut, () => toggle())
+    shortcut = register(accelerator)
 
     // Relaunching the app summons the companion; the technical window opens only on explicit navigation.
     const secondInstance = (_event: Electron.Event, argv: string[]) => {
@@ -314,7 +351,7 @@ export function createLauncher(input: LauncherInput): Launcher {
   void startSystem().catch(() => undefined)
 
   input.signal.addEventListener("abort", () => {
-    electron?.globalShortcut.unregister(summonShortcut)
+    if (shortcut) electron?.globalShortcut.unregister(accelerator)
     tray?.destroy()
     tray = undefined
     waiting.forEach((settle) => settle({ message: input.t("companion.launcher.noAnswer"), run: null }))
@@ -330,6 +367,30 @@ export function createLauncher(input: LauncherInput): Launcher {
       if (count === pending) return
       pending = count
       refreshTray()
+    },
+    shortcut: () => ({ accelerator, registered: shortcut }),
+    setShortcut(next) {
+      if (!electron) return false
+
+      if (next === accelerator && shortcut) return true
+
+      if (shortcut) electron.globalShortcut.unregister(accelerator)
+
+      if (register(next)) {
+        accelerator = next
+        shortcut = true
+        refreshTray()
+        input.changed()
+
+        return true
+      }
+
+      // Keep the previous shortcut working.
+      shortcut = register(accelerator)
+      refreshTray()
+      input.changed()
+
+      return false
     },
     dismiss,
     expand() {

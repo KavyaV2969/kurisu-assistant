@@ -192,10 +192,13 @@ export default function Launcher(props: {
   )
 
   // Each time the companion is summoned it shows what is happening now: the newest task, with its waiting requests,
-  // wherever it was started. Picking an earlier task arrives with task selection (milestone M4).
+  // wherever it was started, unless the user picked a task in the task picker.
   createKeyed(
     () => view()?.launcher !== undefined && view()?.launcher !== "hidden",
-    () => props.shared.follow(),
+    () => {
+      // A task the user picked stays shown until they choose to follow the newest again.
+      if (props.shared.following()) props.shared.follow()
+    },
   )
 
   const onKey = (event: KeyboardEvent) => {
@@ -236,6 +239,17 @@ export default function Launcher(props: {
       }}
     />
   )
+
+  // The companion's reduced-motion setting; "system" leaves the view to follow the system.
+  const motionOverride = () => {
+    const setting = view()?.settings.motion
+
+    if (setting === "reduce") return true
+
+    if (setting === "full") return false
+
+    return undefined
+  }
 
   const actions = (
     <>
@@ -413,6 +427,7 @@ export default function Launcher(props: {
             layout="companion"
             title={title()}
             actions={actions}
+            reducedMotion={motionOverride()}
             onOpenSession={async (server, session) => {
               const client = companion()
 
