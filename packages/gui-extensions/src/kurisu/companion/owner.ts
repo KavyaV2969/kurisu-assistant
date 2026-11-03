@@ -267,10 +267,12 @@ export function createCompanion(input: CompanionInput): Companion {
     machine.dispatch(event, now())
     schedule()
 
-    if (event.type !== "PERMISSION_REQUESTED" && event.type !== "PERMISSION_RESOLVED") return
+    const opened = event.type === "PERMISSION_REQUESTED" || event.type === "QUESTION_ASKED"
+
+    if (!opened && event.type !== "PERMISSION_RESOLVED" && event.type !== "QUESTION_RESOLVED") return
     const before = waiting.size
 
-    if (event.type === "PERMISSION_REQUESTED") waiting.add(event.id)
+    if (opened) waiting.add(event.id)
     else waiting.delete(event.id)
 
     if (waiting.size !== before) launcher.waiting(waiting.size)

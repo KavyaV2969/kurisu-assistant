@@ -28,6 +28,10 @@ export type CompanionEvent =
   | { readonly type: "PERMISSION_REQUESTED"; readonly id: string }
   /** That request left the pending set (answered, cancelled or gone; never evidence of approval). */
   | { readonly type: "PERMISSION_RESOLVED"; readonly id: string }
+  /** The agent waits for the user's answer to one question. */
+  | { readonly type: "QUESTION_ASKED"; readonly id: string }
+  /** That question left the pending set (answered, dismissed or gone). */
+  | { readonly type: "QUESTION_RESOLVED"; readonly id: string }
   /** A tool or model error happened. */
   | { readonly type: "ERROR" }
   /** System-wide input idle time, and the local hour (0–23) for late-night rules. */
@@ -77,6 +81,8 @@ export const eventTypes = [
   "TOOL_END",
   "PERMISSION_REQUESTED",
   "PERMISSION_RESOLVED",
+  "QUESTION_ASKED",
+  "QUESTION_RESOLVED",
   "ERROR",
   "IDLE_TICK",
   "FULLSCREEN_ON",

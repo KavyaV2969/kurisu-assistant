@@ -215,10 +215,11 @@ export default function Taskbar(props: {
         <PlaceholderRenderer
           name={props.name}
           state={view()?.state}
+          grow={view()?.edge === "left" ? "right" : "left"}
           portrait={(expression) => (
             <Portrait
               pack={props.chat.pack()}
-              expression={expression}
+              expression={expression()}
               size="taskbar"
               name={props.name}
               label={props.name}

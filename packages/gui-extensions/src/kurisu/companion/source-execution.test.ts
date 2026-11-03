@@ -107,7 +107,7 @@ describe("fromObservation", () => {
     ])
   })
 
-  test("questions wait for the user like permissions", () => {
+  test("a question waits as a question, not as a permission", () => {
     const question = decode({
       ...base(),
       kind: "interaction",
@@ -116,9 +116,19 @@ describe("fromObservation", () => {
       summary: { text: "Which branch?", complete: true },
     })
 
-    expect(fromObservation(question)).toEqual([
-      { type: "PERMISSION_REQUESTED", id: JSON.stringify([server, session, "question", "frm_01"]) },
-    ])
+    const id = JSON.stringify([server, session, "question", "frm_01"])
+
+    expect(fromObservation(question)).toEqual([{ type: "QUESTION_ASKED", id }])
+
+    const answered = decode({
+      ...base(),
+      kind: "interaction",
+      interaction: { kind: "question", form: "frm_01" },
+      status: { state: "gone", at: 2, disposition: "unknown" },
+      summary: { text: "Which branch?", complete: true },
+    })
+
+    expect(fromObservation(answered)).toEqual([{ type: "QUESTION_RESOLVED", id }])
   })
 
   test("resolving a request on one server never clears the same id on another", () => {

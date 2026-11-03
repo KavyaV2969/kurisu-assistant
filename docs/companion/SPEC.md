@@ -141,7 +141,8 @@ shows one is required.
 | `speaking` | **Audio actually playing** (never text arriving or a typewriter reveal) | Talking, lip sync |
 | `working` | One or more tools running | Typing on a tiny laptop |
 | `long_task` | `working` for more than T seconds | Sipping tea, progress hint |
-| `needs_permission` | A permission, question or form waiting for the user | Looks at the user, hand raised |
+| `needs_permission` | A permission waiting for the user | Looks at the user, hand raised |
+| `needs_answer` | A question or form waiting for the user | Looks at the user, hand raised |
 | `finished` | A turn ended normally (execution ended; **not** a claim that the goal was met) | Calm "done" pose (short) |
 | `error` | A tool failed or a turn ended in an error | Flustered (short) |
 | `attention` | A turn finished while the user was away | Waves until acknowledged |
@@ -155,7 +156,7 @@ Overlays layer on the base state and stay as long as their fact lasts:
 
 ### 3.3 Rules
 
-- Priority, highest first: `hidden` > `needs_permission` > `error` > `listening` > `speaking` > `working`/`long_task` >
+- Priority, highest first: `hidden` > `needs_permission` > `needs_answer` > `error` > `listening` > `speaking` > `working`/`long_task` >
   `thinking` > `finished` > `attention` > `waking` > idle family.
 - Short states (`finished`, `error`, `waking`) return on their own after their duration. A short `error` ending never
   clears a persistent problem: those are overlays (`disconnected`, `unsure`) and the task card's status.

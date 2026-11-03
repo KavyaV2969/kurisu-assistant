@@ -1,7 +1,10 @@
+import type { Expression } from "../model"
+
 /** Base states of the character (SPEC.md §2). Exactly one is current. */
 export const states = [
   "hidden",
   "needs_permission",
+  "needs_answer",
   "error",
   "listening",
   "speaking",
@@ -18,6 +21,20 @@ export const states = [
 
 /** One base state. */
 export type CharacterState = (typeof states)[number]
+
+/**
+ * The portrait's expression for a state; a stand-in until the personality layer chooses them.
+ *
+ * @param state - The character's state, if known.
+ * @returns The expression to show.
+ */
+export function expressionOf(state: CharacterState | undefined): Expression {
+  if (state === "thinking" || state === "working" || state === "long_task") return "thinking"
+
+  if (state === "error" || state === "needs_permission" || state === "needs_answer") return "worried"
+
+  return "neutral"
+}
 
 /**
  * Overlays layered on the base state; any number can apply. System-aware ones (strained, tired, low_battery), and

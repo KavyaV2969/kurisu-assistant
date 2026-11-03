@@ -1,13 +1,14 @@
-import { createSignal, For, onCleanup, Show, type JSX } from "solid-js"
+import { createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
 import { useExtension } from "../../sdk/solid"
 import type definition from "../index"
-import type { CharacterState, Overlay } from "./states"
+import { expressionOf, type CharacterState, type Overlay } from "./states"
 import { openness, type CharacterRenderer, type HitArea, type Mouth } from "./renderer"
 
 // A face per state: placeholder art only, replaced by sprites or Rive/Live2D behind the same interface.
 const faces: Readonly<Record<CharacterState, string>> = {
   hidden: "",
   needs_permission: "✋",
+  needs_answer: "💬",
   error: "😣",
   listening: "👂",
   speaking: "🗣️",
@@ -26,6 +27,7 @@ const faces: Readonly<Record<CharacterState, string>> = {
 const tints: Readonly<Record<CharacterState, string>> = {
   hidden: "",
   needs_permission: "bg-amber-500/30",
+  needs_answer: "bg-amber-500/30",
   error: "bg-red-500/30",
   listening: "bg-sky-500/30",
   speaking: "bg-sky-500/20",
@@ -45,6 +47,7 @@ const motion: Readonly<Partial<Record<CharacterState, string>>> = {
   thinking: "animate-pulse",
   attention: "animate-bounce",
   needs_permission: "animate-pulse",
+  needs_answer: "animate-pulse",
 }
 
 const badges: Readonly<Record<Overlay, string>> = {
@@ -70,8 +73,13 @@ export function PlaceholderRenderer(props: {
   name: string
   /** The state to start with. */
   state?: CharacterState
-  /** Pack portrait; emoji remains the fallback while a pack is unavailable. */
-  portrait?: (expression: string) => JSX.Element
+  /**
+   * Pack portrait; emoji remains the fallback while a pack is unavailable. It is called once, so it gets an accessor:
+   * the expression changes with the state.
+   */
+  portrait?: (expression: Accessor<string>) => JSX.Element
+  /** Which way a label wider than the character runs, so it stays on screen; to the right by default. */
+  grow?: "left" | "right"
   /** Receives the renderer once it is mounted. */
   controller(renderer: CharacterRenderer): void
 }) {
@@ -150,17 +158,7 @@ export function PlaceholderRenderer(props: {
               </span>
             }
           >
-            {(portrait) =>
-              portrait()(
-                grabbed()
-                  ? "embarrassed"
-                  : state() === "error" || state() === "needs_permission"
-                    ? "worried"
-                    : state() === "working" || state() === "long_task" || state() === "thinking"
-                      ? "thinking"
-                      : "neutral",
-              )
-            }
+            {(portrait) => portrait()(() => (grabbed() ? "embarrassed" : expressionOf(state())))}
           </Show>
           <span
             aria-hidden="true"
@@ -171,9 +169,11 @@ export function PlaceholderRenderer(props: {
             <For each={overlays()}>{(overlay) => <span class="text-[18px]">{badges[overlay]}</span>}</For>
           </div>
         </div>
-        <span class="rounded-full bg-v2-background-bg-layer-01/90 px-2 text-12-medium text-v2-text-text-base shadow-sm">
-          {grabbed() ? ctx.t("companion.grabbed") : ctx.t(`companion.state.${state()}`)}
-        </span>
+        <div class="flex w-full [justify-content:safe_center]" dir={props.grow === "left" ? "rtl" : "ltr"}>
+          <span dir="auto" class="shrink-0 whitespace-nowrap rounded-full bg-v2-background-bg-layer-01/90 px-2 text-12-medium text-v2-text-text-base shadow-sm">
+            {grabbed() ? ctx.t("companion.grabbed") : ctx.t(`companion.state.${state()}`)}
+          </span>
+        </div>
       </Show>
     </div>
   )

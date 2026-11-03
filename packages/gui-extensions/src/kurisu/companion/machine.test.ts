@@ -39,6 +39,7 @@ describe("priority", () => {
   const raise: Readonly<Partial<Record<CharacterState, readonly CompanionEvent[]>>> = {
     hidden: [{ type: "DND_ON" }],
     needs_permission: [{ type: "PERMISSION_REQUESTED", id: "p" }],
+    needs_answer: [{ type: "QUESTION_ASKED", id: "q" }],
     error: [{ type: "ERROR" }],
     listening: [{ type: "LISTENING_START" }],
     speaking: [{ type: "SPEAKING_START" }],
@@ -47,7 +48,7 @@ describe("priority", () => {
     finished: [{ type: "GEN_START", id: "g1" }, { type: "GEN_END", id: "g1", ok: true }],
   }
 
-  const order: readonly CharacterState[] = ["hidden", "needs_permission", "error", "listening", "speaking", "working", "thinking", "finished"]
+  const order: readonly CharacterState[] = ["hidden", "needs_permission", "needs_answer", "error", "listening", "speaking", "working", "thinking", "finished"]
   const pairs = order.flatMap((high, index) => order.slice(index + 1).map((low) => [high, low] as const))
 
   test.each(pairs)("%s outranks %s", (high, low) => {
@@ -140,6 +141,16 @@ describe("attention and presence", () => {
     expect(run(base, later)).toBe("attention")
     expect(run([...base, [later, { type: "NOTICED" }]], later)).toBe("idle")
     expect(run([...base, [later, { type: "PRESENCE", away: false }]], later)).toBe("idle")
+  })
+
+  test("a question names itself, and a waiting permission takes priority over it", () => {
+    const asked = [t0, { type: "QUESTION_ASKED", id: "q" }] as const
+    const requested = [t0, { type: "PERMISSION_REQUESTED", id: "p" }] as const
+
+    expect(run([asked], t0)).toBe("needs_answer")
+    expect(run([asked, requested], t0)).toBe("needs_permission")
+    expect(run([asked, requested, [t0, { type: "PERMISSION_RESOLVED", id: "p" }]], t0)).toBe("needs_answer")
+    expect(run([asked, [t0, { type: "QUESTION_RESOLVED", id: "q" }]], t0)).not.toBe("needs_answer")
   })
 
   test("permissions resolve individually", () => {

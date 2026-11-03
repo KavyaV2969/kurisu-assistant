@@ -320,6 +320,7 @@ export default {
   "companion.launcher.drag": "Drag to move",
   "companion.state.hidden": "Hidden",
   "companion.state.needs_permission": "Needs your permission",
+  "companion.state.needs_answer": "Has a question for you",
   "companion.state.error": "Something went wrong",
   "companion.state.listening": "Listening",
   "companion.state.speaking": "Speaking",

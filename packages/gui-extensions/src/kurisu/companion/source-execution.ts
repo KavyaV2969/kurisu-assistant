@@ -48,9 +48,10 @@ export function fromObservation(observation: Observation): readonly CompanionEve
         observation.interaction.kind === "permission" ? observation.interaction.request : observation.interaction.form,
       ])
 
-      return observation.status.state === "pending"
-        ? [{ type: "PERMISSION_REQUESTED", id }]
-        : [{ type: "PERMISSION_RESOLVED", id }]
+      if (observation.interaction.kind === "question")
+        return [{ type: observation.status.state === "pending" ? "QUESTION_ASKED" : "QUESTION_RESOLVED", id }]
+
+      return [{ type: observation.status.state === "pending" ? "PERMISSION_REQUESTED" : "PERMISSION_RESOLVED", id }]
     }
 
     case "connection":

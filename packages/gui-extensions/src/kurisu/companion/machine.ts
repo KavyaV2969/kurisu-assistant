@@ -13,6 +13,7 @@ export interface Facts {
   readonly dnd: boolean
   /** Ids of permission requests waiting for the user. */
   readonly permissions: readonly string[]
+  readonly questions: readonly string[]
   /** The microphone is capturing or the user is typing. */
   readonly listening: boolean
   /** Synthesised speech is playing. */
@@ -66,6 +67,7 @@ export const initial: Facts = {
   fullscreen: false,
   dnd: false,
   permissions: [],
+  questions: [],
   listening: false,
   speaking: false,
   generations: [],
@@ -108,7 +110,7 @@ const live = (facts: Facts, state: ShortState, now: number) =>
   facts.short.some((item) => item.state === state && item.until > now)
 
 /**
- * The base state the facts call for, in the spec's priority order: `hidden` > `needs_permission` > `error` >
+ * The base state the facts call for, in the spec's priority order: `hidden` > `needs_permission` > `needs_answer` > `error` >
  * `listening` > `speaking` > `working`/`long_task` > `thinking` > `finished` > `attention` > `waking` > idle family.
  *
  * @param facts - The facts.
@@ -120,6 +122,8 @@ export function derive(facts: Facts, now: number, config: Thresholds): Character
   if (facts.fullscreen || facts.dnd) return "hidden"
 
   if (facts.permissions.length > 0) return "needs_permission"
+
+  if (facts.questions.length > 0) return "needs_answer"
 
   if (live(facts, "error", now)) return "error"
 
@@ -227,6 +231,10 @@ const apply = (facts: Facts, event: CompanionEvent, now: number, config: Thresho
       return { ...facts, permissions: withOnce(facts.permissions, event.id) }
     case "PERMISSION_RESOLVED":
       return { ...facts, permissions: without(facts.permissions, event.id) }
+    case "QUESTION_ASKED":
+      return { ...facts, questions: withOnce(facts.questions, event.id) }
+    case "QUESTION_RESOLVED":
+      return { ...facts, questions: without(facts.questions, event.id) }
     case "ERROR":
       return flash(facts, "error", now, config)
     case "IDLE_TICK":

@@ -9,13 +9,14 @@ import { createKeyed, createLatest } from "../../sdk/reactive"
 import { useExtension } from "../../sdk/solid"
 import type { Kurisu, RunConfiguration } from "../contract"
 import type definition from "../index"
-import type { Expression, Mode } from "../model"
+import type { Mode } from "../model"
 import type { Chat } from "../chat"
 import type { Pack } from "../pack"
 import { Portrait } from "../portrait"
 import View from "../view"
 import type { WindowState } from "../window"
-import type { CompanionView, KurisuCompanion } from "./contract"
+import type { KurisuCompanion } from "./contract"
+import { expressionOf } from "./states"
 import { createRemoteSubmitter } from "./remote"
 import { minibarLine } from "./minibar"
 import { readAgentPreferences } from "../agent-preference-reader"
@@ -23,15 +24,6 @@ import { readAgentPreferences } from "../agent-preference-reader"
 type Companion = IpcClient<typeof KurisuCompanion.spec>
 
 type Execution = IpcClient<typeof Kurisu.spec>
-
-// The portrait's expression for the character's state; placeholder mapping until the personality layer (Phase 7).
-const expressionOf = (state: CompanionView["state"] | undefined): Expression => {
-  if (state === "thinking" || state === "working" || state === "long_task") return "thinking"
-
-  if (state === "error" || state === "needs_permission") return "worried"
-
-  return "neutral"
-}
 
 // The project's folder name for the header, from a Windows or POSIX path.
 const folder = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path

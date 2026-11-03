@@ -113,6 +113,20 @@ handling, with M4's settings, shortcut, motion, wake and display recovery.
 - **Dev note:** Windows may reserve the default debug port 9333 (`netsh interface ipv4 show excludedportrange
   protocol=tcp`); set `KURISU_CDP_PORT`, for example 9555.
 
+## Taskbar expression fix (2026-11-03, not committed)
+
+- **Stuck portrait:** the taskbar chose its expression inside a `Show` function child, which Solid runs untracked, so it
+  kept its first image. `portrait` now takes an accessor, so passing a frozen value is a type error, and the launcher
+  and taskbar share `expressionOf` (`states.ts`).
+- **Questions:** new `needs_answer` state ("Has a question for you"), just below `needs_permission`, fed by
+  `QUESTION_ASKED`/`QUESTION_RESOLVED`. The tray and titlebar waiting count includes both. `SPEC.md` §2 updated.
+- **Label layout:** a long label stays on one line and runs away from the screen edge (`grow`) instead of wrapping and
+  pushing the character up; a short one stays centred under the character.
+- **Verified live with the mock:** question and permission both show Worried with the right label and a count of 1, and
+  return to Idle and Neutral once handled. Not rechecked live: the startled face on Alt+drag (same accessor; CDP drags
+  drift). No component test covers the reactive update: `bun test` has no Solid JSX setup, so the accessor type guards
+  it instead.
+
 ## M4 plan (approved 2026-10-20)
 
 M3 needs B's `dev2` (now has `submitCharacterChat`, conversation list/create/select, character config and pack
