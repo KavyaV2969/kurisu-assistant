@@ -11,15 +11,29 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 - [~] M3. Character integration (`dev2` is in main, with Chat, narration and character model settings; the expression
   policy is still a stand-in, `expressionOf`, and the milestone's exit evidence is not recorded)
 - [x] M4. Daily-use controls and lifecycle (verified live 2026-10-20; on main's code in `developer-a1-m4`, PR not opened)
-- [~] M5. Packaged Windows prototype (`bun run kurisu:build` gives `Kurisu.exe` with its own identity, profile and no
-  update channel, 1feed76f5f; pinned backend, protocol, resource measurements and the persona decision not confirmed)
+- [~] M5. Packaged Windows prototype (build checked 2026-11-03, see "M5 packaged build check"; open: the persona decision,
+  an installer, running beside installed OpenCode, what the UI says about Quit)
 - [ ] M6. Voice
 - Optional extras: [x] taskbar character and peek (phase 2), [x] system awareness (phase 3), [ ] quick bubble,
-  [ ] selected text / attachments, [ ] desktop-pet behaviours, [ ] real art (sprite renderer),
-  [ ] options on clicking the taskbar character (requested 2026-11-03; not designed): ask about what's on the screen,
-  open a full-screen UI mode, more to be named
+  [ ] desktop-pet behaviours, [ ] real art (sprite renderer)
 - Foundation (done): [x] state machine and placeholder renderer (phase 1), [x] surface-window host patch (2a),
   [x] `Sessions.open` (4b-2)
+
+### To do, in priority order (requested 2026-11-03)
+
+1. **Fixes to current code first:** the main window's own Quit, which still leaves the service running (the rest of the
+   Quit gap is fixed, see "M5 packaged build check"), and the packaged main window's title still saying "OpenCode".
+2. **High priority, right after the fixes: read what's on the screen.** Ask her about the screen and get a response. Not
+   designed; nothing captures the screen today and her input takes no images.
+3. **Then, order not set yet:**
+   - Images and selected text from elsewhere as input to her.
+   - Options on clicking the taskbar character (ask about the screen, full-screen UI mode, more to be named). Not designed.
+   - Full-screen UI mode. Not designed.
+   - Voice, speaking and listening (M6): the Voice button falls back to visual novel mode and the voice profile is empty.
+   - Acting outside coding tasks: she has no mouse or keyboard control over other apps; anything on the PC goes through
+     Agent tasks and their permission prompts. Not designed.
+   - Prove the character on a real model: run the held-out test set, and see live narration on a real model (the test
+     tasks so far produced no mid-run commentary).
 
 ### Developer C follow-up (20 October 2026)
 
@@ -93,6 +107,41 @@ Evidence: before/after screenshots of each surface recorded here.
 - **Deferred:** character chat history and B's memory controls (M3); voice settings (M6).
 - **Request to C:** a short instruction excerpt in `RunSummary`, so tasks can be named by what they were about.
 - Checks: gui-extensions 481 tests, typecheck 35/35, lint:changed and full lint clean.
+
+## M5 packaged build check (2026-11-03, `kurisu:build` at 897bfbee90, mock model)
+
+- **Build:** 1 min 40 s; `win-unpacked` is 796 MB. It makes an unpacked folder only (`--dir`), no installer.
+- **No terminal:** launched through Explorer on a clean profile: no console, main process responding, service started,
+  own database created. The portrait loads from the packaged `resources/characters`. `koffi.node` is unpacked; fullscreen
+  hiding on the packaged build itself was not exercised.
+- **Isolation:** service, database and provider settings stay in `%APPDATA%\ai.kurisu.desktop`; the real
+  `~/.local/share/opencode/opencode.db` was unchanged. No protocol is registered and the updater is off (`dev` channel).
+  Not tested: running at the same time as an installed OpenCode.
+- **Quit (SPEC §2.1 verified):** with a model stream in flight, quitting closes every Kurisu process and the service keeps
+  going; the stream finished with the client connected. The next start adopted the same service process and showed the
+  task ended with its report ready. Quit went through `Browser.close`, not the tray or character menu item (`app.quit()`).
+- **Quit fix (not committed):** the character's and tray's Quit now stop the service when nothing is working, and ask when
+  something is: keep it running, stop it, or cancel. If the service cannot say, it is left running. Busy comes from the
+  service's `/api/session/active`, so sessions outside KURISU count. Verified on the packaged build with the real menu:
+  idle Quit leaves no process; Cancel keeps everything; Keep closes the app while the stream finishes; a second Quit
+  does not stack a dialog; a session started in OpenCode's own composer, with the character idle, still gets the question.
+- **Found while testing Stop:** stopping the service alone does not end work. On its next start the service adds "The server
+  restarted while you were working. Continue..." and the turn resumes, tools included. Stop now interrupts the active
+  sessions (`resume=false`) and waits for them to settle. Verified: after Stop and a reopen the task shows Interrupted, its
+  record says `interrupted`, and the model gets no new request.
+- **Found while testing idle Quit:** stopping the service while windows were open made them start a new one during
+  shutdown, so a service could survive by chance. The process now stops last, in `will-quit`, after the windows close.
+  Verified: three idle Quits in a row, and one after Stop, left no process.
+- **Still open:** the main window's own Quit (OpenCode menu) keeps the old behaviour and leaves the service running: its
+  `before-quit` handler has already begun shutting down, so it cannot offer a Cancel.
+- **Test note:** a service started by an app launched with a debug port inherits that listening port, so it stays
+  unusable until the service exits. Only test setups see this.
+- **Idle, about 60 s after start, windows hidden or collapsed:** app 7.3 % of one core (0.3 % of 24 threads), 717 MB
+  working set, 376 MB private. Service 0.47 % of one core, 266 MB working set, 396 MB private. Measured with a debug port
+  open; the two were sampled separately.
+- **Test note:** redirecting `APPDATA` and `USERPROFILE` makes the packaged app fail with "Failed to get 'appData' path",
+  so `kurisu:dev` remains the way to isolate. A normal launch does not hit it.
+- **Naming:** the packaged main window's title is still "OpenCode".
 
 ## Rechecks (2026-11-03, on `developer-a1-m4` at 60d0ab5561)
 

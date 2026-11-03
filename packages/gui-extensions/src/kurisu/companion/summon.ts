@@ -47,6 +47,8 @@ export interface LauncherInput {
     readonly dnd: () => boolean
     setEnabled(enabled: boolean): void
     setDnd(dnd: boolean): void
+    /** Quits the app, deciding what happens to the background service first. */
+    quit(): void
   }
 }
 
@@ -335,10 +337,7 @@ export function createLauncher(input: LauncherInput): Launcher {
           click: () => input.tray.setDnd(!input.tray.dnd()),
         },
         { type: "separator" },
-        // Quits the desktop app. OpenCode's background service is a separate process the app adopts or starts
-        // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
-        // observing until the next start. Not yet verified end to end.
-        { label: input.t("companion.menu.quit"), click: () => app.quit() },
+        { label: input.t("companion.menu.quit"), click: () => input.tray.quit() },
       ])
 
     tray = new Tray(nativeImage.createFromDataURL(trayIcon))

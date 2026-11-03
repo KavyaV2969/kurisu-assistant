@@ -91,8 +91,11 @@ The expanded companion looks roughly like this:
 - Esc or close always hides; hiding never interrupts execution. Whether hiding stops current speech is a voice-milestone
   decision; there is never a hidden backlog of old speech.
 - Quit is different from hide: it quits the desktop app. OpenCode's background service is a separate process the app
-  adopts or starts, so its sessions are designed to keep running while KURISU stops observing until the next start.
-  This must be verified before any UI promises it.
+  adopts or starts, so its sessions can keep running while KURISU stops observing until the next start (verified on the
+  packaged build, 2026-11-03). In a packaged build, the character's and tray's Quit stop the service when nothing is
+  working and ask when something is (keep it running, stop it, or cancel); if the service cannot say, it is left running.
+  Stop interrupts the work first, because a session cut off by a dying service continues on its own at the next start.
+  The process stops last, after the windows have closed, because an open window that loses the service starts a new one.
 
 ### 2.2 The native technical view
 
@@ -328,7 +331,7 @@ Each milestone has an exit condition with recorded evidence in `PROGRESS.md`. St
 | M2 | Usable Agent interface | Real C submission from the companion, factual activity and report, explicit configuration, interruption, exact native session for each waiting request; works with B unavailable | Built; live check of every request type pending |
 | M3 | Character integration | B's validated Chat and narration through B's conversation operation, status/expression policy (§3.4), independent model settings, shared selection, one playback owner | Partly: `dev2` is merged; expression policy is a stand-in and exit evidence is not recorded |
 | M4 | Daily-use controls and lifecycle | Task/history selection, settings (§8), pack switching, accessibility pass, reload/reconnect, sleep/lock, stale-result handling | Built and verified live; on `developer-a1-m4`, not yet on main |
-| M5 | Packaged Windows prototype | Distinct identity, profile and protocol; deliberate updater policy; pinned backend; launch without a development terminal; resource measurements; persona/distribution decision (principle 7) | Partly: `kurisu:build` gives a standalone `Kurisu.exe` with its own identity and profile and no update channel; the rest is not confirmed |
+| M5 | Packaged Windows prototype | Distinct identity, profile and protocol; deliberate updater policy; pinned backend; launch without a development terminal; resource measurements; persona/distribution decision (principle 7) | Partly: `kurisu:build` checked (identity, profile, no updater, no terminal, measurements, Quit); open: persona decision, installer, running beside OpenCode, Quit wording |
 | M6 | Voice | B's engines with A's capture and playback controls; editable Agent transcript with explicit send; cancellation and device-loss tests | Not started |
 | Optional | Ambient extras | Taskbar character and peek (built), system awareness (built), quick bubble, selected text, wake word, desktop-pet behaviours, Rive/Live2D | As listed |
 

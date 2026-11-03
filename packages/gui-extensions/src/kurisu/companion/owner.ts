@@ -9,7 +9,9 @@ import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
 import type { Native } from "./native"
 import { keepInside, place, type Edge } from "./placement"
+import { quitCompanion, type QuitChoice, type QuitService } from "./quit"
 import { fromObservation, fromSnapshot } from "./source-execution"
+import { presenceOf } from "./states"
 import { batteryFrom, cpuPercent, cpuTimes, isQuiet, memoryPercent, type CpuTimes } from "./system"
 import { createLauncher, type Launcher } from "./summon"
 
@@ -56,6 +58,10 @@ export interface CompanionInput {
   readonly surfaces: Surfaces
   readonly windows: Windows
   readonly prefs: Persisted<CompanionPrefs, CompanionPrefs>
+  /** The background service Quit manages; absent where this app does not own it. */
+  readonly service?: QuitService
+  /** Reports a service that would not stop at Quit. */
+  failed?(): void
   /** Loads the native helpers; called once, when the window first opens. */
   native(): Promise<Native>
   readonly signal: AbortSignal
@@ -240,8 +246,48 @@ export function createCompanion(input: CompanionInput): Companion {
       dnd: () => input.prefs.value.dnd,
       setEnabled: (enabled) => companion.setEnabled(enabled),
       setDnd: (dnd) => companion.setDnd(dnd),
+      quit: () => quit(),
     },
   })
+
+  // The character's menu and the tray both quit here, so neither can leave the service running unannounced.
+  let quitting: Promise<void> | undefined
+
+  const quit = () => {
+    // One question at a time: Quit again while it is open must not stack a second dialog.
+    quitting ??= import("electron").then(({ app, dialog }) =>
+      quitCompanion({
+        service: input.service,
+        working: waiting.size > 0 || presenceOf(machine.view().revealed.state) === "busy",
+        ask: async () => {
+          const buttons: readonly QuitChoice[] = ["keep", "stop", "cancel"]
+
+          const { response } = await dialog.showMessageBox({
+            type: "question",
+            message: input.t("companion.quit.message"),
+            detail: input.t("companion.quit.detail"),
+            buttons: buttons.map((choice) => input.t(`companion.quit.${choice}`)),
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true,
+          })
+
+          return buttons[response] ?? "cancel"
+        },
+        quit: (last) => {
+          if (last)
+            app.once("will-quit", (event) => {
+              event.preventDefault()
+              void last().finally(() => app.exit(0))
+            })
+          app.quit()
+        },
+        failed: () => input.failed?.(),
+      }).finally(() => {
+        quitting = undefined
+      }),
+    )
+  }
 
   // The machine holds no timers: wake it when its next time-based change is due (short states, long tasks).
   const schedule = () => {
@@ -490,7 +536,7 @@ export function createCompanion(input: CompanionInput): Companion {
       const over = surface?.window.id === window ? surface.window : launcher.window()
 
       if (over?.id !== window || !electron) return
-      const { app, Menu } = electron
+      const { Menu } = electron
 
       Menu.buildFromTemplate([
         { label: input.t("companion.menu.full"), click: () => focusMain("full") },
@@ -504,10 +550,7 @@ export function createCompanion(input: CompanionInput): Companion {
         { label: input.t("companion.menu.settings"), click: () => focusMain("settings") },
         { label: input.t("companion.menu.hide"), click: () => companion.setEnabled(false) },
         { type: "separator" },
-        // Quits the desktop app. OpenCode's background service is a separate process the app adopts or starts
-        // (desktop service/background-service.ts), so its sessions are designed to keep running while KURISU stops
-        // observing until the next start. Not yet verified end to end.
-        { label: input.t("companion.menu.quit"), click: () => app.quit() },
+        { label: input.t("companion.menu.quit"), click: quit },
       ]).popup({ window: over })
     },
     move(window, point) {

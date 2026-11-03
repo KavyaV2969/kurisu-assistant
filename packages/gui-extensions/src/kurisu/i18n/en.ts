@@ -366,6 +366,12 @@ export default {
   "companion.menu.settings": "Settings",
   "companion.menu.hide": "Hide companion",
   "companion.menu.quit": "Quit",
+  "companion.quit.message": "Kurisu is still working",
+  "companion.quit.detail":
+    "If you keep it running, the work finishes in the background and you'll see the result next time you open Kurisu. If you stop it, the work ends now.",
+  "companion.quit.keep": "Keep it running and quit",
+  "companion.quit.stop": "Stop it and quit",
+  "companion.quit.cancel": "Cancel",
   "command.companion.summon": "Summon Kurisu (Ctrl+Alt+K)",
   "command.companion.show": "Show desktop companion",
   "command.companion.hide": "Hide desktop companion",

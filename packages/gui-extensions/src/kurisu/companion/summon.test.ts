@@ -37,7 +37,7 @@ const setup = (windows: readonly ReturnType<typeof appWindow>[], overrides: Part
     shortcut: () => undefined,
     forward: (request, window) => void forwarded.push({ request, window }),
     session: (target, window) => void sessions.push({ ...target, window }),
-    tray: { enabled: () => true, dnd: () => false, setEnabled: unused, setDnd: unused },
+    tray: { enabled: () => true, dnd: () => false, setEnabled: unused, setDnd: unused, quit: unused },
     ...overrides,
   })
 

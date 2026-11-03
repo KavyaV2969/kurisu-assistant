@@ -6,6 +6,7 @@ import type { MainSetup } from "../sdk/main"
 import { KurisuCompanion } from "./companion/contract"
 import { loadNative } from "./companion/native"
 import { createCompanion } from "./companion/owner"
+import { createQuitService } from "./companion/quit-service"
 import { Kurisu, ServerId } from "./contract"
 import type {
   CharacterConversation,
@@ -219,6 +220,14 @@ const setup: MainSetup<typeof definition> = (ctx) => {
     surfaces: ctx.surfaces,
     windows: ctx.windows,
     prefs: ctx.stores.companion,
+    // A packaged app's service is its own (desktop lifecycle/configure.ts); a development one may be shared.
+    service: ctx.build.packaged
+      ? createQuitService({
+          endpoint: () => ctx.serverEndpoints.get("sidecar"),
+          stop: () => import("@opencode/client/service").then(({ Service }) => Service.stop()),
+        })
+      : undefined,
+    failed: () => ctx.log.write("warn", "kurisu could not stop the background service at quit", {}),
     native: () =>
       loadNative(process.platform, (error) => ctx.log.write("warn", "kurisu companion native unavailable", { error })),
     signal: ctx.scope.signal,
