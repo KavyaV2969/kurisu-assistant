@@ -3,11 +3,12 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { app, BrowserWindow, screen, shell } from "electron"
 import { Schema } from "effect"
+import { APP_NAME } from "../constants"
 import { resolveExternalURL } from "../files/external-url"
 import { windowArguments } from "./bootstrap"
 import { WINDOW_IDS_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
-import { storedBackgroundColor, titlebarOverlay } from "./defaults"
+import { keepPackagedTitle, storedBackgroundColor, titlebarOverlay } from "./defaults"
 import { registerRendererProtocol } from "./protocol"
 import { loadWindow } from "./scheme"
 import { allowRendererPermissions, wireNavigationPolicy, wireRendererHeaders } from "./security"
@@ -53,7 +54,7 @@ export function createEarlyWindow() {
     height: state.height,
     show: false,
     autoHideMenuBar: true,
-    title: "OpenCode",
+    title: APP_NAME,
     icon: path.join(icons, `icon.${process.platform === "win32" ? "ico" : "png"}`),
     backgroundColor: storedBackgroundColor(),
     webPreferences: {
@@ -78,6 +79,7 @@ export function createEarlyWindow() {
 
   const win = new BrowserWindow(options)
 
+  keepPackagedTitle(win)
   manageWindowState(win, file, state, displays)
   // Closing the only window before the rest of the app has adopted it is a quit.
   win.once("closed", () => {

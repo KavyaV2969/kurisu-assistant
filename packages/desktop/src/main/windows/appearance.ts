@@ -1,6 +1,7 @@
 import { app, BrowserWindow, nativeImage, nativeTheme } from "electron"
 import { Predicate, type Path } from "effect"
 import { type TitlebarTheme } from "../../shared/ipc-contract"
+import { APP_NAME } from "../constants"
 import { WindowFullscreenChanged, WindowPinchZoomChanged, WindowZoomChanged } from "../../shared/ipc-rpc/events"
 import { emitIpcEvent } from "../ipc-events"
 import type { DesktopPaths } from "../paths"
@@ -23,7 +24,7 @@ export function windowAppearance(path: Path.Path, paths: DesktopPaths.Resolved) 
   const mode = tone()
 
   return {
-    title: "OpenCode",
+    title: APP_NAME,
     icon: iconPath(path, paths),
     backgroundColor: backgroundColor ?? storedBackgroundColor(),
     ...platformChrome(mode),

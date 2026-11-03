@@ -1,6 +1,8 @@
 import { BrowserWindow, screen } from "electron"
 import { windowBootstrapArgument } from "../../shared/window-bootstrap"
+import { APP_NAME } from "../constants"
 import { windowBootstrap } from "./bootstrap"
+import { keepPackagedTitle } from "./defaults"
 import { loadWindow } from "./scheme"
 import { allowRendererPermissions, wireNavigationPolicy, wireRendererHeaders } from "./security"
 
@@ -121,6 +123,7 @@ export function createSurfaceWindow(input: SurfaceWindowInput, setup: SurfaceSet
     // A surface has no title bar or taskbar button to come back from, so it is never minimised.
     minimizable: false,
     autoHideMenuBar: true,
+    title: APP_NAME,
     webPreferences: {
       preload: setup.preload,
       contextIsolation: true,
@@ -138,6 +141,7 @@ export function createSurfaceWindow(input: SurfaceWindowInput, setup: SurfaceSet
   // The constructor option alone does not keep a frameless transparent window topmost on Windows (seen live: the
   // window stayed under a maximised app), so it is applied explicitly as well.
   if (input.alwaysOnTop) win.setAlwaysOnTop(true)
+  keepPackagedTitle(win)
   allowRendererPermissions(win)
   wireNavigationPolicy(win, (url) => setup.openExternal(url))
   wireRendererHeaders(win)

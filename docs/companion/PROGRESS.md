@@ -21,11 +21,9 @@ Spec: [`SPEC.md`](SPEC.md). Prompts: [`PHASE_PROMPTS.md`](PHASE_PROMPTS.md) (one
 
 ### To do, in priority order (requested 2026-11-03)
 
-1. **Fixes to current code first:** the main window's own Quit, which still leaves the service running (the rest of the
-   Quit gap is fixed, see "M5 packaged build check"), and the packaged main window's title still saying "OpenCode".
-2. **High priority, right after the fixes: read what's on the screen.** Ask her about the screen and get a response. Not
+1. **High priority: read what's on the screen.** Ask her about the screen and get a response. Not
    designed; nothing captures the screen today and her input takes no images.
-3. **Then, order not set yet:**
+2. **Then, order not set yet:**
    - Images and selected text from elsewhere as input to her.
    - Options on clicking the taskbar character (ask about the screen, full-screen UI mode, more to be named). Not designed.
    - Full-screen UI mode. Not designed.
@@ -132,8 +130,10 @@ Evidence: before/after screenshots of each surface recorded here.
 - **Found while testing idle Quit:** stopping the service while windows were open made them start a new one during
   shutdown, so a service could survive by chance. The process now stops last, in `will-quit`, after the windows close.
   Verified: three idle Quits in a row, and one after Stop, left no process.
-- **Still open:** the main window's own Quit (OpenCode menu) keeps the old behaviour and leaves the service running: its
-  `before-quit` handler has already begun shutting down, so it cannot offer a Cancel.
+- **Quits nobody is asked about:** Windows has no Quit in the OpenCode menu (that item is macOS only), but closing the last
+  window with the companion hidden quits the app. Every way out now ends in one `will-quit` hook: with no choice made, the
+  service stops only if it says it is idle. Verified: closing the last window while idle leaves no process; closing it
+  mid-task leaves the service, and the task finishes.
 - **Test note:** a service started by an app launched with a debug port inherits that listening port, so it stays
   unusable until the service exits. Only test setups see this.
 - **Idle, about 60 s after start, windows hidden or collapsed:** app 7.3 % of one core (0.3 % of 24 threads), 717 MB
@@ -141,7 +141,8 @@ Evidence: before/after screenshots of each surface recorded here.
   open; the two were sampled separately.
 - **Test note:** redirecting `APPDATA` and `USERPROFILE` makes the packaged app fail with "Failed to get 'appData' path",
   so `kurisu:dev` remains the way to isolate. A normal launch does not hit it.
-- **Naming:** the packaged main window's title is still "OpenCode".
+- **Naming:** every packaged window is now titled "Kurisu", in the taskbar and Alt+Tab. Labels such as "OpenCode · project"
+  and "OpenCode menu" stay, since they describe the agent backend or are upstream's text.
 
 ## Rechecks (2026-11-03, on `developer-a1-m4` at 60d0ab5561)
 

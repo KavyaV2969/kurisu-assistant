@@ -22,6 +22,7 @@ import {
   wireFullscreen,
   wireZoom,
 } from "./appearance"
+import { keepPackagedTitle } from "./defaults"
 import { registerRendererProtocol, setProtocolReporter } from "./protocol"
 import { loadWindow } from "./scheme"
 import { createWindowRegistry } from "./registry"
@@ -161,6 +162,7 @@ export const makeMainWindows = Effect.fn("Window.make")(function* () {
     if (early) early.openExternal = (url) => runFork(openExternalURL(url))
 
     if (!early) {
+      keepPackagedTitle(win)
       allowRendererPermissions(win)
       wireNavigationPolicy(win, (url) => runFork(openExternalURL(url)))
       wireRendererHeaders(win)

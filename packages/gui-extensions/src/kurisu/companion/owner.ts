@@ -9,7 +9,7 @@ import type { CompanionEvent } from "./events"
 import { createStateMachine } from "./machine"
 import type { Native } from "./native"
 import { keepInside, place, type Edge } from "./placement"
-import { quitCompanion, type QuitChoice, type QuitService } from "./quit"
+import { quitCompanion, stopIfIdle, type QuitChoice, type QuitService } from "./quit"
 import { fromObservation, fromSnapshot } from "./source-execution"
 import { presenceOf } from "./states"
 import { batteryFrom, cpuPercent, cpuTimes, isQuiet, memoryPercent, type CpuTimes } from "./system"
@@ -252,6 +252,21 @@ export function createCompanion(input: CompanionInput): Companion {
 
   // The character's menu and the tray both quit here, so neither can leave the service running unannounced.
   let quitting: Promise<void> | undefined
+  let finish: (() => Promise<void>) | undefined
+
+  // Every way out ends here once the windows have closed, so a route that skips the question cannot leave an idle service.
+  const service = input.service
+
+  if (service)
+    void import("electron")
+      .then(({ app }) =>
+        app.once("will-quit", (event) => {
+          event.preventDefault()
+          void (finish?.() ?? stopIfIdle(service)).catch(() => input.failed?.()).finally(() => app.exit(0))
+        }),
+      )
+      // Outside Electron (tests) there is no app to quit.
+      .catch(() => undefined)
 
   const quit = () => {
     // One question at a time: Quit again while it is open must not stack a second dialog.
@@ -275,11 +290,7 @@ export function createCompanion(input: CompanionInput): Companion {
           return buttons[response] ?? "cancel"
         },
         quit: (last) => {
-          if (last)
-            app.once("will-quit", (event) => {
-              event.preventDefault()
-              void last().finally(() => app.exit(0))
-            })
+          finish = last ?? (async () => undefined)
           app.quit()
         },
         failed: () => input.failed?.(),

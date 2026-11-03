@@ -59,3 +59,13 @@ export async function quitCompanion(input: QuitInput): Promise<void> {
   await service.end().catch(() => input.failed())
   input.quit(() => service.stop().catch(() => input.failed()))
 }
+
+/**
+ * A quit nobody could be asked about, such as closing the last window: the windows are already gone, so the service
+ * stops only when it says nothing is working.
+ *
+ * @param service - The service.
+ */
+export async function stopIfIdle(service: QuitService): Promise<void> {
+  if ((await service.busy().catch(() => undefined)) === false) await service.stop()
+}

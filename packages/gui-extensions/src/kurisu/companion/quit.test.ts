@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { quitCompanion, type QuitChoice } from "./quit"
+import { quitCompanion, stopIfIdle, type QuitChoice } from "./quit"
 
 const run = async (options: {
   busy?: boolean | undefined
@@ -87,4 +87,25 @@ test("work or a service that will not stop never keeps the app open", async () =
 
 test("without a service to own, Quit only quits", async () => {
   expect(await run({ noService: true })).toEqual(["quit"])
+})
+
+test("a quit nobody was asked about stops the service only when it says it is idle", async () => {
+  const stops = async (busy: () => Promise<boolean | undefined>) => {
+    let stopped = false
+
+    await stopIfIdle({
+      busy,
+      end: async () => undefined,
+      stop: async () => {
+        stopped = true
+      },
+    })
+
+    return stopped
+  }
+
+  expect(await stops(async () => false)).toBe(true)
+  expect(await stops(async () => true)).toBe(false)
+  expect(await stops(async () => undefined)).toBe(false)
+  expect(await stops(() => Promise.reject(new Error("no answer")))).toBe(false)
 })

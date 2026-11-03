@@ -1,6 +1,6 @@
 import { resolveThemeVariant } from "@opencode/ui/theme/resolve"
 import type { DesktopTheme } from "@opencode/ui/theme/types"
-import { nativeTheme } from "electron"
+import { app, type BrowserWindow, nativeTheme } from "electron"
 import oc2ThemeJson from "../../../../ui/src/theme/themes/oc-2.json"
 import { BACKGROUND_COLOR_KEY } from "../storage/keys"
 import { getStore } from "../storage/store"
@@ -27,6 +27,11 @@ export function storedBackgroundColor() {
   const dark = tone() === "dark"
 
   return resolveThemeVariant(dark ? oc2Theme.dark : oc2Theme.light, dark)["background-base"]
+}
+
+// The renderer's page says "OpenCode", which would replace the packaged app's own name in the taskbar.
+export function keepPackagedTitle(win: BrowserWindow) {
+  if (app.isPackaged) win.on("page-title-updated", (event) => event.preventDefault())
 }
 
 export function titlebarOverlay(mode: "light" | "dark" = tone(), zoom = 1) {
